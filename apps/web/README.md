@@ -32,7 +32,7 @@ environment trusts `http://localhost:5173` for CORS and WebAuthn (RP ID `localho
 | Variable | Purpose |
 |---|---|
 | `VITE_RELAY_URL` | Default relay. Users can change it under Settings. |
-| `VITE_PUBLIC_ORIGIN` | Origin written into displayed codes (default: page origin). Production: `https://sealed.to`. |
+| `VITE_PUBLIC_ORIGIN` | Origin written into displayed codes (default: page origin). Production: `https://sealed.gialabs.sh`. |
 | `VITE_ACCEPTED_CODE_ORIGINS` | Other origins whose codes this client will accept. |
 | `VITE_GOOGLE_CLIENT_ID`, `VITE_GOOGLE_API_KEY`, `VITE_GOOGLE_APP_ID` | Google Drive Picker (`drive.file`). If any is empty, the Drive button is hidden. |
 | `VITE_VAPID_PUBLIC_KEY` | The relay's VAPID public key for Web Push. If empty, the notification settings are hidden. |

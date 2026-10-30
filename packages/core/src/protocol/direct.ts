@@ -23,7 +23,7 @@ export interface UploadProgress {
 
 export interface ShareOptions {
   client: RelayClient;
-  /** Origin used in displayed codes, e.g. https://sealed.to */
+  /** Origin used in displayed codes, e.g. https://sealed.gialabs.sh */
   origin: string;
   files: readonly EnvelopeInput[];
   mode: "direct" | "room";

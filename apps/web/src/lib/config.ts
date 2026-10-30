@@ -65,7 +65,7 @@ export function validateRelayUrl(input: string): string {
   try {
     u = new URL(input.trim());
   } catch {
-    throw new Error("Enter a full URL, for example https://relay.sealed.to");
+    throw new Error("Enter a full URL, for example https://sealed-relay.gialabs.sh");
   }
   const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) throw new Error("The relay must use https (http is allowed only for localhost)");

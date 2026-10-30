@@ -26,7 +26,7 @@ declare global {
 
       /** Comma-separated list of web client origins allowed by CORS. */
       ALLOWED_ORIGINS?: string;
-      /** Public base URL of the relay (https://relay.sealed.to); defaults to the request origin. */
+      /** Public base URL of the relay (https://sealed-relay.gialabs.sh); defaults to the request origin. */
       PUBLIC_URL?: string;
       ENVIRONMENT?: string;
 

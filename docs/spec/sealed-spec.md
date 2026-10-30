@@ -234,15 +234,15 @@ Response `201`:
 {
   "transfer_id": "base64url(16 bytes)",
   "upload": { "kind": "r2-multipart", "upload_id": "…", "part_urls": ["…"] },
-  "sender_ws": "wss://relay.sealed.to/v1/transfers/{id}/ws?token=…"
+  "sender_ws": "wss://sealed-relay.gialabs.sh/v1/transfers/{id}/ws?token=…"
 }
 ```
 
 The client MUST display the code before upload completes. Displayed code content:
 
-`https://sealed.to/c/{transfer_id}#{base64url(cs)}`
+`https://sealed.gialabs.sh/c/{transfer_id}#{base64url(cs)}`
 
-encoded as a QR code (version chosen by length, EC level M). The Sealed app registers universal links / app links for `sealed.to/c/*` so native receivers open directly; other cameras open the web receiver, which reads the fragment client-side.
+encoded as a QR code (version chosen by length, EC level M). The Sealed app registers universal links / app links for `sealed.gialabs.sh/c/*` so native receivers open directly; other cameras open the web receiver, which reads the fragment client-side.
 
 ### 6.1.2 Claim
 
@@ -551,7 +551,7 @@ Paths MUST be validated on extraction: no absolute paths, no `..` segments, no N
 
 **Device-signed requests:** header `Sealed-Signature: keyid={dsk_id}, ts={unix}, sig={b64url}` where the signature covers `H(method ∥ path ∥ ts ∥ H(body))` with type `request`; the relay rejects timestamps outside ±120 s and replayed signatures (5-minute nonce cache in the DO).
 
-**Accounts:** sender accounts authenticate with passkeys (WebAuthn) bound to `sealed.to`. An account links to an identity fingerprint. Receivers need no account for Direct and Room.
+**Accounts:** sender accounts authenticate with passkeys (WebAuthn) bound to `sealed.gialabs.sh`. An account links to an identity fingerprint. Receivers need no account for Direct and Room.
 
 ## 9.3 D1 schema (v1)
 

@@ -3,7 +3,7 @@ import { isLocalNetworkHost } from "@sealed/core";
 /** Build-time configuration (EXPO_PUBLIC_* env, inlined by Metro) plus runtime overrides chosen under Settings. */
 
 const DEFAULT_RELAY = "http://localhost:8787";
-const DEFAULT_WEB_ORIGIN = "https://sealed.to";
+const DEFAULT_WEB_ORIGIN = "https://sealed.gialabs.sh";
 
 function trim(url: string): string {
   return url.trim().replace(/\/+$/, "");
@@ -59,7 +59,7 @@ export function validateRelayUrl(input: string): string {
   try {
     u = new URL(input.trim());
   } catch {
-    throw new Error("Enter a full URL, for example https://relay.sealed.to");
+    throw new Error("Enter a full URL, for example https://sealed-relay.gialabs.sh");
   }
   const local = isLocalNetworkHost(u.hostname);
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) throw new Error("The relay must use https (http is allowed only for local development)");

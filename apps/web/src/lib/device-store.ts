@@ -24,7 +24,7 @@ export interface Profile {
 export interface Settings {
   relayUrl?: string;
   pushEnabled?: boolean;
-  /** Other Sealed client origins the user chose to trust for codes (e.g. sealed.to codes on a dev server). */
+  /** Other Sealed client origins the user chose to trust for codes (e.g. sealed.gialabs.sh codes on a dev server). */
   trustedCodeOrigins?: string[];
   /** How this browser draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };

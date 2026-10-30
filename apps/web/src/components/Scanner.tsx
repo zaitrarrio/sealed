@@ -3,7 +3,7 @@
  * is the code it wanted (returning an error string keeps scanning and shows the message).
  *
  * A well-formed Sealed code made by another client origin this browser does not trust yet (for example a phone
- * app whose codes name https://sealed.to while this client runs on a development server) is not rejected
+ * app whose codes name https://sealed.gialabs.sh while this client runs on a development server) is not rejected
  * outright: the scanner names the origin and asks the user to trust it. Trusted origins live in Settings.
  */
 import { useEffect, useRef, useState } from "react";

@@ -12,7 +12,7 @@ The code carries the right to **ask**, not the right to **read**.
 
 1. The sender's client builds the Envelope, uploads ciphertext to the relay, and receives a `transfer_id` (128-bit random).
 2. The client generates a **claim secret** `cs` (128-bit random). The relay stores only `H(cs)`.
-3. The displayed code encodes `https://sealed.to/c/{transfer_id}#{base64url(cs)}`. The fragment is never sent to a server by browsers, so a scan in a generic camera app still keeps `cs` client-side when it opens the web receiver.
+3. The displayed code encodes `https://sealed.gialabs.sh/c/{transfer_id}#{base64url(cs)}`. The fragment is never sent to a server by browsers, so a scan in a generic camera app still keeps `cs` client-side when it opens the web receiver.
 4. The receiver generates or loads its **device key** (ADR-0005) and submits `claim{transfer_id, cs, receiver_pub, device_label}`. The relay verifies `H(cs)`; in Direct mode it marks the claim secret consumed atomically (Durable Object, ADR-0012). A second claim is rejected.
 5. Both screens display a **check code**: `SAS = HKDF(cs, salt=transfer_id, info="sealed/v1/sas" ∥ receiver_pub)` truncated to 20 bits and shown as six digits. The relay never learns `cs`, so it cannot compute a matching SAS for a substituted key.
 6. The sender sees "Pixel 8 · Ana · 482 113 wants this file", compares the digits with the receiver's screen, and approves with Face ID or a passkey (user-verifying WebAuthn assertion).

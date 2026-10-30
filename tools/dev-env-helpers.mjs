@@ -237,7 +237,7 @@ function mergeCommaList(current, extras) {
 export function updateAllConfigs({ relayUrl, devServerUrl }) {
   const mobileEnv = getMobileEnv();
   const relayVars = parseEnv(relayDevVarsFile);
-  const webOrigin = mobileEnv.EXPO_PUBLIC_WEB_ORIGIN || "https://sealed.to";
+  const webOrigin = mobileEnv.EXPO_PUBLIC_WEB_ORIGIN || "https://sealed-dev.gialabs.sh";
 
   updateEnv(
     mobileEnvLocalFile,

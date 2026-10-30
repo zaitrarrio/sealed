@@ -9,7 +9,7 @@
  */
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
-const DEFAULT_WEB_ORIGIN = "https://sealed.to";
+const DEFAULT_WEB_ORIGIN = "https://sealed.gialabs.sh";
 
 function originHost(origin: string): { host: string; scheme: "https" | "http" } {
   const u = new URL(origin);
@@ -101,7 +101,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     experiments: { typedRoutes: false },
     extra: {
       webOrigin,
-      relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://relay.sealed.to",
+      relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",
       ...(easProjectId ? { eas: { projectId: easProjectId } } : {}),
     },
   };

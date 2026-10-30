@@ -48,11 +48,11 @@
 
   "vars": {
     "ENVIRONMENT": "production",
-    "ALLOWED_ORIGINS": "https://sealed.to,https://app.sealed.to",
-    "PUBLIC_URL": "https://relay.sealed.to",
-    "WEBAUTHN_RP_ID": "sealed.to",
+    "ALLOWED_ORIGINS": "https://sealed.gialabs.sh",
+    "PUBLIC_URL": "https://sealed-relay.gialabs.sh",
+    "WEBAUTHN_RP_ID": "sealed.gialabs.sh",
     "WEBAUTHN_RP_NAME": "Sealed",
-    "WEBAUTHN_ORIGIN": "https://sealed.to,https://app.sealed.to",
+    "WEBAUTHN_ORIGIN": "https://sealed.gialabs.sh",
     "VAPID_SUBJECT": "mailto:ops@sealed.to",
     "APNS_ENVIRONMENT": "production"
   },
@@ -62,11 +62,11 @@
       "name": "sealed-relay-dev",
       "vars": {
         "ENVIRONMENT": "development",
-        "ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
-        "PUBLIC_URL": "",
-        "WEBAUTHN_RP_ID": "localhost",
+        "ALLOWED_ORIGINS": "https://sealed-dev.gialabs.sh,http://localhost:5173,http://127.0.0.1:5173",
+        "PUBLIC_URL": "https://sealed-relay-dev.gialabs.sh",
+        "WEBAUTHN_RP_ID": "sealed-dev.gialabs.sh",
         "WEBAUTHN_RP_NAME": "Sealed (dev)",
-        "WEBAUTHN_ORIGIN": "http://localhost:5173",
+        "WEBAUTHN_ORIGIN": "https://sealed-dev.gialabs.sh,http://localhost:5173",
         "VAPID_SUBJECT": "mailto:dev@localhost",
         "APNS_ENVIRONMENT": "sandbox"
       },
