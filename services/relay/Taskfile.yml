@@ -66,17 +66,22 @@ tasks:
     cmds:
       - pnpm db:migrate:remote
 
+  provision:
+    desc: Create D1, R2, the lifecycle rule, and migrations, and write IP_HASH_SECRET for an environment (task provision -- dev)
+    cmds:
+      - node scripts/environment.mjs provision {{.CLI_ARGS}}
+
+  deploy:
+    desc: Deploy an environment after its resources exist (task deploy -- production)
+    deps: [typecheck, test]
+    cmds:
+      - node scripts/environment.mjs deploy {{.CLI_ARGS}}
+
   db:reset:
     desc: Delete local wrangler state (D1, R2, DOs) and re-apply migrations
     cmds:
       - rm -rf .wrangler/state
       - task: db:migrate
-
-  deploy:
-    desc: Deploy to Cloudflare
-    deps: [typecheck, test]
-    cmds:
-      - pnpm deploy
 
   up:
     desc: Build and start the self-hosted stack (relay on workerd with persisted state)

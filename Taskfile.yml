@@ -239,3 +239,17 @@ tasks:
     desc: Alias for dev:tunnel
     cmds:
       - task: dev:tunnel
+
+  provision:
+    desc: Provision one relay environment (task provision -- dev|preview|production)
+    cmds:
+      - task: relay:provision
+        vars:
+          CLI_ARGS: "{{.CLI_ARGS}}"
+
+  deploy:
+    desc: Deploy one relay environment after it has been provisioned (task deploy -- dev|preview|production)
+    cmds:
+      - task: relay:deploy
+        vars:
+          CLI_ARGS: "{{.CLI_ARGS}}"

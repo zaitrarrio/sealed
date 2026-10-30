@@ -13,6 +13,7 @@ data/
 target/
 pkg/
 .dev.vars
+services/relay/.secrets/
 deploy/selfhost/.env
 .turbo/
 .relay-url

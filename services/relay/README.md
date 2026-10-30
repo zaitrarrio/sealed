@@ -118,15 +118,14 @@ node -e 'const c=require("crypto");const k=c.generateKeyPairSync("ec",{namedCurv
 
 ## Deployment
 
+Each environment is `production`, `dev`, or `preview`. Provision creates that environment's D1 database, writes its id into `wrangler.jsonc`, creates its R2 bucket, adds the 8-day `t/` lifecycle rule (spec §9.4), and applies migrations. It also generates `IP_HASH_SECRET` into gitignored `.secrets/<environment>.env`. That file is not a Worker secret: Cloudflare only accepts a secret once a Worker exists, and deploy is what creates the Worker. Deploy checks the database, bucket, lifecycle rule, and migrations, then uploads the Worker. On the first upload it passes `.secrets/<environment>.env` as `--secrets-file`, so the Worker and `IP_HASH_SECRET` are created together. Later deploys leave the secret in place. The Worker custom domain is the environment's `PUBLIC_URL` host, attached by the upload; that zone must already be on the Cloudflare account. The first deploy of an environment has to run where that secrets file was written.
+
 ```sh
-wrangler d1 create sealed-meta                # put the database_id into wrangler.jsonc
-wrangler r2 bucket create sealed-transfers
-# Backstop lifecycle rule (spec §9.4): DO alarms and the hourly sweeper delete at TTL; this catches anything else.
-wrangler r2 bucket lifecycle add sealed-transfers expire-8d "t/" --expire-days 8 --abort-multipart-days 1 -y
-pnpm --filter @sealed/relay db:migrate:remote
-wrangler secret put IP_HASH_SECRET            # and the optional secrets above
-pnpm --filter @sealed/relay deploy
+pnpm --filter @sealed/relay provision dev
+pnpm --filter @sealed/relay deploy dev
 ```
+
+From the repo root, `task relay:provision -- dev` and `task relay:deploy -- production` do the same. Deploy runs the relay typecheck and tests first. Optional push and TURN secrets are still set with `wrangler secret put` (add `--env dev` or `--env preview`).
 
 `pnpm --filter @sealed/relay build` bundles to `dist/` without deploying (`wrangler deploy --dry-run`). The
 Rate Limiting namespaces in `wrangler.jsonc` (`1001`–`1003`) must be unique within the account.
