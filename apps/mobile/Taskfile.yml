@@ -57,6 +57,21 @@ tasks:
     cmds:
       - npx eas-cli build --profile development --platform android
 
+  build:eas:preview:
+    desc: Trigger EAS preview builds for iOS and Android (internal distribution)
+    cmds:
+      - npx eas-cli build --profile preview --platform all
+
+  build:eas:preview:ios:
+    desc: Trigger an EAS preview build for physical iOS devices (internal distribution)
+    cmds:
+      - npx eas-cli build --profile preview --platform ios
+
+  build:eas:preview:android:
+    desc: Trigger an EAS preview build for Android (internal distribution)
+    cmds:
+      - npx eas-cli build --profile preview --platform android
+
   build:eas:production:
     desc: Trigger an EAS production iOS build (App Store binary, not submitted)
     cmds:

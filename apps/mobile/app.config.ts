@@ -99,6 +99,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       "expo-dev-client",
     ],
     experiments: { typedRoutes: false },
+    runtimeVersion: { policy: "appVersion" },
+    updates: { url: `https://u.expo.dev/${easProjectId}` },
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",

@@ -31,6 +31,13 @@ When building the native mobile application (`@sealed/mobile`), **always use EAS
      pnpm --filter @sealed/mobile build:eas:android
      # or: npx eas-cli build --profile development --platform android
      ```
+   - **Preview (internal distribution, preview channel)**:
+     ```bash
+     pnpm --filter @sealed/mobile build:eas:preview
+     # or: task build:eas:preview
+     # iOS only: task build:eas:preview:ios
+     # Android only: task build:eas:preview:android
+     ```
 
 3. **Development Sessions**:
    - Once the EAS development build is installed on the device, run the local Metro bundler and services with `pnpm dev` or `npx expo start --dev-client`.
