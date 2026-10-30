@@ -38,6 +38,11 @@ When building the native mobile application (`@sealed/mobile`), **always use EAS
      # iOS only: task build:eas:preview:ios
      # Android only: task build:eas:preview:android
      ```
+   - **Preview on TestFlight** (store build, preview relay and site):
+     ```bash
+     task build:eas:preview:testflight
+     # or: pnpm --filter @sealed/mobile build:eas:preview:testflight
+     ```
 
 3. **Development Sessions**:
    - Once the EAS development build is installed on the device, run the local Metro bundler and services with `pnpm dev` or `npx expo start --dev-client`.

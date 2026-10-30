@@ -72,6 +72,11 @@ tasks:
     cmds:
       - npx eas-cli build --profile preview --platform android
 
+  build:eas:preview:testflight:
+    desc: Build the preview iOS app and submit it to TestFlight
+    cmds:
+      - npx eas-cli build --profile preview:testflight --platform ios --auto-submit
+
   build:eas:production:
     desc: Trigger an EAS production iOS build (App Store binary, not submitted)
     cmds:

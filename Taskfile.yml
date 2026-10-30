@@ -124,6 +124,11 @@ tasks:
     cmds:
       - task: mobile:build:eas:preview:android
 
+  build:eas:preview:testflight:
+    desc: Build the preview iOS app and submit it to TestFlight (alias for mobile:build:eas:preview:testflight)
+    cmds:
+      - task: mobile:build:eas:preview:testflight
+
   build:eas:production:
     desc: Trigger an EAS production iOS build (alias for mobile:build:eas:production)
     cmds:

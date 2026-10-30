@@ -36,6 +36,15 @@
         "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed-preview.gialabs.sh"
       }
     },
+    "preview:testflight": {
+      "distribution": "store",
+      "autoIncrement": true,
+      "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay-preview.dialabs.sh",
+        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed-preview.gialabs.sh"
+      }
+    },
     "production": {
       "autoIncrement": true,
       "channel": "production",
@@ -46,6 +55,11 @@
     }
   },
   "submit": {
-    "production": {}
+    "production": {},
+    "preview:testflight": {
+      "ios": {
+        "ascAppId": "6828164646"
+      }
+    }
   }
 }

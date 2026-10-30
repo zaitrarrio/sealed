@@ -23,6 +23,7 @@
     "build:eas:preview": "eas build --profile preview --platform all",
     "build:eas:preview:ios": "eas build --profile preview --platform ios",
     "build:eas:preview:android": "eas build --profile preview --platform android",
+    "build:eas:preview:testflight": "eas build --profile preview:testflight --platform ios --auto-submit",
     "eas-build-post-install": "install-skia",
     "postinstall": "install-skia",
     "prebuild": "expo prebuild --no-install --clean"
