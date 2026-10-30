@@ -39,6 +39,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     slug: "sealed",
     owner: "advanced-ai",
     scheme: "sealed",
+    icon: "./assets/icon.png",
     version: "0.1.0",
     orientation: "portrait",
     userInterfaceStyle: "dark",
@@ -61,6 +62,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     android: {
       package: androidPackage,
+      adaptiveIcon: {
+        foregroundImage: "./assets/adaptive-icon.png",
+        backgroundColor: "#14110F",
+      },
       blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.SYSTEM_ALERT_WINDOW"],
       permissions: ["android.permission.CAMERA", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"],
       intentFilters: [
@@ -74,6 +79,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       ...(process.env.GOOGLE_SERVICES_JSON ? { googleServicesFile: process.env.GOOGLE_SERVICES_JSON } : {}),
     },
     plugins: [
+      "expo-splash-screen",
       "expo-router",
       "expo-secure-store",
       "expo-sharing",
