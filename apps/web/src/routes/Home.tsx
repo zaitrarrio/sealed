@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { PageTitle } from "../components/ui";
 import { listContacts } from "../lib/contacts-store";
 import { useInbox } from "../lib/inbox";
+import { sendModeChoice, sendModeHomeDesc, sendModePath } from "../lib/mode-resolution";
 import { useSession } from "../lib/session";
 
 /**
@@ -20,14 +21,15 @@ export function HomePage() {
 
   const devices = s.chain ? [...s.chain.devices.values()].filter((d) => d.revokedSeq === undefined).length : 0;
   const pending = inbox.items.length + inbox.live.filter((l) => l.status !== "failed").length;
+  const sendMode = sendModeChoice(s.settings.sendMode);
 
   return (
     <div className="stack-lg">
       <PageTitle eyebrow={s.profile.label || "Sealed"}>Send a file. It shows up in their inbox.</PageTitle>
       <div className="grid-2">
-        <Link to="/send" className="action-tile primary" data-testid="action-share">
+        <Link to={sendModePath(sendMode)} className="action-tile primary" data-testid="action-share">
           <span className="title">Send</span>
-          <span className="desc">Drop the files and tap Send. Their camera reads your screen. No server.</span>
+          <span className="desc">{sendModeHomeDesc(sendMode)}</span>
         </Link>
         <Link to="/inbox" state={{ listen: true }} className="action-tile" data-testid="action-receive">
           <span className="title">Receive</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveSendMode, sendModeLabel } from "../src/lib/mode-resolution";
+import { resolveSendMode, sendModeChoice, sendModeLabel, sendModePath } from "../src/lib/mode-resolution";
 
 describe("resolveSendMode", () => {
   it("defaults to direct when online", () => {
@@ -21,5 +21,13 @@ describe("resolveSendMode", () => {
   it("labels modes without jargon", () => {
     expect(sendModeLabel("direct")).not.toMatch(/SAS|DAK|Facet|CEK/i);
     expect(sendModeLabel("airgap")).toMatch(/screen/i);
+  });
+
+  it("keeps an explicit send choice and falls back to an open screen stream", () => {
+    expect(sendModeChoice(undefined)).toBe("screen-open");
+    expect(sendModeChoice("nope")).toBe("screen-open");
+    expect(sendModeChoice("sound-secure")).toBe("sound-secure");
+    expect(sendModePath("code")).toBe("/share");
+    expect(sendModePath("screen-secure")).toBe("/offline/send");
   });
 });

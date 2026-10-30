@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { FilePicker } from "../components/FilePicker";
+import { SendModePicker } from "../components/send-mode-picker";
 import { QrCode } from "../components/QrCode";
 import { ReceivedFiles } from "../components/ReceivedFiles";
 import { Scanner } from "../components/Scanner";
@@ -208,6 +209,7 @@ export function AcousticSendPage() {
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Share offline · Sound · Secure">Send to one device, through the speaker</PageTitle>
+      <SendModePicker current="sound-secure" />
       <Steps current={rk ? 2 : 1} steps={["They show, you film", "You play, they listen"]} />
       {error && <Notice tone="danger">{error}</Notice>}
       {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
@@ -384,6 +386,7 @@ export function AcousticBroadcastSendPage() {
     return (
       <div className="stack-lg">
         <PageTitle eyebrow="Anyone listening">Open broadcast over sound</PageTitle>
+        <SendModePicker current="sound-open" />
         <Notice tone="info">
           Anyone who can hear these tones can receive the files — including people in the next room. Sound travels further than a
           screen. Continue only for material meant for everyone present.

@@ -17,6 +17,7 @@ import { Limits, RelayError, startShare, type ClaimStatus, type ClaimSummary, ty
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
 import { FilePicker } from "../components/FilePicker";
+import { SendModePicker } from "../components/send-mode-picker";
 import { QrCode } from "../components/QrCode";
 import { CheckCode, Notice, PageTitle, Progress, ProtectionBadge, errorMessage } from "../components/ui";
 import { formatBytes } from "../lib/bytes";
@@ -241,6 +242,7 @@ export function SharePage() {
     return (
       <div className="stack-lg">
         <PageTitle eyebrow="Send">Choose files</PageTitle>
+        <SendModePicker current="code" />
         {!s.active && <Notice tone="danger">This browser is not an active device of your identity, so it cannot send.</Notice>}
         <FilePicker files={files} onChange={setFiles} disabled={starting} />
         <fieldset className="stack">

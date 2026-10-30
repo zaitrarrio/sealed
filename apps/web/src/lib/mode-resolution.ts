@@ -6,6 +6,11 @@
 export type ResolvedSendMode = "direct" | "room" | "airgap" | "broadcast";
 export type OfflineChannel = "optical" | "acoustic";
 
+/** What the sender chose. The one-button path defaults to an open screen stream; the others stay selectable. */
+export const SEND_MODES = ["screen-open", "screen-secure", "sound-open", "sound-secure", "code"] as const;
+export type SendModeChoice = (typeof SEND_MODES)[number];
+export const DEFAULT_SEND_MODE: SendModeChoice = "screen-open";
+
 export interface SendIntent {
   /** Relay reachable within the probe window. */
   online: boolean;
@@ -25,6 +30,59 @@ export function resolveSendMode(intent: SendIntent): ResolvedSendMode {
     return intent.anyoneWatching ? "broadcast" : "airgap";
   }
   return intent.allowRoom ? "room" : "direct";
+}
+
+/** Stored choice, or the open screen stream when the value is missing or stale. */
+export function sendModeChoice(v: unknown): SendModeChoice {
+  return (SEND_MODES as readonly string[]).includes(v as string) ? (v as SendModeChoice) : DEFAULT_SEND_MODE;
+}
+
+/** Route that performs `mode`. File selection is shared, so switching keeps the same files. */
+export function sendModePath(mode: SendModeChoice): "/send" | "/offline/send" | "/acoustic/broadcast" | "/acoustic/send" | "/share" {
+  switch (mode) {
+    case "screen-open":
+      return "/send";
+    case "screen-secure":
+      return "/offline/send";
+    case "sound-open":
+      return "/acoustic/broadcast";
+    case "sound-secure":
+      return "/acoustic/send";
+    case "code":
+      return "/share";
+  }
+}
+
+/** Short label for the send-mode control. */
+export function sendModeOptionLabel(mode: SendModeChoice): string {
+  switch (mode) {
+    case "screen-open":
+      return "Screen, anyone watching";
+    case "screen-secure":
+      return "Screen, only their phone";
+    case "sound-open":
+      return "Speaker, anyone listening";
+    case "sound-secure":
+      return "Speaker, only their phone";
+    case "code":
+      return "Show a code";
+  }
+}
+
+/** Home-tile description for the saved send mode. */
+export function sendModeHomeDesc(mode: SendModeChoice): string {
+  switch (mode) {
+    case "screen-open":
+      return "Drop the files and tap Send. Their camera reads your screen. No server.";
+    case "screen-secure":
+      return "Scan their key code, then stream through your screen. Only that phone can open it.";
+    case "sound-open":
+      return "Play the file as tones. Anyone who can hear this device can receive it.";
+    case "sound-secure":
+      return "Scan their key code, then play tones only that phone can open.";
+    case "code":
+      return "Show a code they scan. You approve each device before anything is sent.";
+  }
 }
 
 /** Human label for the resolved mode (no jargon). */

@@ -14,6 +14,7 @@ import {
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FilePicker } from "../../src/components/FilePicker";
+import { SendModePicker } from "../../src/components/send-mode-picker";
 import { Scanner } from "../../src/components/Scanner";
 import { Steps } from "../../src/components/Steps";
 import { playAcousticSender } from "../../src/lib/acoustic-audio";
@@ -135,6 +136,7 @@ export default function AcousticSend() {
   return (
     <Screen>
       <Title eyebrow="Sound · Secure">Send through the speaker</Title>
+      <SendModePicker current="sound-secure" />
       <Steps current={rk ? 2 : 1} steps={["They show, you film", "You play, they listen"]} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}

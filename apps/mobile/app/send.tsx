@@ -6,6 +6,7 @@ import { describeQrStream, prepareBroadcastStream, qrStreamSetting, type FacetSe
 import { useMemo, useState } from "react";
 import { FacetStream } from "../src/components/FacetStream";
 import { FilePicker } from "../src/components/FilePicker";
+import { SendModePicker } from "../src/components/send-mode-picker";
 import { toEnvelopeInputs } from "../src/lib/files";
 import { useSelection } from "../src/lib/selection";
 import { useSession } from "../src/lib/session";
@@ -31,6 +32,7 @@ export default function Send() {
     <Screen>
       <Title eyebrow="Send">One button. Their inbox.</Title>
       <Notice>Anyone who can see this screen can receive these files. Nothing is uploaded.</Notice>
+      <SendModePicker current="screen-open" />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <Stack>
         <Button

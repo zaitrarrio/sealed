@@ -3,6 +3,7 @@
  * fingerprint, cached chain links) and settings. The chain is re-verified from link 0 on every load.
  */
 import { fromB64url, toB64url, verifyChain, type ChainState } from "@sealed/core";
+import type { SendModeChoice } from "./mode-resolution";
 import { kvDelete, kvGet, kvSet } from "./idb";
 import { deviceKeysFromStored, generateStoredDeviceKeys, type StoredDeviceKeys, type WebDeviceKeys } from "./webcrypto-keys";
 
@@ -28,6 +29,8 @@ export interface Settings {
   trustedCodeOrigins?: string[];
   /** How this browser draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
+  /** Last way the user chose to send. Missing means an open screen stream. */
+  sendMode?: SendModeChoice;
 }
 
 /** Loads this browser's device keys, generating and persisting them on first use (receivers need no account). */

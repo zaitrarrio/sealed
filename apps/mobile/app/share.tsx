@@ -16,6 +16,7 @@ import { Redirect, router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { FilePicker } from "../src/components/FilePicker";
+import { SendModePicker } from "../src/components/send-mode-picker";
 import { QrCode } from "../src/components/QrCode";
 import { formatBytes } from "../src/lib/bytes";
 import { codeOrigin } from "../src/lib/config";
@@ -236,6 +237,7 @@ export default function Share() {
     return (
       <Screen>
         <Title eyebrow="Send">Choose files</Title>
+        <SendModePicker current="code" />
         {!s.active ? <Notice tone="danger">This phone is not an active device of your identity, so it cannot send.</Notice> : null}
         {s.keys && !s.keys.hardware ? <Notice tone="danger">This phone has no secure hardware key, so it cannot approve receivers. Offline send works without approval.</Notice> : null}
         <FilePicker files={files} onChange={setFiles} disabled={starting} />

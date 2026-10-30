@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { FacetStream } from "../components/FacetStream";
 import { FilePicker } from "../components/FilePicker";
+import { SendModePicker } from "../components/send-mode-picker";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
 import { toEnvelopeInputs } from "../lib/files";
 import { useSelection } from "../lib/selection";
@@ -28,6 +29,7 @@ export function QuickSendPage() {
     <div className="stack-lg">
       <PageTitle eyebrow="Send">One button. Their inbox.</PageTitle>
       <Notice>Anyone who can see this screen can receive these files. Nothing is uploaded.</Notice>
+      <SendModePicker current="screen-open" />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <button
         type="button"

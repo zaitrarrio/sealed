@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { FacetStream } from "../../src/components/FacetStream";
 import { FilePicker } from "../../src/components/FilePicker";
+import { SendModePicker } from "../../src/components/send-mode-picker";
 import { Scanner } from "../../src/components/Scanner";
 import { Steps } from "../../src/components/Steps";
 import { TorchWatcher } from "../../src/components/TorchWatcher";
@@ -129,6 +130,7 @@ export default function SendOffline() {
   return (
     <Screen>
       <Title eyebrow="Share offline · Secure">Send to one phone, through the screen</Title>
+      <SendModePicker current="screen-secure" />
       <Steps current={step} steps={["They show, you film", "Switch: you show, they film"]} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {files.length === 0 || !rk ? <FilePicker files={files} onChange={setFiles} disabled={busy} /> : null}

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { listContacts } from "../src/lib/contacts-store";
 import { useInbox } from "../src/lib/inbox";
+import { sendModeChoice, sendModeHomeDesc, sendModePath } from "../src/lib/mode-resolution";
 import { listReceived } from "../src/lib/received";
 import { useSession } from "../src/lib/session";
 import { Button, Notice, P, Screen, Stack, Tile, Title } from "../src/ui/kit";
@@ -13,6 +14,8 @@ export default function Home() {
   const inbox = useInbox();
   const [contacts, setContacts] = useState<number | null>(null);
   const [received, setReceived] = useState<number | null>(null);
+  const sendMode = sendModeChoice(s.settings.sendMode);
+  const openSend = () => router.push(sendModePath(sendMode));
 
   useFocusEffect(
     useCallback(() => {
@@ -26,7 +29,7 @@ export default function Home() {
       <Screen>
         <Title eyebrow="Sealed">Send a file. It shows up in their inbox.</Title>
         <P>No server and no code. Tap Send, and on the other phone point the camera at this screen.</P>
-        <Button title="Send" tone="primary" onPress={() => router.push("/send")} testID="action-share" />
+        <Button title="Send" tone="primary" onPress={openSend} testID="action-share" />
         <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
         <Stack>
           <Tile title="Set up an identity" desc="Optional. Pairing and codes use an identity. Send and Receive do not." onPress={() => router.push("/welcome")} />
@@ -50,8 +53,8 @@ export default function Home() {
         <Tile
           primary
           title="Send"
-          desc="Drop the files and tap Send. Their camera reads your screen. No server."
-          onPress={() => router.push("/send")}
+          desc={sendModeHomeDesc(sendMode)}
+          onPress={openSend}
           testID="action-share"
         />
         <Tile title="Receive" desc={waiting > 0 ? `${waiting} already waiting. New files show up here.` : "Tap once and point your camera at their screen."} onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />

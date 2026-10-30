@@ -1,6 +1,7 @@
 import { CodeError, claimCode, createReverseKeyOffer, randomBytes, SoftwareAgreementKey, toB64url } from "@sealed/core";
 import { describe, expect, it } from "vitest";
 import { tierForMeasurement } from "../src/lib/capability";
+import { sendModeChoice, sendModePath } from "../src/lib/mode-resolution";
 import { inAppRouteFor, peekCode, takeCode } from "../src/lib/code-stash";
 import { isSupportedFormat, toRgba } from "../src/lib/frame-convert";
 
@@ -124,5 +125,15 @@ describe("code layout", () => {
     expect(new Set(four.map((s) => s.x)).size).toBe(2);
     expect(new Set(four.map((s) => s.y)).size).toBe(2);
     expect(layoutCodes(1, 300, 500)[0]).toEqual({ x: 0, y: 100, side: 300 });
+  });
+});
+
+describe("send mode choice", () => {
+  it("keeps an explicit choice and falls back to an open screen stream", () => {
+    expect(sendModeChoice(undefined)).toBe("screen-open");
+    expect(sendModeChoice("nope")).toBe("screen-open");
+    expect(sendModeChoice("sound-secure")).toBe("sound-secure");
+    expect(sendModePath("code")).toBe("/share");
+    expect(sendModePath("screen-secure")).toBe("/offline/send");
   });
 });

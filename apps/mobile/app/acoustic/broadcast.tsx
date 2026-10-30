@@ -2,6 +2,7 @@
 import { ACOUSTIC_SIZE_WARN_BYTES, estimateAcousticSeconds, prepareBroadcastAcousticStream, type AcousticProfileId, type AcousticSender } from "@sealed/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FilePicker } from "../../src/components/FilePicker";
+import { SendModePicker } from "../../src/components/send-mode-picker";
 import { playAcousticSender } from "../../src/lib/acoustic-audio";
 import { formatBytes } from "../../src/lib/bytes";
 import { toEnvelopeInputs, totalSize } from "../../src/lib/files";
@@ -59,6 +60,7 @@ export default function AcousticBroadcast() {
     return (
       <Screen>
         <Title eyebrow="Anyone listening">Open broadcast over sound</Title>
+        <SendModePicker current="sound-open" />
         <Notice tone="info">Anyone who can hear these tones can receive the files — including people in the next room. Continue only for material meant for everyone present.</Notice>
         <FilePicker files={files} onChange={setFiles} />
         {bytes > ACOUSTIC_SIZE_WARN_BYTES ? (

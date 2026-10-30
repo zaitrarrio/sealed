@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { FacetStream } from "../components/FacetStream";
 import { FilePicker } from "../components/FilePicker";
+import { SendModePicker } from "../components/send-mode-picker";
 import { OpticalCapture, type CaptureResult, type CaptureUpdate } from "../components/OpticalCapture";
 import { QrCode } from "../components/QrCode";
 import { ReceivedFiles } from "../components/ReceivedFiles";
@@ -177,6 +178,7 @@ export function SendOfflinePage() {
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Share offline · Secure">Send to one device, through the screen</PageTitle>
+      <SendModePicker current="screen-secure" />
       <Steps current={rk ? 2 : 1} steps={["They show, you film", "Switch: you show, they film"]} />
       {error && (
         <div className="stack">
@@ -391,6 +393,7 @@ export function BroadcastSendPage() {
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Share offline · Anyone watching">Broadcast to everyone in view</PageTitle>
+      <SendModePicker current="screen-open" />
       <div className="card danger stack" role="note">
         <strong>Anyone who can see this screen can receive these files.</strong>
         <p style={{ margin: 0 }}>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</p>

@@ -3,6 +3,7 @@ import { describeQrStream, prepareBroadcastStream, qrStreamSetting, type FacetSe
 import { useMemo, useState } from "react";
 import { FacetStream } from "../../src/components/FacetStream";
 import { FilePicker } from "../../src/components/FilePicker";
+import { SendModePicker } from "../../src/components/send-mode-picker";
 import { toEnvelopeInputs } from "../../src/lib/files";
 import { useSelection } from "../../src/lib/selection";
 import { useSession } from "../../src/lib/session";
@@ -29,6 +30,7 @@ export default function BroadcastSend() {
   return (
     <Screen>
       <Title eyebrow="Share offline · Anyone watching">Broadcast to everyone in view</Title>
+      <SendModePicker current="screen-open" />
       <Card tone="danger">
         <B>Anyone who can see this screen can receive these files.</B>
         <P>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</P>

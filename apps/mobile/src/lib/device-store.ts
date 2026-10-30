@@ -5,6 +5,7 @@
  */
 import * as Device from "expo-device";
 import { fromB64url, toB64url, verifyChain, type ChainState } from "@sealed/core";
+import type { SendModeChoice } from "./mode-resolution";
 import { kvDelete, kvGet, kvSet } from "./storage";
 import type { KeyPolicy } from "../../modules/sealed-keystore";
 
@@ -31,6 +32,8 @@ export interface Settings {
   opticalMeasurement?: { captureFps: number; decodeMsPerFrame: number; at: number };
   /** How this phone draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
+  /** Last way the user chose to send. Missing means an open screen stream. */
+  sendMode?: SendModeChoice;
 }
 
 export function defaultDeviceLabel(): string {
