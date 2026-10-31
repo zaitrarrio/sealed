@@ -18,6 +18,7 @@ import type { GridFrameDecoder, NativePixelFormat } from "./native";
 import { PatchSender, PatchReceiver } from "./patch-stream";
 import { LearnedTransferSender, LearnedTransferReceiver } from "./learned-transfer";
 import { PATCH_PAYLOAD_BYTES, rawToRgba } from "./patch-modem";
+import { LEARNED_PAYLOAD_BYTES } from "./learned-waveform";
 
 const NAME = /^sealed-bench-(\d{1,10})-(\d{1,9})\.bin$/;
 export const BENCHMARK_SIZES = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024] as const;
@@ -163,12 +164,7 @@ export class BenchmarkMeter {
       }
 
       if (patchOk) {
-        if (this.firstValidAt === null) this.firstValidAt = t0;
-        if (this.patchReceiver.complete) {
-          this.completeAt ??= t0;
-          this.verified = this.patchReceiver.progress.verified;
-          this.payloadBytes = this.patchReceiver.progress.payloadBytes;
-        }
+        this.notePatch(t0);
         return;
       }
 
@@ -181,36 +177,21 @@ export class BenchmarkMeter {
         return;
       }
 
-      // No native grid or patch frame: if locked onto grid tier (1-3), stay focused without QR overhead
-      const currentTier = this.receiver.progress.tier;
-      if (currentTier !== null && currentTier > 0) return;
+      // Native grid covers T1–T4 only. A miss can still be a T5 learned frame.
+      if (this.gridLocked()) return;
+      if (this.takeLearned(image, t0)) return;
       this.track(() => this.receiver.push(image, this.now()));
       return;
     }
 
     // Native not available: try baseline patch modem (T4), then learned receiver (T5), then grid/QR (T0-T3)
     this.inputs++;
-    const patchOk = this.patchReceiver.pushImage(image, t0);
-    if (patchOk) {
-      if (this.firstValidAt === null) this.firstValidAt = t0;
-      if (this.patchReceiver.complete) {
-        this.completeAt ??= t0;
-        this.verified = this.patchReceiver.progress.verified;
-        this.payloadBytes = this.patchReceiver.progress.payloadBytes;
-      }
+    if (this.patchReceiver.pushImage(image, t0)) {
+      this.notePatch(t0);
       return;
     }
 
-    const learnedOk = this.learnedReceiver.pushImage(image, t0);
-    if (learnedOk) {
-      if (this.firstValidAt === null) this.firstValidAt = t0;
-      if (this.learnedReceiver.complete) {
-        this.completeAt ??= t0;
-        this.verified = this.learnedReceiver.progress.verified;
-        this.payloadBytes = this.learnedReceiver.progress.payloadBytes;
-      }
-      return;
-    }
+    if (this.takeLearned(image, t0)) return;
 
     this.track(() => this.receiver.push(image, this.now()));
   }
@@ -240,12 +221,7 @@ export class BenchmarkMeter {
       }
 
       if (patchOk) {
-        if (this.firstValidAt === null) this.firstValidAt = t0;
-        if (this.patchReceiver.complete) {
-          this.completeAt ??= t0;
-          this.verified = this.patchReceiver.progress.verified;
-          this.payloadBytes = this.patchReceiver.progress.payloadBytes;
-        }
+        this.notePatch(t0);
         return;
       }
 
@@ -257,6 +233,9 @@ export class BenchmarkMeter {
         });
         return;
       }
+
+      if (this.gridLocked()) return;
+      this.takeLearned(rawToRgba(data, width, height, stride, format, 720), t0);
       return;
     }
 
@@ -264,27 +243,49 @@ export class BenchmarkMeter {
     this.inputs++;
     const img = rawToRgba(data, width, height, stride, format, 720);
     if (this.patchReceiver.pushImage(img, t0)) {
-      if (this.firstValidAt === null) this.firstValidAt = t0;
-      if (this.patchReceiver.complete) {
-        this.completeAt ??= t0;
-        this.verified = this.patchReceiver.progress.verified;
-        this.payloadBytes = this.patchReceiver.progress.payloadBytes;
-      }
+      this.notePatch(t0);
       return;
     }
 
-    if (this.learnedReceiver.pushImage(img, t0)) {
-      if (this.firstValidAt === null) this.firstValidAt = t0;
-      if (this.learnedReceiver.complete) {
-        this.completeAt ??= t0;
-        this.verified = this.learnedReceiver.progress.verified;
-        this.payloadBytes = this.learnedReceiver.progress.payloadBytes;
-      }
-      return;
+    this.takeLearned(img, t0);
+  }
+
+  /** Colour-grid tier (T1–T3) already locked from native frames. */
+  private gridLocked(): boolean {
+    const tier = this.receiver.progress.tier;
+    return tier !== null && tier > 0;
+  }
+
+  private notePatch(t0: number): void {
+    if (this.firstValidAt === null) this.firstValidAt = t0;
+    if (this.patchReceiver.complete) {
+      this.completeAt ??= t0;
+      this.verified = this.patchReceiver.progress.verified;
+      this.payloadBytes = this.patchReceiver.progress.payloadBytes;
     }
   }
 
-  /** Decodes grid tiers with the native module from now on; the receiver keeps QR from images. */
+  /**
+   * T5 learned modem. The native decoder stops at T4, so a native miss still reaches this receiver.
+   * Returns true only when a packet decoded; anchor-only frames keep falling through to the colour-grid decoder.
+   */
+  private takeLearned(image: RgbaImage, t0: number): boolean {
+    if (this.patchReceiver.progress.packetsReceived > 0 || this.gridLocked()) return false;
+    const ok = this.learnedReceiver.pushImage(image, t0);
+    if (ok) this.noteLearned(t0);
+    return ok;
+  }
+
+  private noteLearned(t0: number): void {
+    if (this.firstValidAt === null) this.firstValidAt = t0;
+    if (this.learnedReceiver.complete) {
+      this.completeAt ??= t0;
+      this.verified = this.learnedReceiver.progress.verified;
+      this.payloadBytes = this.learnedReceiver.progress.payloadBytes;
+    }
+  }
+
+  /** Decodes colour-grid and T4 frames with the native module. T5 still uses the learned receiver. */
   useNative(decoder: GridFrameDecoder): void {
     this.native = decoder;
     this.receiver.setGridFromImages(false);
@@ -331,7 +332,13 @@ export class BenchmarkMeter {
     const secs = elapsed / 1000;
 
     const learnedProg = this.learnedReceiver.progress;
-    if (learnedProg.isLocked) {
+    const patchProg = this.patchReceiver.progress;
+    const grid = this.receiver.progress;
+    const gridActive = grid.framesDecoded > 0 || (grid.tier !== null && grid.tier > 0);
+    const patchActive = patchProg.packetsReceived > 0 || patchProg.complete;
+    const learnedActive = learnedProg.packetsReceived > 0 || learnedProg.complete;
+    // Anchor hits are shared by T4 and T5. A tier wins once it has packets; anchors only count while nothing else has.
+    if (learnedActive || (learnedProg.isLocked && !patchActive && !gridActive)) {
       const stage: BenchmarkStage =
         this.inputs === 0
           ? "no-input"
@@ -352,7 +359,7 @@ export class BenchmarkMeter {
               ? `Locked: T5 Learned Optical Modem (${learnedProg.packetsReceived} packets, ${learnedProg.glareErasures} erasures, GMI ${learnedProg.meanGmi.toFixed(2)}, goodput ${(learnedProg.goodputBytesPerSecond / 1024).toFixed(1)} KB/s)`
               : "Transmission locked: T5 Learned Optical Modem (anchors acquired)",
         tier: 5,
-        symbolSize: PATCH_PAYLOAD_BYTES,
+        symbolSize: LEARNED_PAYLOAD_BYTES,
         payloadBytes: learnedProg.payloadBytes,
         inputs: this.inputs,
         validFrames: learnedProg.packetsReceived,
@@ -366,14 +373,13 @@ export class BenchmarkMeter {
         goodputBytesPerSecond: learnedProg.goodputBytesPerSecond,
         recentLoss: null,
         decodeMsPerFrame: this.nativeMs.length ? this.nativeMs.reduce((a, b) => a + b, 0) / this.nativeMs.length : null,
-        decoder: this.native ? "native" : "javascript",
+        decoder: "javascript",
         verified: learnedProg.verified,
         error: this.error,
       };
     }
 
-    const patchProg = this.patchReceiver.progress;
-    if (patchProg.isLocked) {
+    if (patchActive || (patchProg.isLocked && !gridActive)) {
       const stage: BenchmarkStage =
         this.inputs === 0
           ? "no-input"

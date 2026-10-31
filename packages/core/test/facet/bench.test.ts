@@ -142,5 +142,72 @@ describe("optical benchmark", () => {
     expect(r.tier).toBe(5);
     expect(r.goodputBytesPerSecond).toBeGreaterThan(0);
     expect(r.verdict).toContain("Learned Optical Modem");
+    expect(r.decoder).toBe("javascript");
+  });
+
+  it("decodes T5 while the native grid decoder is attached and returns no frame", async () => {
+    const c = clock(33);
+    const meter = new BenchmarkMeter(c.now);
+    meter.useNative({
+      push: () => [],
+      pushRaw: () => [],
+      pixelsPerCell: 0,
+      dispose() {},
+    });
+
+    const { sender, size } = await prepareBenchmarkStream({ size: 16 * 1024, tier: 5, seed: 5555 });
+    for (let i = 0; i < 400 && !meter.complete; i++) {
+      const frame = sender.next();
+      meter.pushImage(sender.render(frame, 560));
+      c.tick();
+    }
+
+    expect(meter.complete).toBe(true);
+    await meter.finished();
+    const r = meter.report();
+    expect(r.stage).toBe("verified");
+    expect(r.tier).toBe(5);
+    expect(r.verified).toBe(true);
+    expect(r.payloadBytes).toBe(size);
+    expect(r.decoder).toBe("javascript");
+  });
+
+  it("decodes T5 from raw camera frames while the native grid decoder is attached", async () => {
+    const c = clock(33);
+    const meter = new BenchmarkMeter(c.now);
+    meter.useNative({
+      push: () => [],
+      pushRaw: () => [],
+      pixelsPerCell: 0,
+      dispose() {},
+    });
+
+    const { sender, size } = await prepareBenchmarkStream({ size: 16 * 1024, tier: 5, seed: 4242 });
+    for (let i = 0; i < 400 && !meter.complete; i++) {
+      const img = sender.render(sender.next(), 560);
+      const stride = img.width * 4 + 64;
+      const bgra = new Uint8Array(stride * img.height);
+      for (let y = 0; y < img.height; y++) {
+        for (let x = 0; x < img.width; x++) {
+          const src = (y * img.width + x) * 4;
+          const dst = y * stride + x * 4;
+          bgra[dst] = img.data[src + 2] as number;
+          bgra[dst + 1] = img.data[src + 1] as number;
+          bgra[dst + 2] = img.data[src] as number;
+          bgra[dst + 3] = 255;
+        }
+      }
+      meter.pushRaw(bgra, img.width, img.height, stride, "bgra");
+      c.tick();
+    }
+
+    expect(meter.complete).toBe(true);
+    await meter.finished();
+    const r = meter.report();
+    expect(r.stage).toBe("verified");
+    expect(r.tier).toBe(5);
+    expect(r.verified).toBe(true);
+    expect(r.payloadBytes).toBe(size);
+    expect(r.decoder).toBe("javascript");
   });
 });
