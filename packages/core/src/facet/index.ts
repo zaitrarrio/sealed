@@ -11,8 +11,11 @@ export {
   prepareBroadcastStream,
   airgapReceiverSas,
   openOpticalEnvelope,
+  opticalModemSetting,
   OpticalError,
   type BroadcastPublisher,
+  type OpticalModem,
+  type OpticalSource,
   type QrStreamOptions,
   type OpenedOptical,
 } from "./optical";

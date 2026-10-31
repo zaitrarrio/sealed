@@ -23,7 +23,8 @@ import type { Manifest } from "../envelope/manifest";
 import { encodeOti } from "../fec/index";
 import type { StreamDescriptor, Tier } from "./types";
 import { FacetSender } from "./sender";
-import type { FacetReceiver } from "./receiver";
+import { LearnedTransferSender } from "./learned-transfer";
+import type { LearnedSeal } from "./learned-seal";
 import { isTier, planStreamOti } from "./tiers";
 
 const AIRGAP_TTL_SECONDS = 24 * 3600;
@@ -31,6 +32,24 @@ const AIRGAP_TTL_SECONDS = 24 * 3600;
 // up with the stream; the colour-grid tiers need the JavaScript pixel decoder (ADR-0018).
 const DEFAULT_AIRGAP_TIER: Tier = 0;
 const DEFAULT_BROADCAST_TIER: Tier = 0;
+
+/** How a screen transfer is drawn. QR is the default; T5 is the learned 4-level modem. */
+export type OpticalModem = "qr" | "t5";
+
+export function opticalModemSetting(v: unknown): OpticalModem {
+  return v === "t5" ? "t5" : "qr";
+}
+
+/** What `openOpticalEnvelope` needs: the reconstructed envelope and its descriptor. */
+export interface OpticalSource {
+  result(): Uint8Array | null;
+  readonly descriptor: StreamDescriptor | null;
+}
+
+function learnedSender(envelope: Uint8Array, streamId: Uint8Array, seal: LearnedSeal): LearnedTransferSender {
+  const id = new DataView(streamId.buffer, streamId.byteOffset, streamId.byteLength).getUint32(0, false);
+  return new LearnedTransferSender(envelope, id, id, seal);
+}
 
 /** Error raised when an optical Envelope cannot be opened (missing key material, wrong device, bad signature). */
 export class OpticalError extends Error {
@@ -63,6 +82,22 @@ export interface QrStreamOptions {
 }
 
 /** Sender steps 2–3 (§6.5). */
+export function prepareAirgapStream(o: {
+  files: readonly EnvelopeInput[];
+  reverseKey: Extract<ParsedCode, { kind: "reverse-key" }>;
+  senderKeys?: DeviceKeys;
+  senderLabel: string;
+  tier: 5;
+  qr?: QrStreamOptions;
+}): Promise<{ sender: LearnedTransferSender; sas: string; transferId: Uint8Array }>;
+export function prepareAirgapStream(o: {
+  files: readonly EnvelopeInput[];
+  reverseKey: Extract<ParsedCode, { kind: "reverse-key" }>;
+  senderKeys?: DeviceKeys;
+  senderLabel: string;
+  tier?: Tier;
+  qr?: QrStreamOptions;
+}): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array }>;
 export async function prepareAirgapStream(o: {
   files: readonly EnvelopeInput[];
   reverseKey: Extract<ParsedCode, { kind: "reverse-key" }>;
@@ -71,11 +106,12 @@ export async function prepareAirgapStream(o: {
   tier?: Tier;
   /** T0 stream shape: bytes per QR code and frame hold (ADR-0019). */
   qr?: QrStreamOptions;
-}): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array }> {
+}): Promise<{ sender: FacetSender | LearnedTransferSender; sas: string; transferId: Uint8Array }> {
   const rk = o.reverseKey;
   const requested = o.tier ?? (isTier(rk.tier) ? rk.tier : DEFAULT_AIRGAP_TIER);
-  // Never exceed the receiver's reported capability.
-  const tier = (isTier(rk.tier) ? Math.min(requested, rk.tier) : requested) as Tier;
+  // T5 is a different modem, not a higher colour-grid tier. Use it only when the receiver offered it.
+  const tier = (requested === 5 ? 5 : isTier(rk.tier) ? Math.min(requested, rk.tier) : requested) as Tier;
+  if (tier === 5 && rk.tier !== 5) throw new OpticalError("this receiver did not offer the T5 learned modem");
   const streamId = randomBytes(4);
   const transferId = randomBytes(16);
   const cek = randomBytes(32);
@@ -90,6 +126,17 @@ export async function prepareAirgapStream(o: {
     ...(o.senderKeys ? { sender: { key: o.senderKeys.signing, label: o.senderLabel } } : {}),
   });
   const manifestPart = manifestPartOf(bytes).slice();
+  if (tier === 5) {
+    const sender = learnedSender(bytes, streamId, {
+      mode: "airgap",
+      streamId,
+      senderPublicKey: senderAgreement.publicKey,
+      wrap,
+      senderLabel: o.senderLabel,
+    });
+    const sas = airgapSas(rk.nonce, streamId, rk.receiverPublicKey, senderAgreement.publicKey);
+    return { sender, sas, transferId };
+  }
   const sender = new FacetSender({
     envelope: bytes,
     tier,
@@ -102,7 +149,7 @@ export async function prepareAirgapStream(o: {
 }
 
 /** Receiver step 2 (§6.5): the SAS to compare, once a descriptor carrying the sender key has been decoded. */
-export function airgapReceiverSas(receiver: FacetReceiver, nonce: Uint8Array, receiverPublicKey: Uint8Array): string | null {
+export function airgapReceiverSas(receiver: OpticalSource, nonce: Uint8Array, receiverPublicKey: Uint8Array): string | null {
   const d = receiver.descriptor;
   if (!d || !d.senderPublicKey) return null;
   return airgapSas(nonce, d.streamId, receiverPublicKey, d.senderPublicKey);
@@ -120,6 +167,20 @@ function broadcastObject(streamId: Uint8Array, oti: Uint8Array, manifestDigest: 
 }
 
 /** Sender side of Broadcast (§6.6). The client MUST warn the user before starting it (anyone in view can receive). */
+export function prepareBroadcastStream(o: {
+  files: readonly EnvelopeInput[];
+  publisher?: BroadcastPublisher;
+  tier: 5;
+  interleaveCompatible?: boolean;
+  qr?: QrStreamOptions;
+}): Promise<{ sender: LearnedTransferSender; transferId: Uint8Array }>;
+export function prepareBroadcastStream(o: {
+  files: readonly EnvelopeInput[];
+  publisher?: BroadcastPublisher;
+  tier?: Tier;
+  interleaveCompatible?: boolean;
+  qr?: QrStreamOptions;
+}): Promise<{ sender: FacetSender; transferId: Uint8Array }>;
 export async function prepareBroadcastStream(o: {
   files: readonly EnvelopeInput[];
   publisher?: BroadcastPublisher;
@@ -127,7 +188,7 @@ export async function prepareBroadcastStream(o: {
   interleaveCompatible?: boolean;
   /** T0 stream shape: bytes per QR code and frame hold (ADR-0019). */
   qr?: QrStreamOptions;
-}): Promise<{ sender: FacetSender; transferId: Uint8Array }> {
+}): Promise<{ sender: FacetSender | LearnedTransferSender; transferId: Uint8Array }> {
   const tier = o.tier ?? DEFAULT_BROADCAST_TIER;
   if (!isTier(tier)) throw new RangeError(`invalid tier ${String(tier)}`);
   const streamId = randomBytes(4);
@@ -153,6 +214,16 @@ export async function prepareBroadcastStream(o: {
     if (o.interleaveCompatible && tier !== 0) {
       compatibleSignature = await signObject(o.publisher.signing, "broadcast", broadcastObject(streamId, encodeOti(planStreamOti(bytes.length, 0, t0Size)), manifestDigest));
     }
+  }
+  if (tier === 5) {
+    const seal: LearnedSeal = { mode: "broadcast", streamId, cek };
+    if (o.publisher && descriptor.signature && descriptor.publisherSigningKey && descriptor.publisherFingerprint && descriptor.manifestDigest) {
+      seal.publisherFingerprint = descriptor.publisherFingerprint;
+      seal.publisherSigningKey = descriptor.publisherSigningKey;
+      seal.signature = descriptor.signature;
+      seal.manifestDigest = descriptor.manifestDigest;
+    }
+    return { sender: learnedSender(bytes, streamId, seal), transferId };
   }
   const sender = new FacetSender({
     envelope: bytes,
@@ -180,7 +251,7 @@ export interface OpenedOptical {
  * publisher signature result is reported, not enforced (the UI shows "Signature present, publisher not
  * verified" unless the fingerprint is pinned).
  */
-export async function openOpticalEnvelope(receiver: FacetReceiver, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }): Promise<OpenedOptical> {
+export async function openOpticalEnvelope(receiver: OpticalSource, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }): Promise<OpenedOptical> {
   const envelope = receiver.result();
   const d = receiver.descriptor;
   if (!envelope || !d) throw new OpticalError("the optical stream is not complete");
