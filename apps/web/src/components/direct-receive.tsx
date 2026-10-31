@@ -2,13 +2,18 @@
  * One-button receive with no relay and no code. The camera reads a Send on the other screen;
  * the files appear here when the stream completes.
  */
+import { opticalModemSetting } from "@sealed/core";
 import { useEffect, useState } from "react";
+import { OpticalModemField } from "./optical-modem-field";
 import { OpticalCapture, type CaptureUpdate } from "./OpticalCapture";
+import { useSession } from "../lib/session";
 import { ReceivedFiles } from "./ReceivedFiles";
 import { Notice, Progress } from "./ui";
 import { memoryFiles, type ReceivedFile } from "../lib/received";
 
 export function DirectReceive({ autoStart }: { autoStart: boolean }) {
+  const s = useSession();
+  const modem = opticalModemSetting(s.settings.opticalModem);
   const [capturing, setCapturing] = useState(autoStart);
   const [attempt, setAttempt] = useState(0);
   const [update, setUpdate] = useState<CaptureUpdate | null>(null);
@@ -31,9 +36,10 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
       ))}
       {capturing ? (
         <>
+          <OpticalModemField />
           <OpticalCapture
-            key={attempt}
-            init={{ type: "init", mode: "broadcast", tiers: [0] }}
+            key={`${attempt}-${modem}`}
+            init={{ type: "init", mode: "broadcast", ...(modem === "t5" ? { modem: "t5" } : { tiers: [0] }) }}
             onProgress={setUpdate}
             onComplete={(r) => {
               setBatches((prev) => [

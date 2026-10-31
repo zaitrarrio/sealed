@@ -6,7 +6,7 @@
  * On completion it unwraps (Air-gap) or reads the in-clear key (Broadcast), opens and verifies the Envelope, and
  * posts the files back.
  */
-import { EnvelopeReader, FacetReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, unwrapKey, type DeviceKeys, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress } from "@sealed/core";
+import { EnvelopeReader, FacetReceiver, LearnedTransferReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, unwrapKey, type DeviceKeys, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress } from "@sealed/core";
 import { deviceKeysFromStored } from "../lib/webcrypto-keys";
 import { nativeWasmUrl } from "../lib/native-wasm";
 import type { FromWorker, OpenedFileMessage, ToWorker, WorkerInit } from "./facet-protocol";
@@ -18,6 +18,8 @@ const MAX_QUEUE = 4;
 const MAX_EDGE = 1920;
 
 let receiver = new FacetReceiver();
+let learned = new LearnedTransferReceiver();
+let framesSeen = 0;
 
 /**
  * Native grid decoder (ADR-0023): the Rust decoder as WebAssembly, loaded once per worker when a grid tier is
@@ -116,13 +118,15 @@ async function tryManifest(): Promise<void> {
 
 function currentSas(): string | null {
   if (!init?.airgap) return null;
-  return airgapReceiverSas(receiver, init.airgap.nonce, init.airgap.agreementPublic);
+  const source = init.modem === "t5" ? learned : receiver;
+  return airgapReceiverSas(source, init.airgap.nonce, init.airgap.agreementPublic);
 }
 
 async function complete(): Promise<void> {
   finished = true;
   try {
-    const opened = await openOpticalEnvelope(receiver, device ? { device } : {});
+    const source = init?.modem === "t5" ? learned : receiver;
+    const opened = await openOpticalEnvelope(source, device ? { device } : {});
     const files: OpenedFileMessage[] = opened.files.map((f) => ({
       path: f.entry.path,
       size: f.entry.size,
@@ -160,6 +164,27 @@ async function pump(): Promise<void> {
       }
       if (!img) continue;
       const image = { width: img.width, height: img.height, data: img.data };
+      if (init?.modem === "t5") {
+        framesSeen++;
+        learned.pushImage(image, item.timestamp);
+        if (learned.progress.verified === false) {
+          post({ type: "error", message: "T5 stream failed its integrity check" });
+          finished = true;
+          return;
+        }
+        const progress = learned.facetProgress(framesSeen);
+        const now = performance.now();
+        if (progress.complete || now - lastPost > 100) {
+          lastPost = now;
+          post({ type: "progress", progress, sas: currentSas(), senderLabel: learned.descriptor?.senderLabel ?? null, files: manifestFiles, queue: queue.length, measurement: { captureFps: 0, pixelsPerCell: 0, decodeMsPerFrame: 0 }, nativeDecoder: false });
+        }
+        if (progress.complete) {
+          for (const q of queue) closeFrame(q.frame);
+          queue = [];
+          await complete();
+        }
+        continue;
+      }
       let progress: ReceiveProgress;
       if (native) {
         // Grid frames natively; the receiver then only looks for QR codes in the image (when tier 0 is allowed).
@@ -210,7 +235,9 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
     case "init":
       init = msg;
       receiver = new FacetReceiver(msg.tiers ? { tiers: msg.tiers } : {});
-      void setupNative(msg.tiers);
+      learned = new LearnedTransferReceiver();
+      framesSeen = 0;
+      void setupNative(msg.modem === "t5" ? [] : msg.tiers);
       finished = false;
       manifestFiles = null;
       manifestTried = null;
@@ -222,7 +249,9 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
       for (const q of queue) closeFrame(q.frame);
       queue = [];
       receiver = new FacetReceiver(init?.tiers ? { tiers: init.tiers } : {});
-      void setupNative(init?.tiers);
+      learned = new LearnedTransferReceiver();
+      framesSeen = 0;
+      void setupNative(init?.modem === "t5" ? [] : init?.tiers);
       finished = false;
       manifestFiles = null;
       manifestTried = null;

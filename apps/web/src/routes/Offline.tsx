@@ -3,10 +3,11 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { compress, ctEqual, createReverseKeyOffer, describeQrStream, fromB64url, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
+import { compress, ctEqual, createReverseKeyOffer, describeQrStream, fromB64url, opticalModemSetting, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type FrameSender, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { FacetStream } from "../components/FacetStream";
+import { OpticalModemField } from "../components/optical-modem-field";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
 import { OpticalCapture, type CaptureResult, type CaptureUpdate } from "../components/OpticalCapture";
@@ -93,7 +94,7 @@ export function SendOfflinePage() {
   const location = useLocation();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: FacetSender; sas: string } | null>(null);
+  const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string } | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,7 +130,7 @@ export function SendOfflinePage() {
 
   const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
   const onDelivered = useCallback(() => setConfirmed(false), []);
-  const live = useLiveRate(prepared?.sender ?? null, qrStream, onDelivered);
+  const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
   // Turn 2 starts by itself: as soon as there is a key and files, encrypt and start streaming.
   useEffect(() => {
@@ -165,7 +166,7 @@ export function SendOfflinePage() {
       <div className="stack-lg">
         <Steps current={2} steps={["They show, you film", "Switch: you show, they film"]} />
         <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testId="airgap-sender-sas" />
-        <FacetStream sender={prepared.sender} codesPerScreen={live.rate.codesPerScreen} caption={describeQrStream({ ...qrStream, ...live.rate })} onStop={() => setConfirmed(false)} />
+        <FacetStream sender={prepared.sender} codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1} caption={prepared.sender.tier === 5 ? "T5 learned · 64-byte symbols" : describeQrStream({ ...qrStream, ...live.rate })} onStop={() => setConfirmed(false)} />
         <TorchWatcher onMessage={live.onMessage} />
         <p className="subtle">
           {live.last && live.last !== "done" ? `Their device asked for ${live.last} · ` : ""}
@@ -217,6 +218,7 @@ export function SendOfflinePage() {
       {rk && (
         <div className="card stack">
           <strong>Got their key: {pinnedName ?? rk.label}</strong>
+          {rk.tier === 5 ? <p className="subtle" style={{ margin: 0 }}>They asked for the T5 learned modem. This screen will show 4-level gray frames.</p> : null}
           {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose the files to send; streaming starts as soon as you do.</p>}
           {bytes > 0 && (
             <p className="subtle" style={{ margin: 0 }}>
@@ -269,19 +271,20 @@ export function ReceiveOfflinePage() {
   // QR frames read by the browser's QR detector (ADR-0018). Every sender can make either.
   const makeOffer = async () => {
     if (!s.keys) return;
-    const tier: Tier = (await nativeDecoderAvailable()) ? 1 : 0;
+    const tier: Tier = opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : (await nativeDecoderAvailable()) ? 1 : 0;
     const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier);
     setOffer({ ...o, tier });
   };
 
-  // One offer per visit: the nonce shown in the code must be the one kept for the check code.
-  const offered = useRef(false);
+  // One offer per modem: the nonce shown in the code must be the one kept for the check code.
+  const offeredFor = useRef<string | null>(null);
+  const modem = opticalModemSetting(s.settings.opticalModem);
   useEffect(() => {
-    if (!s.keys || offered.current) return;
-    offered.current = true;
+    if (!s.keys || offeredFor.current === modem) return;
+    offeredFor.current = modem;
     void makeOffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.keys]);
+  }, [s.keys, modem]);
 
   if (result) {
     return (
@@ -307,9 +310,10 @@ export function ReceiveOfflinePage() {
         <div className="stack-lg" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" /> : <Spinner label="Preparing…" />}
           <p className="muted">They film this with Sealed → Share offline. It carries only this device's public key; nothing secret.</p>
+          <OpticalModemField />
           {offer && (
             <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-              {offer.tier === 0 ? "This browser reads QR frames." : "This browser decodes colour-grid frames natively (faster)."}
+              {offer.tier === 5 ? "This browser films the T5 learned modem." : offer.tier === 0 ? "This browser reads QR frames." : "This browser decodes colour-grid frames natively (faster)."}
             </p>
           )}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
@@ -320,7 +324,7 @@ export function ReceiveOfflinePage() {
       {capturing && offer && stored && (
         <div className="stack">
           <OpticalCapture
-            init={{ type: "init", mode: "airgap", ...(offer.tier === 0 ? { tiers: [0] } : {}), airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce } }}
+            init={{ type: "init", mode: "airgap", ...(offer.tier === 5 ? { modem: "t5" } : offer.tier === 0 ? { tiers: [0] } : {}), airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce } }}
             torch={signal.torch}
             onProgress={(u) => {
               setUpdate(u);
@@ -383,12 +387,13 @@ export function BroadcastSendPage() {
   const [files, setFiles] = useSelection();
   const [sign, setSign] = useState(Boolean(s.active));
   const [acknowledged, setAcknowledged] = useState(false);
-  const [sender, setSender] = useState<FacetSender | null>(null);
+  const [sender, setSender] = useState<FrameSender | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
 
-  if (sender) return <FacetStream sender={sender} codesPerScreen={qrStream.codesPerScreen} caption={`broadcast · ${describeQrStream(qrStream)}`} onStop={() => setSender(null)} />;
+  const modem = opticalModemSetting(s.settings.opticalModem);
+  if (sender) return <FacetStream sender={sender} codesPerScreen={sender.tier === 0 ? qrStream.codesPerScreen : 1} caption={sender.tier === 5 ? "broadcast · T5 learned · 64-byte symbols" : `broadcast · ${describeQrStream(qrStream)}`} onStop={() => setSender(null)} />;
 
   return (
     <div className="stack-lg">
@@ -398,6 +403,7 @@ export function BroadcastSendPage() {
         <strong>Anyone who can see this screen can receive these files.</strong>
         <p style={{ margin: 0 }}>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</p>
       </div>
+      <OpticalModemField />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <label className="toggle">
         <input type="checkbox" checked={sign} disabled={!s.active} onChange={(e) => setSign(e.target.checked)} />
@@ -419,7 +425,7 @@ export function BroadcastSendPage() {
           setBusy(true);
           setError(null);
           const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: qrStream })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: modem === "t5" ? 5 : 0, ...(modem === "qr" ? { qr: qrStream } : {}) })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));
@@ -443,6 +449,7 @@ export function BroadcastReceivePage() {
   const [result, setResult] = useState<{ files: ReceivedFile[]; publisher: PublisherView } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = useRef(0);
+  const modem = opticalModemSetting(s.settings.opticalModem);
 
   const classify = async (r: CaptureResult): Promise<PublisherView> => {
     const p = r.publisher;
@@ -488,12 +495,13 @@ export function BroadcastReceivePage() {
     <div className="stack-lg">
       <PageTitle eyebrow="Receive a broadcast">Point your camera at the screen</PageTitle>
       <p className="muted">You can start at any moment; the stream repeats. Keep the whole pattern in view until the progress reaches 100%.</p>
+      <OpticalModemField />
       {error && <Notice tone="danger">{error}</Notice>}
       {capturing ? (
         <>
           <OpticalCapture
-            key={key.current}
-            init={{ type: "init", mode: "broadcast", tiers: [0] }}
+            key={`${key.current}-${modem}`}
+            init={{ type: "init", mode: "broadcast", ...(modem === "t5" ? { modem: "t5" } : { tiers: [0] }) }}
             onProgress={setUpdate}
             onComplete={(r) => {
               void classify(r).then((publisher) =>

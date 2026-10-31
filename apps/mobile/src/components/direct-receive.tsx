@@ -2,8 +2,10 @@
  * One-button receive with no relay and no code. The camera reads a Send on the other screen;
  * the files appear here when the stream completes.
  */
+import { opticalModemSetting } from "@sealed/core";
 import { useEffect, useMemo, useState } from "react";
 import { CaptureStatus } from "./CaptureStatus";
+import { OpticalModemField } from "./optical-modem-field";
 import { OpticalCapture } from "./OpticalCapture";
 import { ReceivedFiles } from "./ReceivedFiles";
 import type { DecodeProgress, DecodeSessionOptions } from "../lib/facet-decode";
@@ -18,7 +20,8 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [batches, setBatches] = useState<ReceivedFile[][]>([]);
   const [error, setError] = useState<string | null>(null);
-  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast" }), [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const modem = opticalModemSetting(s.settings.opticalModem);
+  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast", modem }), [attempt, modem]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (autoStart) setCapturing(true);
@@ -33,8 +36,10 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
       ))}
       {capturing ? (
         <>
+          <OpticalModemField />
           <OpticalCapture
-            key={attempt}
+            key={`${attempt}-${modem}`}
+            decode={modem === "t5" ? "pixels" : "codes"}
             options={options}
             onProgress={setUpdate}
             onComplete={(r) => {

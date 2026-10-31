@@ -99,7 +99,7 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
     case "start": {
       const started = new BenchmarkMeter();
       meter = started;
-      // Grid tiers through the native module when it is available (ADR-0023); frames before it loads use JavaScript.
+      // Colour-grid and T4 through the native module when it is available (ADR-0023). T5 stays in the meter's learned receiver.
       const grid = (m.tiers ?? [0, 1, 2, 3, 4]).filter((t) => t >= 1 && t <= 4);
       if (grid.length) {
         void loadNative().then((f) => {

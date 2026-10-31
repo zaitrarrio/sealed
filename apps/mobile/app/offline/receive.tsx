@@ -7,7 +7,7 @@
  * The safety code appears once the first frames are read; files are stored encrypted at rest on completion and
  * kept only after the user confirms the codes matched.
  */
-import { createReverseKeyOffer, type Tier } from "@sealed/core";
+import { createReverseKeyOffer, opticalModemSetting, type Tier } from "@sealed/core";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -33,7 +33,7 @@ const NOOP = () => undefined;
 
 export default function ReceiveOffline() {
   const s = useSession();
-  const [tier, setTier] = useState<Tier>(() => tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable()));
+  const [tier, setTier] = useState<Tier>(() => (opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable())));
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
@@ -51,7 +51,7 @@ export default function ReceiveOffline() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.keys, tier]);
 
-  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys ? { mode: "airgap", airgap: { device: s.keys, nonce: offer.nonce } } : null), [offer, s.keys]);
+  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys ? { mode: "airgap", modem: tier === 5 ? "t5" : "qr", airgap: { device: s.keys, nonce: offer.nonce } } : null), [offer, s.keys, tier]);
 
   const rememberPixelSpeed = () => {
     const m = lastUpdate.current?.measurement;
@@ -106,16 +106,21 @@ export default function ReceiveOffline() {
           <Disclosure title="Advanced: stream type">
             <Segmented
               label="Stream type"
-              value={String(tier) as "0" | "1" | "2" | "3"}
-              onChange={(v) => setTier(Number(v) as Tier)}
+              value={String(tier) as "0" | "1" | "2" | "3" | "5"}
+              onChange={(v) => {
+                const next = Number(v) as Tier;
+                setTier(next);
+                void session.updateSettings({ opticalModem: next === 5 ? "t5" : "qr" });
+              }}
               options={[
                 ["0", "T0 QR"],
+                ["5", "T5 learned"],
                 ["1", "T1 grid"],
                 ["2", "T2"],
                 ["3", "T3"],
               ]}
             />
-            <P tone="subtle">{nativeFacetAvailable() ? "T0 is read by the phone's own QR detector. Grid tiers are decoded by Sealed's native decoder on this phone; the Benchmark measures how fast." : "T0 is read by the phone's own QR detector and works on every phone. Grid tiers carry more per frame but this build decodes them in JavaScript (slow); measure them with the Benchmark first."}</P>
+            <P tone="subtle">{tier === 5 ? "T5 is the learned 4-level modem. The sender films this code, then this phone films their screen." : nativeFacetAvailable() ? "T0 is read by the phone's own QR detector. Grid tiers are decoded by Sealed's native decoder on this phone; the Benchmark measures how fast." : "T0 is read by the phone's own QR detector and works on every phone. Grid tiers carry more per frame but this build decodes them in JavaScript (slow); measure them with the Benchmark first."}</P>
           </Disclosure>
         </View>
       ) : null}

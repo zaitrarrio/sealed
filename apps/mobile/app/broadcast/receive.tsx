@@ -2,10 +2,11 @@
  * Receive a broadcast (spec §3.7, §6.6). The publisher is named only when its signature verifies against a
  * pinned contact's chain (or this identity); otherwise the files are labelled unsigned or unverified.
  */
-import { compress, ctEqual, fromB64url } from "@sealed/core";
+import { compress, ctEqual, fromB64url, opticalModemSetting } from "@sealed/core";
 import { router } from "expo-router";
 import { useMemo, useState } from "react";
 import { CaptureStatus } from "../../src/components/CaptureStatus";
+import { OpticalModemField } from "../../src/components/optical-modem-field";
 import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { cachedChain, listContacts } from "../../src/lib/contacts-store";
@@ -26,7 +27,8 @@ export default function BroadcastReceive() {
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [result, setResult] = useState<{ files: ReceivedFile[]; publisher: PublisherView } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast" }), [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const modem = opticalModemSetting(s.settings.opticalModem);
+  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast", modem }), [attempt, modem]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const classify = async (r: DecodeResult): Promise<PublisherView> => {
     const p = r.publisher;
@@ -70,11 +72,13 @@ export default function BroadcastReceive() {
     <Screen>
       <Title eyebrow="Receive a broadcast">Point your camera at the screen</Title>
       <P>You can start at any moment; the stream repeats. Keep the whole pattern in view until the progress reaches 100%.</P>
+      <OpticalModemField />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {capturing ? (
         <>
           <OpticalCapture
-            key={attempt}
+            key={`${attempt}-${modem}`}
+            decode={modem === "t5" ? "pixels" : "codes"}
             options={options}
             onProgress={setUpdate}
             onComplete={(r) => {

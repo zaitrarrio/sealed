@@ -207,6 +207,7 @@ test("Benchmark → transfers: a setting kept on the showing side is what offlin
   const page = await context.newPage();
   await page.goto("/bench");
   await page.getByTestId("bench-role-show").check();
+  await page.getByTestId("bench-tier").selectOption("0");
   await expect(page.getByTestId("bench-saved")).toContainText("840 B × 1 at 10/s");
   await expect(page.getByTestId("bench-saved")).toContainText("(the default)");
   await page.getByTestId("bench-qr-size").selectOption("1664");
@@ -221,6 +222,7 @@ test("Benchmark → transfers: a setting kept on the showing side is what offlin
   // Kept across reloads, and drawn by Broadcast.
   await page.goto("/bench");
   await page.getByTestId("bench-role-show").check();
+  await page.getByTestId("bench-tier").selectOption("0");
   await expect(page.getByTestId("bench-saved")).toContainText("v30 · 1,664 B × 2 at 20/s");
   await page.goto("/broadcast");
   await page.getByTestId("file-input").setInputFiles({ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });

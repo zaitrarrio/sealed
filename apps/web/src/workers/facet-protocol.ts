@@ -6,6 +6,8 @@ export type DecodeMode = "airgap" | "broadcast";
 export interface WorkerInit {
   type: "init";
   mode: DecodeMode;
+  /** T5 films the learned modem from camera pixels. Absent means QR and the colour grid. */
+  modem?: "qr" | "t5";
   /**
    * Tiers to decode from camera frames (default all). [0] skips the colour-grid search, which costs hundreds of
    * milliseconds per frame, when only QR frames are expected.

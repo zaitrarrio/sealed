@@ -113,7 +113,8 @@ function CodeCapture({ options, onProgress, onComplete, onError, overlay, torch 
 
 function PixelCapture({ options, onProgress, onComplete, onError, overlay }: CaptureProps) {
   const { feed, done, reportError, isLocked, streamInfo } = useDecoder(options, onProgress, onComplete, onError);
-  const native = useMemo(() => createGridDecoder([1, 2, 3]), []);
+  const learned = options.modem === "t5";
+  const native = useMemo(() => (learned ? null : createGridDecoder([1, 2, 3])), [learned]);
   useEffect(() => () => native?.dispose(), [native]);
   const onImage = useCallback((image: RgbaImage, at: number) => feed((s) => s.push(image, at)), [feed]);
   const onRaw = useCallback(

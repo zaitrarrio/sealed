@@ -6,7 +6,7 @@
  * T0 (QR) is read by the platform detector, as real offline transfers are. The colour-grid tiers use the
  * JavaScript pixel decoder, which is why they are marked experimental.
  */
-import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
+import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, opticalModemSetting, qrStreamSetting, type QrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -101,7 +101,7 @@ function ShowStream() {
       />
       {tier === "5" ? (
         <P tone="subtle">
-          T5 Learned Optical Modem (Learned Grid): Joint constrained waveform projection (Walsh-Hadamard), prime-step spatial interleaving, 2D deconvolution, residual neural equalizer with soft LLRs, and localized glare erasures.
+          T5 Learned Optical Modem: 4-level gray cells, Walsh–Hadamard calibration tiles, a Laplacian equalizer, and Reed–Solomon on each patch. Fountain symbols are 64 bytes.
         </P>
       ) : tier === "4" ? (
         <P tone="subtle">
@@ -145,6 +145,13 @@ function ShowStream() {
             .finally(() => setBusy(false));
         }}
       />
+      {tier === "5" ? (
+        <Button
+          title={opticalModemSetting(s.settings.opticalModem) === "t5" ? "Offline transfers already use T5" : "Use T5 for my offline transfers"}
+          testID="bench-use-t5"
+          onPress={() => void session.updateSettings({ opticalModem: "t5" })}
+        />
+      ) : null}
       {tier === "0" ? <UseForTransfers chosen={chosen} isSaved={isSaved} /> : null}
     </Stack>
   );
@@ -188,13 +195,13 @@ function UseForTransfers({ chosen, isSaved }: { chosen: QrStreamSetting; isSaved
   return (
     <Card>
       <P>After a test: if the other phone reached “verified” quickly, keep this setting for when this phone sends offline.</P>
-      <Button title={`Use ${describeQrStream(chosen)} for my offline transfers`} testID="bench-use" onPress={() => void session.updateSettings({ qrStream: chosen })} />
+      <Button title={`Use ${describeQrStream(chosen)} for my offline transfers`} testID="bench-use" onPress={() => void session.updateSettings({ qrStream: chosen, opticalModem: "qr" })} />
     </Card>
   );
 }
 
 function FilmStream() {
-  const [path, setPath] = useState<"codes" | "pixels">("codes");
+  const [path, setPath] = useState<"codes" | "pixels">("pixels");
   const [run, setRun] = useState(0);
   const [running, setRunning] = useState(false);
   const meter = useRef(new BenchmarkMeter());
@@ -228,7 +235,7 @@ function FilmStream() {
 
   const start = () => {
     meter.current = new BenchmarkMeter();
-    // Grid tiers through the native decoder when this build has it (ADR-0023).
+    // Colour-grid and T4 go through the native decoder (ADR-0023). T5 is not a native tier; the meter runs the learned receiver when native returns no frame.
     native.current?.dispose();
     native.current = path === "pixels" ? createGridDecoder([1, 2, 3, 4]) : null;
     if (native.current) meter.current.useNative(native.current);
@@ -262,9 +269,10 @@ function FilmStream() {
         }}
         options={[
           ["codes", "QR (system detector)"],
-          ["pixels", nativeFacetAvailable() ? "Grid (native)" : "Grid (JavaScript)"],
+          ["pixels", nativeFacetAvailable() ? "Grid + T5" : "Grid + T5 (JavaScript)"],
         ]}
       />
+      {path === "pixels" ? <P tone="subtle">Film a T5 stream on this path. The learned modem runs in JavaScript; colour-grid and T4 use the native decoder when this phone has it.</P> : null}
       {!running ? <Button title={report ? "Film again" : "Start filming"} tone="primary" onPress={start} testID="bench-film" /> : null}
       {running ? (
         path === "codes" ? (

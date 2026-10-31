@@ -10,11 +10,13 @@
 import {
   EnvelopeReader,
   FacetReceiver,
+  LearnedTransferReceiver,
   airgapReceiverSas,
   openOpticalEnvelope,
   unwrapKey,
   type DeviceKeys,
   type FileEntry,
+  type OpticalModem,
   type ReceiveProgress,
   type RgbaImage,
 } from "@sealed/core";
@@ -43,12 +45,16 @@ export interface DecodeResult {
 
 export interface DecodeSessionOptions {
   mode: DecodeMode;
+  /** T5 films the learned modem. QR and the colour grid stay on the existing receiver. */
+  modem?: OpticalModem;
   /** Air-gap: this device's keys and the nonce of the reverse key code it displayed. */
   airgap?: { device: DeviceKeys; nonce: Uint8Array };
 }
 
 export class FacetDecodeSession {
   private receiver = new FacetReceiver();
+  private learned = new LearnedTransferReceiver();
+  private framesSeen = 0;
   private manifestFiles: { path: string; size: number }[] | null = null;
   private manifestTried: object | null = null;
   private done = false;
@@ -61,6 +67,8 @@ export class FacetDecodeSession {
 
   reset(): void {
     this.receiver = new FacetReceiver();
+    this.learned = new LearnedTransferReceiver();
+    this.framesSeen = 0;
     this.manifestFiles = null;
     this.manifestTried = null;
     this.done = false;
@@ -68,6 +76,11 @@ export class FacetDecodeSession {
 
   /** Feeds one camera frame (pixel path). Returns the progress, and the result once the stream is complete. */
   async push(image: RgbaImage, timestampMs: number): Promise<{ update: DecodeProgress; result?: DecodeResult }> {
+    if (this.opts.modem === "t5") {
+      this.framesSeen++;
+      this.learned.pushImage(image, timestampMs);
+      return this.afterLearned();
+    }
     return this.after(this.receiver.push(image, timestampMs));
   }
 
@@ -104,7 +117,34 @@ export class FacetDecodeSession {
   private sas(): string | null {
     const a = this.opts.airgap;
     if (!a) return null;
-    return airgapReceiverSas(this.receiver, a.nonce, a.device.agreement.publicKey);
+    const source = this.opts.modem === "t5" ? this.learned : this.receiver;
+    return airgapReceiverSas(source, a.nonce, a.device.agreement.publicKey);
+  }
+
+  private async afterLearned(): Promise<{ update: DecodeProgress; result?: DecodeResult }> {
+    if (this.learned.progress.verified === false) throw new Error("T5 stream failed its integrity check");
+    const progress = this.learned.facetProgress(this.framesSeen);
+    const update: DecodeProgress = {
+      progress,
+      sas: this.sas(),
+      senderLabel: this.learned.descriptor?.senderLabel ?? null,
+      files: this.manifestFiles,
+      measurement: { captureFps: 0, pixelsPerCell: 0, decodeMsPerFrame: 0 },
+    };
+    if (!progress.complete || this.done) return { update };
+    this.done = true;
+    return { update, result: await this.openLearned() };
+  }
+
+  private async openLearned(): Promise<DecodeResult> {
+    const opened = await openOpticalEnvelope(this.learned, this.opts.airgap ? { device: this.opts.airgap.device } : {});
+    const s = opened.manifest.sender;
+    return {
+      mode: opened.mode,
+      files: opened.files.map((f) => ({ entry: f.entry, data: f.data })),
+      sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
+      publisher: opened.publisher ?? null,
+    };
   }
 
   private async tryManifest(): Promise<void> {

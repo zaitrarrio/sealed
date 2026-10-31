@@ -7,7 +7,7 @@
  * Both screens show the same safety code as soon as the receiver reads the first frames. The files can be
  * chosen before or after filming the key code.
  */
-import { compress, ctEqual, describeQrStream, prepareAirgapStream, qrStreamSetting, type FacetSender, type QrStreamSetting, type ParsedCode } from "@sealed/core";
+import { compress, ctEqual, describeQrStream, prepareAirgapStream, qrStreamSetting, type FacetSender, type FrameSender, type QrStreamSetting, type ParsedCode } from "@sealed/core";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
@@ -46,7 +46,7 @@ export default function SendOffline() {
   const { ref } = useLocalSearchParams<{ ref?: string }>();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: FacetSender; sas: string } | null>(null);
+  const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string } | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +84,7 @@ export default function SendOffline() {
 
   const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
   const onDelivered = useCallback(() => setStreaming(false), []);
-  const live = useLiveRate(prepared?.sender ?? null, qrStream, onDelivered);
+  const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
   // Turn 2 starts by itself: as soon as there is a key and files, encrypt and stream.
   useEffect(() => {
@@ -120,7 +120,7 @@ export default function SendOffline() {
         <Steps current={2} steps={["They show, you film", "Switch: you show, they film"]} />
         <Title eyebrow="Your turn to show">Turn your screen toward them</Title>
         <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testID="airgap-sender-sas" />
-        <FacetStream sender={prepared.sender} codesPerScreen={live.rate.codesPerScreen} caption={describeQrStream({ ...qrStream, ...live.rate })} onStop={() => setStreaming(false)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream sender={prepared.sender} codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1} caption={prepared.sender.tier === 5 ? "T5 learned · 64-byte symbols" : describeQrStream({ ...qrStream, ...live.rate })} onStop={() => setStreaming(false)} reduceMotion={s.settings.reduceMotion ?? false} />
         <TorchWatcher onMessage={live.onMessage} />
         <P tone="subtle">{live.last && live.last !== "done" ? `Their phone asked for ${live.last} · ` : ""}This phone stops by itself when theirs flashes that the files arrived. If the safety codes differ, stop: the key code was not theirs.</P>
       </Screen>
@@ -153,6 +153,7 @@ export default function SendOffline() {
       ) : (
         <Card>
           <B>{`Got their key: ${pinnedName ?? rk.label}`}</B>
+          {rk.tier === 5 ? <P tone="subtle">They asked for the T5 learned modem. This screen will show 4-level gray frames.</P> : null}
           {files.length === 0 ? <P>Choose the files to send; streaming starts as soon as you do.</P> : null}
           {bytes > 0 ? (
             <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, qrStream))} of streaming at ${describeQrStream(qrStream)}${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>

@@ -6,7 +6,7 @@
  * The filming side reads QR frames with the browser's BarcodeDetector when it has one (Chrome on Android and
  * macOS, Edge), otherwise it hands camera frames to Sealed's own decoder in a worker. The report says which.
  */
-import { BENCHMARK_SIZES, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type Tier } from "@sealed/core";
+import { BENCHMARK_SIZES, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, opticalModemSetting, qrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type Tier } from "@sealed/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CameraOverlay } from "../components/camera-overlay";
 import { FacetStream } from "../components/FacetStream";
@@ -91,8 +91,8 @@ function ShowStream() {
       </label>
       <label className="field">
         Stream type
-        <select value={tier} onChange={(e) => setTier(Number(e.target.value) as Tier)}>
-          <option value={5}>T5 — Learned Optical Modem (Learned Grid: Walsh-Hadamard + Neural Equalizer)</option>
+        <select value={tier} data-testid="bench-tier" onChange={(e) => setTier(Number(e.target.value) as Tier)}>
+          <option value={5}>T5 — Learned Optical Modem (4-level gray, 64-byte symbols)</option>
           <option value={4}>T4 — Monochrome Patch Modem (Oct 21 Baseline: Hard Thresholding)</option>
           <option value={0}>T0 — QR (every phone and browser)</option>
           <option value={1}>T1 — colour grid (experimental)</option>
@@ -101,9 +101,14 @@ function ShowStream() {
         </select>
       </label>
       {tier === 5 ? (
-        <p className="subtle">
-          <strong>T5 Learned Optical Modem (Learned Grid)</strong>: Joint constrained waveform projection (Walsh-Hadamard), prime-step spatial interleaving, 2D deconvolution, residual neural equalizer with soft LLR output, and localized specular glare erasures. Designed for &ge; 11.51 Mbps net goodput.
-        </p>
+        <>
+          <p className="subtle">
+            <strong>T5 Learned Optical Modem</strong>: 4-level gray cells, Walsh–Hadamard corner tiles for calibration, a Laplacian equalizer, and Reed–Solomon RS(105, 71) on each patch. Fountain symbols are 64 bytes.
+          </p>
+          <button type="button" className="btn block" data-testid="bench-use-t5" onClick={() => void session.updateSettings({ opticalModem: "t5" })}>
+            {opticalModemSetting(s.settings.opticalModem) === "t5" ? "Offline transfers already use T5" : "Use T5 for my offline transfers"}
+          </button>
+        </>
       ) : tier === 4 ? (
         <p className="subtle">
           <strong>T4 Monochrome Patch Modem (Oct 21 Baseline)</strong>: Naive hard-threshold binarization over 16 monochrome patches. Vulnerable to severe optical blur without neural equalization.
@@ -211,7 +216,7 @@ function UseForTransfers({ chosen, isSaved }: { chosen: ReturnType<typeof qrStre
   return (
     <div className="card stack">
       <p style={{ margin: 0 }}>After a test: if the other device reached “verified” quickly, keep this setting for when this device sends offline.</p>
-      <button type="button" className="btn block" data-testid="bench-use" onClick={() => void session.updateSettings({ qrStream: chosen })}>
+      <button type="button" className="btn block" data-testid="bench-use" onClick={() => void session.updateSettings({ qrStream: chosen, opticalModem: "qr" })}>
         Use {describeQrStream(chosen)} for my offline transfers
       </button>
     </div>
@@ -352,8 +357,8 @@ function FilmStream() {
       {reader && running && (
         <p className="subtle">
           {reader === "both"
-            ? "Dual-engine optical decoder: hardware QR detector + native SIMD WASM grid decoder (rotation invariant)."
-            : "Native SIMD WASM optical grid decoder active."}
+            ? "Hardware QR, native colour-grid and T4, and the JavaScript T5 learned modem on the same frames."
+            : "Native colour-grid and T4, plus the JavaScript T5 learned modem on the same frames."}
         </p>
       )}
       {running && torchOk !== null && (

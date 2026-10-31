@@ -89,7 +89,8 @@ export function OpticalCapture({
         const facing = track?.getSettings().facingMode;
         if (facing === "environment") setMirrored(false);
         if (track) cbs.current.onTorchSupport?.(torchSupported(track));
-        const qrOnly = init.tiers !== undefined && init.tiers.every((t) => t === 0);
+        const learned = init.modem === "t5";
+        const qrOnly = !learned && init.tiers !== undefined && init.tiers.every((t) => t === 0);
         const detector = qrOnly ? await qrDetector() : null;
         if (cancelled) return;
         if (detector) {
@@ -155,7 +156,7 @@ export function OpticalCapture({
       )}
       {reader && (
         <p className="subtle" data-testid="capture-reader" data-native={nativeDecoder ? "1" : "0"}>
-          {reader === "detector" ? "Reading with the browser's QR detector — the code can be anywhere in view." : `Reading camera frames in Sealed's ${nativeDecoder ? "native" : "JavaScript"} decoder; hold the other screen close and steady.`}
+          {reader === "detector" ? "Reading with the browser's QR detector — the code can be anywhere in view." : init.modem === "t5" ? "Reading the T5 learned modem from camera frames. Hold the other screen close and steady." : `Reading camera frames in Sealed's ${nativeDecoder ? "native" : "JavaScript"} decoder; hold the other screen close and steady.`}
         </p>
       )}
       {locked && <p className="subtle">{locked.length ? `Camera ${locked.join(", ")} locked for the stream.` : "This camera does not allow locking focus or exposure; hold steady."}</p>}

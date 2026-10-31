@@ -34,6 +34,8 @@ export interface Settings {
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
   /** Last way the user chose to send. Missing means an open screen stream. */
   sendMode?: SendModeChoice;
+  /** Screen modem for send and receive. Missing means QR. */
+  opticalModem?: "qr" | "t5";
 }
 
 export function defaultDeviceLabel(): string {
