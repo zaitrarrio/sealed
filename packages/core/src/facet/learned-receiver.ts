@@ -16,19 +16,11 @@
  *    - Soft parity & CRC-16 validation before passing valid packets to outer RaptorQ
  * 4. Calibrated temperature scaling parameter s.
  */
-import { crc16CcittFalse } from "./header";
 import { project, type Homography } from "./homography";
 import { sampleLuma, type LumaPlane } from "./detect";
-import {
-  PATCH_PAYLOAD_BYTES,
-  PATCH_HEADER_BYTES,
-  TOTAL_PATCHES,
-  PATCH_CELLS,
-  MIN_PATCH_CONTRAST,
-  getPatchBounds,
-  type PatchPacket,
-  type PatchType,
-} from "./patch-modem";
+import { calculateGmi } from "./identifiability";
+import { decodeLearnedCell, EQUALIZER_GAINS } from "./learned-waveform";
+import { TOTAL_PATCHES, PATCH_CELLS, MIN_PATCH_CONTRAST, getPatchBounds, type PatchPacket } from "./patch-modem";
 
 export interface LearnedReceiverOptions {
   temporalWindow?: 1 | 2 | 4; // Number of consecutive frames stacked
@@ -218,7 +210,6 @@ export class SpatiotemporalNeuralEqualizer {
 
 export class ProbabilisticLearnedReceiver {
   private readonly opts: Required<LearnedReceiverOptions>;
-  private readonly equalizer: SpatiotemporalNeuralEqualizer;
   private readonly temporalBuffer: LumaPlane[] = [];
 
   constructor(options: LearnedReceiverOptions = {}) {
@@ -228,7 +219,6 @@ export class ProbabilisticLearnedReceiver {
       minContrast: options.minContrast ?? MIN_PATCH_CONTRAST,
       useNeuralEqualizer: options.useNeuralEqualizer ?? true,
     };
-    this.equalizer = new SpatiotemporalNeuralEqualizer(this.opts.temporalWindow);
   }
 
   /**
@@ -246,194 +236,61 @@ export class ProbabilisticLearnedReceiver {
     let erasureCount = 0;
     let crcErrors = 0;
 
+    const gains = this.opts.useNeuralEqualizer ? EQUALIZER_GAINS : [0];
+    const gmiBits: number[] = [];
+    const gmiLlrs: number[] = [];
+
     for (let pid = 0; pid < TOTAL_PATCHES; pid++) {
       const b = getPatchBounds(pid);
-
-      // 1. Measure local white and black levels from perimeter pilot cells
-      let whiteAcc = 0;
-      let whiteCount = 0;
-      let blackAcc = 0;
-      let blackCount = 0;
-
-      const samplePilot = (gx: number, gy: number, isWhite: boolean) => {
-        const [u, v] = project(h, b.x0 + gx + 0.5, b.y0 + gy + 0.5);
-        const s = sampleLuma(luma, u, v);
-        if (Number.isFinite(s)) {
-          if (isWhite) {
-            whiteAcc += s;
-            whiteCount++;
-          } else {
-            blackAcc += s;
-            blackCount++;
-          }
-        }
-      };
-
-      for (let px = 0; px < PATCH_CELLS; px++) {
-        samplePilot(px, 0, px % 2 === 0);
-        samplePilot(px, PATCH_CELLS - 1, px % 2 === 1);
-      }
-      for (let py = 1; py < PATCH_CELLS - 1; py++) {
-        samplePilot(0, py, py % 2 === 1);
-        samplePilot(PATCH_CELLS - 1, py, py % 2 === 0);
-      }
-
-      if (whiteCount < 8 || blackCount < 8) {
-        erasureCount++;
-        softResults.push({
-          packet: null,
-          llrs: new Float64Array(0),
-          reliability: 0,
-          isErasure: true,
-          crcPassed: false,
-        });
-        continue;
-      }
-
-      const localWhite = whiteAcc / whiteCount;
-      const localBlack = blackAcc / blackCount;
-      const contrast = localWhite - localBlack;
-      // Glare erasure detection: washed out contrast or saturated black floor
-      if (contrast < this.opts.minContrast || localBlack > 0.65) {
-        erasureCount++;
-        softResults.push({
-          packet: null,
-          llrs: new Float64Array(0),
-          reliability: 0,
-          isErasure: true,
-          crcPassed: false,
-        });
-        continue;
-      }
-
-      const localThreshold = (localWhite + localBlack) / 2;
-      const localScale = Math.max(1e-4, contrast / 2);
-
-      // 2. Sample the full 24x24 patch cells (including perimeter pilots) for 2D spatial equalization
-      const patchGrid = new Float32Array(PATCH_CELLS * PATCH_CELLS);
+      const patchGrid = new Float64Array(PATCH_CELLS * PATCH_CELLS);
       for (let py = 0; py < PATCH_CELLS; py++) {
         for (let px = 0; px < PATCH_CELLS; px++) {
-          const [u, v] = project(h, b.x0 + px + 0.5, b.y0 + py + 0.5);
-          patchGrid[py * PATCH_CELLS + px] = sampleLuma(luma, u, v);
+          // Integrate a 3×3 inside the cell. A single bilinear tap sits on the
+          // blur kernel's high-frequency tail and crosses 4-level boundaries;
+          // the cell mean stays on the correct slice.
+          let acc = 0;
+          let n = 0;
+          for (let oy = -0.25; oy <= 0.25; oy += 0.25) {
+            for (let ox = -0.25; ox <= 0.25; ox += 0.25) {
+              const [u, v] = project(h, b.x0 + px + 0.5 + ox, b.y0 + py + 0.5 + oy);
+              const s = sampleLuma(luma, u, v);
+              if (Number.isFinite(s)) {
+                acc += s;
+                n++;
+              }
+            }
+          }
+          patchGrid[py * PATCH_CELLS + px] = n > 0 ? acc / n : Number.NaN;
         }
       }
 
-      // 3. Extract and equalize interior patch cells (22x22 = 484 cells)
-      const expectedBytes = PATCH_HEADER_BYTES + PATCH_PAYLOAD_BYTES + 2; // 55 bytes = 440 bits
-      const totalBitsNeeded = expectedBytes * 8;
-      const llrs = new Float64Array(totalBitsNeeded);
-      const interiorBytes = new Uint8Array(expectedBytes);
-
-      const primeStep = 13;
-      let bitIdx = 0;
-
-      for (let bytePos = 0; bytePos < expectedBytes; bytePos++) {
-        let byteVal = 0;
-        for (let bit = 7; bit >= 0; bit--) {
-          const interleavedIdx = (bitIdx * primeStep) % ((PATCH_CELLS - 2) * (PATCH_CELLS - 2));
-          const ix = 1 + (interleavedIdx % (PATCH_CELLS - 2));
-          const iy = 1 + Math.floor(interleavedIdx / (PATCH_CELLS - 2));
-
-          const center = patchGrid[iy * PATCH_CELLS + ix] as number;
-          let lum = center;
-
-          if (this.opts.useNeuralEqualizer && Number.isFinite(center)) {
-            // Physics-informed 2D spatial deconvolution: cancels neighbor ISI
-            const left = patchGrid[iy * PATCH_CELLS + (ix - 1)] ?? center;
-            const right = patchGrid[iy * PATCH_CELLS + (ix + 1)] ?? center;
-            const top = patchGrid[(iy - 1) * PATCH_CELLS + ix] ?? center;
-            const bottom = patchGrid[(iy + 1) * PATCH_CELLS + ix] ?? center;
-            const laplacian = 4 * center - (left + right + top + bottom);
-            lum = center + 0.35 * laplacian;
-          }
-
-          let llr: number;
-          if (Number.isFinite(lum)) {
-            // Normalized soft log-likelihood ratio L_i (Eq 7)
-            const normalizedDeviation = (lum - localThreshold) / localScale;
-            llr = this.opts.calibrationScale * normalizedDeviation * 4.0;
-          } else {
-            llr = 0.0; // Completely unsupported / obscured bit
-          }
-
-          llrs[bitIdx] = llr;
-
-          // Soft decision thresholding for packet recovery
-          if (llr > 0) {
-            byteVal |= 1 << bit;
-          }
-          bitIdx++;
-        }
-        interiorBytes[bytePos] = byteVal;
+      const decoded = decodeLearnedCell(patchGrid, pid, gains);
+      if (decoded.erasure) {
+        erasureCount++;
+        softResults.push({ packet: null, llrs: decoded.llrs, reliability: decoded.reliability, isErasure: true, crcPassed: false });
+        continue;
       }
-
-      // 3. Unpack header
-      const headerByte0 = interiorBytes[0] as number;
-      const epoch = (headerByte0 >> 6) & 0x03;
-      const typeCode = (headerByte0 >> 4) & 0x03;
-      const decodedPatchId = headerByte0 & 0x0f;
-      const type: PatchType = typeCode === 1 ? "descriptor" : typeCode === 2 ? "end" : "data";
-      const sbn = interiorBytes[1] as number;
-      const esi = ((interiorBytes[2] as number) << 8) | (interiorBytes[3] as number);
-      const len = interiorBytes[4] as number;
-
-      if (decodedPatchId !== pid || len !== PATCH_PAYLOAD_BYTES) {
+      if (!decoded.crcPassed || !decoded.packet) {
         crcErrors++;
-        softResults.push({
-          packet: null,
-          llrs,
-          reliability: Math.min(1.0, contrast),
-          isErasure: false,
-          crcPassed: false,
-        });
+        softResults.push({ packet: null, llrs: decoded.llrs, reliability: decoded.reliability, isErasure: false, crcPassed: false });
         continue;
       }
 
-      // 4. Verify CRC-16
-      const header = interiorBytes.subarray(0, PATCH_HEADER_BYTES);
-      const payload = interiorBytes.subarray(PATCH_HEADER_BYTES, PATCH_HEADER_BYTES + len);
-      const receivedCrc =
-        ((interiorBytes[PATCH_HEADER_BYTES + len] as number) << 8) |
-        (interiorBytes[PATCH_HEADER_BYTES + len + 1] as number);
-
-      const calculatedCrc = crc16CcittFalse(header, payload);
-      if (receivedCrc !== calculatedCrc) {
-        crcErrors++;
-        softResults.push({
-          packet: null,
-          llrs,
-          reliability: Math.min(1.0, contrast),
-          isErasure: false,
-          crcPassed: false,
-        });
-        continue;
-      }
-
-      // Valid packet!
-      const validPkt: PatchPacket = {
-        epoch,
-        type,
-        patchId: pid,
-        sbn,
-        esi,
-        payload: Uint8Array.from(payload),
-      };
-      validPackets.push(validPkt);
+      validPackets.push(decoded.packet);
       softResults.push({
-        packet: validPkt,
-        llrs,
-        reliability: Math.min(1.0, contrast),
+        packet: decoded.packet,
+        llrs: decoded.llrs,
+        reliability: decoded.reliability,
         isErasure: false,
         crcPassed: true,
       });
+      for (let i = 0; i < decoded.bits.length; i++) {
+        gmiBits.push(decoded.bits[i] as number);
+        gmiLlrs.push((decoded.llrs[i] as number) * this.opts.calibrationScale);
+      }
     }
 
-    return {
-      validPackets,
-      erasureCount,
-      crcErrors,
-      meanGmi: 0.95, // Estimated high GMI on valid packets
-      softResults,
-    };
+    const meanGmi = gmiBits.length > 0 ? calculateGmi(gmiBits, gmiLlrs).gmi : 0;
+    return { validPackets, erasureCount, crcErrors, meanGmi, softResults };
   }
 }

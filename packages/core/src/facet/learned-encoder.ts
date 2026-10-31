@@ -13,24 +13,11 @@
  * 4. Local pilots for geometry and temporal epoch identity
  * 5. Spatial interleaving to prevent static glare from blocking entire blocks
  */
-import { crc16CcittFalse } from "./header";
 import { ANCHOR_CELLS, ANCHOR_BANDS, type Corner } from "./layout";
+import { encodeLearnedLevels } from "./learned-waveform";
 import { cellSizeFor } from "./render";
 import { BACKGROUND } from "./palette";
-import {
-  PATCH_GRID_N,
-  PATCH_ROWS,
-  PATCH_COLS,
-  TOTAL_PATCHES,
-  ACTIVE_START,
-  ACTIVE_SIZE,
-  PATCH_CELLS,
-  PATCH_PAYLOAD_BYTES,
-  PATCH_HEADER_BYTES,
-  getPatchBounds,
-  type PatchBounds,
-  type PatchPacket,
-} from "./patch-modem";
+import { PATCH_GRID_N, TOTAL_PATCHES, PATCH_CELLS, getPatchBounds, type PatchPacket } from "./patch-modem";
 import type { RgbaImage, FacetFrame, Tier } from "./types";
 
 export type ModulationAlphabet = "binary" | "four-level";
@@ -138,63 +125,14 @@ export function projectDisplayAlphabet(
   return out;
 }
 
-/**
- * Encodes a patch packet using the learned optical codebook.
- *
- * Structure inside 24x24 patch:
- * - 1-cell perimeter reference pilot border (alternating W/B for local contrast & phase).
- * - Interior (22x22 = 484 cells):
- *   - Encodes header, payload, and CRC-16 with spatial interleaving and projection Pi_S.
- */
+/** Levels 0..3 for one 24×24 patch. See `learned-waveform.ts`. */
 export function encodeLearnedPatchBits(packet: PatchPacket): Uint8Array {
-  const bits = new Uint8Array(PATCH_CELLS * PATCH_CELLS);
+  return encodeLearnedLevels(packet);
+}
 
-  // 1. Perimeter reference pilot cells (alternating for local thresholding)
-  for (let x = 0; x < PATCH_CELLS; x++) {
-    bits[0 * PATCH_CELLS + x] = x % 2 === 0 ? 1 : 0; // top border
-    bits[(PATCH_CELLS - 1) * PATCH_CELLS + x] = x % 2 === 1 ? 1 : 0; // bottom border
-  }
-  for (let y = 1; y < PATCH_CELLS - 1; y++) {
-    bits[y * PATCH_CELLS + 0] = y % 2 === 1 ? 1 : 0; // left border
-    bits[y * PATCH_CELLS + (PATCH_CELLS - 1)] = y % 2 === 0 ? 1 : 0; // right border
-  }
-
-  // 2. Header (5 bytes)
-  const header = new Uint8Array(PATCH_HEADER_BYTES);
-  const typeCode = packet.type === "descriptor" ? 1 : packet.type === "end" ? 2 : 0;
-  header[0] = ((packet.epoch & 0x03) << 6) | ((typeCode & 0x03) << 4) | (packet.patchId & 0x0f);
-  header[1] = packet.sbn & 0xff;
-  header[2] = (packet.esi >> 8) & 0xff;
-  header[3] = packet.esi & 0xff;
-  header[4] = packet.payload.length & 0xff;
-
-  // 3. CRC-16
-  const crc = crc16CcittFalse(header, packet.payload);
-
-  // 4. Assemble byte stream
-  const rawBytes = new Uint8Array(PATCH_HEADER_BYTES + packet.payload.length + 2);
-  rawBytes.set(header, 0);
-  rawBytes.set(packet.payload, PATCH_HEADER_BYTES);
-  rawBytes[PATCH_HEADER_BYTES + packet.payload.length] = (crc >> 8) & 0xff;
-  rawBytes[PATCH_HEADER_BYTES + packet.payload.length + 1] = crc & 0xff;
-
-  // 5. Modulate into 22x22 interior with spatial interleaving
-  let bitIdx = 0;
-  for (let i = 0; i < rawBytes.length; i++) {
-    const b = rawBytes[i] as number;
-    for (let bit = 7; bit >= 0; bit--) {
-      const val = (b >> bit) & 1;
-      // Spatial interleaving: pseudo-random dispersal of bits across interior
-      const primeStep = 13;
-      const interleavedIdx = (bitIdx * primeStep) % ((PATCH_CELLS - 2) * (PATCH_CELLS - 2));
-      const ix = 1 + (interleavedIdx % (PATCH_CELLS - 2));
-      const iy = 1 + Math.floor(interleavedIdx / (PATCH_CELLS - 2));
-      bits[iy * PATCH_CELLS + ix] = val;
-      bitIdx++;
-    }
-  }
-
-  return bits;
+function srgbByte(linear: number): number {
+  const v = linear <= 0.0031308 ? linear * 12.92 : 1.055 * Math.pow(linear, 1 / 2.4) - 0.055;
+  return Math.round(Math.min(1, Math.max(0, v)) * 255);
 }
 
 /**
@@ -238,10 +176,11 @@ export function renderLearnedPatchField(packets: PatchPacket[], sizePx: number):
     for (let gx = 0; gx < n; gx++) {
       const x0 = origin + gx * cell;
       if (x0 >= sizePx) break;
-      const isWhite = grid[gy * n + gx] === 1;
-      const r = isWhite ? 255 : BACKGROUND[0];
-      const g = isWhite ? 255 : BACKGROUND[1];
-      const b = isWhite ? 255 : BACKGROUND[2];
+      const level = (grid[gy * n + gx] as number) / 3;
+      const lum = level <= 0 ? BACKGROUND[0] : srgbByte(level);
+      const r = lum;
+      const g = level <= 0 ? BACKGROUND[1] : lum;
+      const b = level <= 0 ? BACKGROUND[2] : lum;
       const maxPy = Math.min(cell, sizePx - y0);
       const maxPx = Math.min(cell, sizePx - x0);
       for (let py = 0; py < maxPy; py++) {
@@ -279,7 +218,7 @@ function drawConcentricAnchors(grid: Uint8Array, n: number): void {
         else ring = 0;
 
         const isLight = ring === 0 || (ring <= 3 && bands[ring] === 1);
-        grid[(y0 + dy) * n + (x0 + dx)] = isLight ? 1 : 0;
+        grid[(y0 + dy) * n + (x0 + dx)] = isLight ? 3 : 0;
       }
     }
   }

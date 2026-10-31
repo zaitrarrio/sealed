@@ -87,6 +87,13 @@ export {
   type LearnedEncoderOptions,
 } from "./learned-encoder";
 export {
+  LEARNED_PAYLOAD_BYTES,
+  EQUALIZER_GAINS,
+  PREDICTED_BLUR_SIGMAS,
+  predictedRecoveredBytes,
+  decodeLearnedCell,
+} from "./learned-waveform";
+export {
   HALO_CELLS,
   SpatiotemporalNeuralEqualizer,
   ProbabilisticLearnedReceiver,

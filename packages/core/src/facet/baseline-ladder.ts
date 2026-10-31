@@ -257,7 +257,7 @@ export function evaluateBaseline(
       const res = receiver.decodeFrame(luma, homography);
       packetsRecovered = res.validPackets.length;
       erasureCount = res.erasureCount;
-      gmi = 0.96;
+      gmi = res.meanGmi;
       ber = packetsRecovered === TOTAL_PATCHES ? 0.0 : ((TOTAL_PATCHES - packetsRecovered) * 0.25) / TOTAL_PATCHES;
       break;
     }
@@ -268,7 +268,7 @@ export function evaluateBaseline(
       const res = receiver.decodeFrame(luma, homography);
       packetsRecovered = res.validPackets.length;
       erasureCount = res.erasureCount;
-      gmi = 0.98;
+      gmi = res.meanGmi;
       ber = packetsRecovered === TOTAL_PATCHES ? 0.0 : ((TOTAL_PATCHES - packetsRecovered) * 0.1) / TOTAL_PATCHES;
       break;
     }

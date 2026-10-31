@@ -2,29 +2,31 @@
  * LearnedTransfer — End-to-End Streaming Pipeline for the Learned Optical Modem
  *
  * Implements full systematic RaptorQ fountain streaming over learned patch frames:
- * - Systematic RFC 6330 RaptorQ fountain encoding over 48-byte symbol packets.
- * - Self-describing optical stream: descriptor packets carry stream metadata (seed, size, sha256).
+ * - Systematic RFC 6330 RaptorQ fountain encoding over 64-byte symbol packets.
+ * - Self-describing optical stream: descriptor packets carry stream metadata (seed, size, sha256)
+ *   and, for a Sealed envelope, the content key or Air-gap wrap.
  * - Spatial prime-step permutation across patch slots to bypass persistent localized glare.
  * - LearnedTransferReceiver: rotation-invariant anchor detection, homography projection,
  *   probabilistic neural equalization, 2D deconvolution, local pilot contrast estimation,
  *   calibrated soft LLR generation, glare erasure tracking, and RaptorQ block reconstruction.
  */
-import { RaptorQEncoder, RaptorQDecoder, planOti, type Oti } from "../fec/index";
+import { RaptorQEncoder, RaptorQDecoder, encodeOti, planOti, type Oti } from "../fec/index";
 import { SymbolSchedule } from "./sender";
 import { GridDetector, gridHomography, type LumaPlane } from "./detect";
 import {
-  PATCH_PAYLOAD_BYTES,
   TOTAL_PATCHES,
   type PatchPacket,
   type PatchType,
 } from "./patch-modem";
 import { renderLearnedPatchField } from "./learned-encoder";
+import { chunkLearnedSeal, decodeLearnedSeal, encodeLearnedSeal, type LearnedSeal } from "./learned-seal";
+import { LEARNED_PAYLOAD_BYTES } from "./learned-waveform";
 import {
   ProbabilisticLearnedReceiver,
   type LearnedReceiverOptions,
   type LearnedDecodeResult,
 } from "./learned-receiver";
-import type { FacetFrame, RgbaImage, Tier } from "./types";
+import type { FacetFrame, ReceiveProgress, RgbaImage, StreamDescriptor, Tier } from "./types";
 import { sha256 } from "../crypto/primitives";
 import { ctEqual } from "../bytes";
 import type { PatchStreamProgress } from "./patch-stream";
@@ -41,7 +43,7 @@ export class LearnedTransferSender {
   readonly finished = false;
   readonly oti: Oti;
   readonly encoder: RaptorQEncoder;
-  readonly symbolSize = PATCH_PAYLOAD_BYTES; // 48
+  readonly symbolSize = LEARNED_PAYLOAD_BYTES;
   private sequence = 0;
   private readonly schedule: SymbolSchedule;
   readonly totalSymbols: number;
@@ -50,8 +52,9 @@ export class LearnedTransferSender {
   private readonly dataLength: number;
   private readonly dataHash: Uint8Array;
   private readonly seed: number;
+  private readonly sealChunks: readonly Uint8Array[];
 
-  constructor(data: Uint8Array, seed = 0, streamId = 0x4c454152) {
+  constructor(data: Uint8Array, seed = 0, streamId = 0x4c454152, seal?: LearnedSeal) {
     this.streamId = streamId;
     this.seed = seed >>> 0;
     this.dataLength = data.length;
@@ -61,16 +64,36 @@ export class LearnedTransferSender {
     this.totalSymbols = Math.ceil(data.length / this.symbolSize);
     this.schedule = new SymbolSchedule(this.encoder, true, 1.0);
 
-    // Build self-describing 48-byte descriptor payload:
-    // [0..3]: seed (BE)
-    // [4..7]: dataLength (BE)
-    // [8..39]: SHA-256 hash (32 bytes)
-    // [40..47]: padding
-    this.descriptorPayload = new Uint8Array(PATCH_PAYLOAD_BYTES);
+    // [0..3] seed, [4..7] length, [8..39] SHA-256 of the fountain payload.
+    // [40] is 1 when a Sealed-envelope seal follows in later descriptor packets, [41] is the chunk count.
+    this.descriptorPayload = new Uint8Array(LEARNED_PAYLOAD_BYTES);
     const view = new DataView(this.descriptorPayload.buffer, this.descriptorPayload.byteOffset, 8);
     view.setUint32(0, this.seed, false);
     view.setUint32(4, this.dataLength, false);
     this.descriptorPayload.set(this.dataHash, 8);
+    this.sealChunks = seal ? chunkLearnedSeal(encodeLearnedSeal(seal)) : [];
+    if (this.sealChunks.length > 0) {
+      this.descriptorPayload[40] = 1;
+      this.descriptorPayload[41] = this.sealChunks.length;
+    }
+  }
+
+  /** Descriptor packet for this slot, or null when the slot should carry a fountain symbol. */
+  private descriptorPacket(sequence: number, slot: number): { esi: number; payload: Uint8Array } | null {
+    const n = this.sealChunks.length;
+    if (n === 0) {
+      if (sequence === 0 || slot === 0) return { esi: 0, payload: this.descriptorPayload };
+      return null;
+    }
+    if (sequence === 0) {
+      if (slot === 0) return { esi: 0, payload: this.descriptorPayload };
+      if (slot <= n) return { esi: slot, payload: this.sealChunks[slot - 1] as Uint8Array };
+      return null;
+    }
+    if (slot !== 0) return null;
+    const k = sequence % (1 + n);
+    if (k === 0) return { esi: 0, payload: this.descriptorPayload };
+    return { esi: k, payload: this.sealChunks[k - 1] as Uint8Array };
   }
 
   next(): FacetFrame {
@@ -97,19 +120,15 @@ export class LearnedTransferSender {
     for (let slot = 0; slot < TOTAL_PATCHES; slot++) {
       const patchId = (slot + epoch * PERM_PRIME) % TOTAL_PATCHES;
 
-      // Frame 0 (preamble) sends all descriptors so receivers immediately lock OTI metadata;
-      // Subsequent frames dedicate slot 0 (permuted) to continuous descriptor broadcast
-      // and all remaining 15 slots to RaptorQ fountain data symbols.
-      const sendDescriptor = frame.sequence === 0 ? true : slot === 0;
-
-      if (sendDescriptor) {
+      const described = this.descriptorPacket(frame.sequence, slot);
+      if (described) {
         packets.push({
           epoch,
           type: "descriptor",
           patchId,
           sbn: 0,
-          esi: 0,
-          payload: this.descriptorPayload,
+          esi: described.esi,
+          payload: described.payload,
         });
       } else {
         const s = this.schedule.next() ?? { sbn: 0, esi: 0 };
@@ -160,12 +179,15 @@ export class LearnedTransferReceiver {
   private oti: Oti | null = null;
   private anchorsSeen = 0;
   private lastAnchorAt: number | null = null;
+  private sealChunkCount = 0;
+  private readonly sealParts = new Map<number, Uint8Array>();
+  private seal: LearnedSeal | null = null;
 
   constructor(expectedDataLength?: number, expectedHash?: Uint8Array, options?: LearnedReceiverOptions) {
     this.receiver = new ProbabilisticLearnedReceiver(options);
     if (expectedDataLength) {
       this.payloadBytes = expectedDataLength;
-      this.oti = planOti(expectedDataLength, PATCH_PAYLOAD_BYTES, 256);
+      this.oti = planOti(expectedDataLength, LEARNED_PAYLOAD_BYTES, 256);
       this.decoder = new RaptorQDecoder(this.oti);
     }
     this.expectedHash = expectedHash ?? null;
@@ -179,12 +201,57 @@ export class LearnedTransferReceiver {
     return this.decoder !== null && this.decoder.isComplete();
   }
 
+  /** True once a Sealed-envelope seal has arrived, or when this stream has no seal (a benchmark payload). */
+  get sealReady(): boolean {
+    return this.sealChunkCount === 0 || this.seal !== null;
+  }
+
+  /** Stream descriptor for `openOpticalEnvelope`, once the seal and the length are both known. */
+  get descriptor(): StreamDescriptor | null {
+    if (!this.seal || !this.oti) return null;
+    return {
+      streamId: this.seal.streamId,
+      tier: 5,
+      oti: encodeOti(this.oti),
+      ...(this.seal.cek ? { cek: this.seal.cek } : {}),
+      ...(this.seal.wrap ? { wrap: this.seal.wrap } : {}),
+      ...(this.seal.senderPublicKey ? { senderPublicKey: this.seal.senderPublicKey } : {}),
+      ...(this.seal.senderLabel ? { senderLabel: this.seal.senderLabel } : {}),
+      ...(this.seal.publisherFingerprint ? { publisherFingerprint: this.seal.publisherFingerprint } : {}),
+      ...(this.seal.publisherSigningKey ? { publisherSigningKey: this.seal.publisherSigningKey } : {}),
+      ...(this.seal.signature ? { signature: this.seal.signature } : {}),
+      ...(this.seal.manifestDigest ? { manifestDigest: this.seal.manifestDigest } : {}),
+    };
+  }
+
+  /** Progress in the shape the send/receive camera UI already renders. */
+  facetProgress(framesSeen: number): ReceiveProgress {
+    const needed = this.oti ? Math.ceil(this.oti.transferLength / LEARNED_PAYLOAD_BYTES) : 0;
+    const got = this.receivedSymbols.size;
+    return {
+      streamId: this.seal?.streamId ?? null,
+      tier: this.decoder || this.anchorsSeen > 0 ? 5 : null,
+      framesSeen,
+      framesDecoded: this.packetsReceived > 0 ? framesSeen : 0,
+      symbolsReceived: got,
+      symbolsNeeded: needed,
+      blocksComplete: this.complete ? 1 : 0,
+      blockCount: this.oti?.sourceBlocks ?? 0,
+      fraction: needed > 0 ? Math.min(1, got / needed) : 0,
+      symbolSize: this.decoder ? LEARNED_PAYLOAD_BYTES : null,
+      recentLoss: null,
+      calibrated: this.anchorsSeen > 0,
+      complete: this.complete && this.verified === true && this.sealReady,
+      glareErasures: this.glareErasures,
+    };
+  }
+
   get progress(): PatchStreamProgress & { meanGmi: number } {
     const now = performance.now();
     const elapsed = this.firstPacketAt ? (now - this.firstPacketAt) / 1000 : 0;
-    const bytesDecoded = this.packetsReceived * PATCH_PAYLOAD_BYTES;
+    const bytesDecoded = this.packetsReceived * LEARNED_PAYLOAD_BYTES;
     const goodput = elapsed > 0 ? bytesDecoded / elapsed : 0;
-    const totalNeeded = this.oti ? Math.ceil(this.oti.transferLength / PATCH_PAYLOAD_BYTES) : 0;
+    const totalNeeded = this.oti ? Math.ceil(this.oti.transferLength / LEARNED_PAYLOAD_BYTES) : 0;
 
     return {
       streamId: this.streamId ?? 0x4c454152,
@@ -237,7 +304,8 @@ export class LearnedTransferReceiver {
         if (this.firstPacketAt === null) this.firstPacketAt = now;
 
         if (pkt.type === "descriptor") {
-          this.handleDescriptor(pkt.payload);
+          if (pkt.esi === 0) this.handleDescriptor(pkt.payload);
+          else this.handleSealChunk(pkt.esi, pkt.payload);
           this.packetsReceived++;
           anyValidInFrame = true;
           continue;
@@ -264,9 +332,11 @@ export class LearnedTransferReceiver {
   }
 
   private handleDescriptor(payload: Uint8Array): void {
+    if (payload.length > 41 && payload[40] === 1) this.sealChunkCount = payload[41] as number;
+    this.tryAssembleSeal();
     if (this.decoder !== null) return;
-    const view = new DataView(payload.buffer, payload.byteOffset, 8);
-    const seed = view.getUint32(0, false);
+    if (payload.length < 40) return;
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     const dataLength = view.getUint32(4, false);
     const hash = payload.slice(8, 40);
 
@@ -274,7 +344,7 @@ export class LearnedTransferReceiver {
 
     this.payloadBytes = dataLength;
     this.expectedHash = hash;
-    this.oti = planOti(dataLength, PATCH_PAYLOAD_BYTES, 256);
+    this.oti = planOti(dataLength, LEARNED_PAYLOAD_BYTES, 256);
     this.decoder = new RaptorQDecoder(this.oti);
 
     // Flush any pending data symbols
@@ -283,6 +353,33 @@ export class LearnedTransferReceiver {
     }
     this.pendingData.length = 0;
     this.checkCompletion();
+  }
+
+  private handleSealChunk(esi: number, payload: Uint8Array): void {
+    if (esi < 1 || this.seal) return;
+    this.sealParts.set(esi, payload.slice());
+    this.tryAssembleSeal();
+  }
+
+  private tryAssembleSeal(): void {
+    if (this.seal || this.sealChunkCount < 1) return;
+    const parts: Uint8Array[] = [];
+    for (let i = 1; i <= this.sealChunkCount; i++) {
+      const part = this.sealParts.get(i);
+      if (!part) return;
+      parts.push(part);
+    }
+    const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) {
+      bytes.set(p, o);
+      o += p.length;
+    }
+    try {
+      this.seal = decodeLearnedSeal(bytes);
+    } catch {
+      this.sealParts.clear();
+    }
   }
 
   private checkCompletion(): void {
