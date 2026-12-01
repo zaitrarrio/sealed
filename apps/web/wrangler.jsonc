@@ -1,0 +1,17 @@
+// Sealed web client — Cloudflare Worker with static assets.
+//
+// The Pages API rejects `.sh` custom domains (error 8000015, a known Cloudflare
+// bug — the dashboard accepts them, the API does not), so the web app is served
+// from a Worker so sealed.gialabs.sh can attach as a custom domain, exactly like
+// the relay (sealed-relay.gialabs.sh). The Pages project `sealed` remains as the
+// secondary deployment at https://sealed-do2.pages.dev.
+{
+  "name": "sealed-web",
+  "compatibility_date": "2026-08-15",
+  "workers_dev": true,
+  "routes": [{ "pattern": "sealed.gialabs.sh", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}

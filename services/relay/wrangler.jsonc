@@ -17,6 +17,9 @@
   "workers_dev": true,
   "observability": { "enabled": true },
 
+  // Custom domain (DNS record created 2026-10-30; kept in config so redeploys keep it attached).
+  "routes": [{ "pattern": "sealed-relay.gialabs.sh", "custom_domain": true }],
+
   "durable_objects": {
     "bindings": [
       { "name": "TRANSFER", "class_name": "TransferDO" },
@@ -31,7 +34,7 @@
     {
       "binding": "DB",
       "database_name": "sealed-meta",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "70482156-c57d-4467-8e34-6aaf15230df2",
       "migrations_dir": "migrations"
     }
   ],
@@ -48,11 +51,11 @@
 
   "vars": {
     "ENVIRONMENT": "production",
-    "ALLOWED_ORIGINS": "https://sealed.to,https://app.sealed.to",
-    "PUBLIC_URL": "https://relay.sealed.to",
-    "WEBAUTHN_RP_ID": "sealed.to",
+    "ALLOWED_ORIGINS": "https://sealed.gialabs.sh",
+    "PUBLIC_URL": "https://sealed-relay.gialabs.sh",
+    "WEBAUTHN_RP_ID": "sealed.gialabs.sh",
     "WEBAUTHN_RP_NAME": "Sealed",
-    "WEBAUTHN_ORIGIN": "https://sealed.to,https://app.sealed.to",
+    "WEBAUTHN_ORIGIN": "https://sealed.gialabs.sh",
     "VAPID_SUBJECT": "mailto:ops@sealed.to",
     "APNS_ENVIRONMENT": "production"
   },
