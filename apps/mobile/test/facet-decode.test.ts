@@ -2,6 +2,11 @@
  * The mobile optical receive path end to end, minus the camera: Facet frames rendered by core, laid out the
  * way VisionCamera delivers them on iOS (BGRA, padded rows, upscaled), converted by frame-convert and decoded by
  * FacetDecodeSession — for both Air-gap (with the check code) and Broadcast.
+ *
+ * Frames render at 960 px: after the 2× upscale and the box-downsample back, the receiver sees ~7 px/cell.
+ * 700 px (5 px/cell) was enough for the v1 grid (112 cells) but not for v2 (120 cells, ADR-0025) — payloads
+ * fail CRC and the stream never completes. 960 px matches what the phone actually delivers (1920×1080 camera
+ * frames, downsampled to ≤ 1024 on the long side by frame-convert).
  */
 import { SoftwareAgreementKey, SoftwareSigningKey, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBroadcastStream, randomBytes, utf8, type FacetSender, type RgbaImage } from "@sealed/core";
 import { describe, expect, it } from "vitest";
@@ -29,7 +34,7 @@ function asCameraBgra(img: RgbaImage): { buf: Uint8Array; w: number; h: number; 
 async function run(sender: FacetSender, session: FacetDecodeSession, max = 120): Promise<{ result: DecodeResult; sas: string | null }> {
   let sas: string | null = null;
   for (let i = 0; i < max; i++) {
-    const cam = asCameraBgra(sender.render(sender.next(), 700));
+    const cam = asCameraBgra(sender.render(sender.next(), 960));
     const { update, result } = await session.push(toRgba(cam.buf, cam.w, cam.h, cam.stride, "rgb-bgra-8-bit", 1024), i * 33);
     sas = update.sas ?? sas;
     if (result) return { result, sas };

@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use crate::glyphs::glyph_fills;
 use crate::grid::{PIC_BG, PIC_GRAY_BASE, PIC_WHITE};
 use crate::homography::solve_linear;
-use crate::layout::{CellKind, GridLayout, calibration_layout};
+use crate::layout::{CellKind, GridLayout, calibration_layout_version};
 use crate::model::{SourceGrid, new_source_grid, predict_features, response_model};
 use crate::palette::{
     GRAY_RAMP, linear_background, linear_white, palette_excess, srgb_to_linear_8,
@@ -416,7 +416,7 @@ pub fn fit_channel(
         DEFAULT_SIGMA
     };
     if is_calibration_frame {
-        let cal = calibration_layout(tier);
+        let cal = calibration_layout_version(tier, layout.version);
         let centers: Vec<u32> = cal.ramp_centers.iter().map(|r| r.cell as u32).collect();
         let codes = sample_cells(img, h, n, code_lut(), Some(&centers))?;
         let src = source_from_picture(pic, n, &nominal)?;

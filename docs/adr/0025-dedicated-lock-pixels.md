@@ -52,6 +52,16 @@ The mid interior `[1, 2, 1]` is an exact (unit, erosion) fit of the TL `[1, 4, 1
 
 `crates/sealed-facet` stays v1-only in this change. Its grid sizes are 112/144, so a v2 frame yields no corner set and no frames; the web worker's existing fallback (`frames.length > 0 ? native : JS`) routes v2 frames to the JavaScript decoder. This is proven by a test in `native.test.ts` (render a v2 frame, assert native returns 0 frames, assert the JS receiver decodes the same captures). Mobile native facet modules use the same Rust code and inherit the same decline.
 
+> **Addendum 2026-12-01 — Rust v2 port (phone v2 work, local, unpushed):** the port is done and the section above is
+> superseded. `crates/sealed-facet` now implements codec v2 (versioned layouts 120/120/152, header version byte,
+> 8-point least-squares homography, mid classification + unit gating, mid-only fallback), decodes v1 and v2
+> natively, and `native.test.ts`'s decline test is rewritten as an accept test. The patch modem stays v1-only
+> (separate Tier 4 modem, fixed 112×112 grid, its own header — no codec version field). The v1 parity vectors
+> stay v1-pinned as the interop anchor; new `layout/refine/calibration-v2-t{1,2,3}.json` vectors cover v2, and
+> `detect-e2e.json`'s sizes are now all four `[112, 120, 144, 152]` (its RGBA capture is unchanged). The phone
+> also gained a JS fallback in `OpticalCapture` for frames native declines, mirroring the web worker. Still open:
+> real-phone capture check, and an EAS rebuild to ship the new binary.
+
 The committed Rust parity vectors (`crates/sealed-facet/tests/vectors/*.json`) stay v1: the generators pin `gridLayout(tier, 1)` / `calibrationLayout(tier, 1)` / `encodeFrameHeader(…, 1)` explicitly, and every generator's output was verified byte-identical to the committed JSON. Three generator bugs surfaced while doing that, all fixed in this change:
 
 - `bench/vectors/header.ts`: the TS parser is lenient (accepts tiers 4/5 and version 2) while the Rust parser accepts only version 1, tiers 0–3 — so a tier-4 "bad header" parsed in TS but not in Rust, and `parsed` gained a `version` field the Rust struct doesn't carry. The generator now emits the v1/Rust contract (version stripped from `parsed`, bad-header verdicts under the Rust rule).

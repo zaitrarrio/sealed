@@ -8,8 +8,10 @@
  * carries over exactly as on a device. Each frame writes <name>.json (small values, base64 for short arrays)
  * plus <name>.rgba (capture), <name>.luma (f32), <name>.feat (f32 corrected features, after calibration).
  *
- * Pinned to codec v1 (ADR-0025): the Rust decoder is v1-only, so the sender's frames are re-rendered from
- * their header fields + payload with the v1 layout instead of sender.render (which now emits v2 frames).
+ * Pinned to codec v1 (ADR-0025): the fixtures are the v1 interop anchor — the native decoder accepts v1 and
+ * v2, but these captures stay v1 so the v1 layout, header and calibration paths keep a fixed regression set.
+ * They are re-rendered from the sender's header fields + payload with the v1 layout instead of sender.render
+ * (which now emits v2 frames).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

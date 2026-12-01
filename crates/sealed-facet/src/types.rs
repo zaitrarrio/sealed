@@ -60,7 +60,14 @@ impl PixelFormat {
 
 /// Repacks a frame of any supported layout into a tightly packed RGBA buffer. `data` must hold at least
 /// `stride × height` bytes with `stride ≥ width × bpp`; returns false otherwise.
-pub fn to_rgba(data: &[u8], width: usize, height: usize, stride: usize, format: PixelFormat, out: &mut Vec<u8>) -> bool {
+pub fn to_rgba(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: PixelFormat,
+    out: &mut Vec<u8>,
+) -> bool {
     let bpp = format.bytes_per_pixel();
     if width == 0 || height == 0 || stride < width * bpp || data.len() < stride * height {
         return false;
@@ -117,7 +124,8 @@ impl GridTier {
     }
 }
 
-/// Per-tier constants (`tiers.ts` TIERS) for the grid tiers.
+/// Per-tier constants (`tiers.ts` TIERS) for the grid tiers. `grid` is the current (codec v2) grid size;
+/// the v1 sizes live in `V1_GRID` (ADR-0025).
 #[derive(Clone, Copy, Debug)]
 pub struct TierSpec {
     pub tier: GridTier,
@@ -133,7 +141,7 @@ pub struct TierSpec {
 pub const TIERS: [TierSpec; 3] = [
     TierSpec {
         tier: GridTier::T1,
-        grid: 112,
+        grid: 120,
         bits_per_cell: 6,
         colors: 4,
         symbol_size: 7240,
@@ -143,7 +151,7 @@ pub const TIERS: [TierSpec; 3] = [
     },
     TierSpec {
         tier: GridTier::T2,
-        grid: 112,
+        grid: 120,
         bits_per_cell: 7,
         colors: 8,
         symbol_size: 8280,
@@ -153,7 +161,7 @@ pub const TIERS: [TierSpec; 3] = [
     },
     TierSpec {
         tier: GridTier::T3,
-        grid: 144,
+        grid: 152,
         bits_per_cell: 7,
         colors: 8,
         symbol_size: 14072,
@@ -162,6 +170,30 @@ pub const TIERS: [TierSpec; 3] = [
         codewords: 68,
     },
 ];
+
+/// Codec v1 grid sizes (ADR-0025): corner anchors only, no mid-edge lock anchors. A v2 receiver still decodes
+/// v1 frames, so these sizes stay accepted alongside the v2 ones.
+pub const V1_GRID: [usize; 3] = [112, 112, 144];
+
+/// Codec version of a grid frame from its size alone (v1: 112/144; v2: 120/152). `None` for other sizes.
+pub fn grid_version_for_size(n: usize) -> Option<u8> {
+    if V1_GRID.contains(&n) {
+        Some(1)
+    } else if TIERS.iter().any(|t| t.grid == n) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Grid size of a tier under a codec version (1 = v1 layout, 2 = current).
+pub fn grid_for(tier: GridTier, version: u8) -> usize {
+    if version == 1 {
+        V1_GRID[tier as usize - 1]
+    } else {
+        tier_spec(tier).grid
+    }
+}
 
 pub fn tier_spec(t: GridTier) -> &'static TierSpec {
     &TIERS[t as usize - 1]

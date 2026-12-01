@@ -19,10 +19,10 @@ use crate::decode::{
 use crate::detect::{GridDetector, grid_homography, grid_sizes_for, pixels_per_cell};
 use crate::grid::calibration_picture;
 use crate::header::{FrameHeader, HEADER_BYTES, header_crc_matches};
-use crate::layout::{grid_layout, grid_tier_for_size};
+use crate::layout::{grid_layout_version, grid_tier_for_size};
 use crate::palette::palette_excess;
 use crate::refine::{anchor_points, refine_homography};
-use crate::types::{FrameType, GridTier, Homography, RgbaImage};
+use crate::types::{FrameType, GridTier, Homography, RgbaImage, grid_version_for_size};
 
 const MAX_FUSION: usize = 48;
 const MAX_CAL_RMS: f64 = 0.12;
@@ -135,9 +135,24 @@ impl GridDecoder {
 
     /// `push` for a frame in any supported pixel layout: BGRA (iOS) and RGB are repacked to RGBA first. Returns
     /// an empty slice for an inconsistent buffer.
-    pub fn push_format(&mut self, data: &[u8], width: usize, height: usize, stride: usize, format: crate::types::PixelFormat) -> &[Vec<u8>] {
-        if format == crate::types::PixelFormat::Rgba8 && stride >= width * 4 && data.len() >= stride * height {
-            let img = RgbaImage { width, height, stride, data };
+    pub fn push_format(
+        &mut self,
+        data: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        format: crate::types::PixelFormat,
+    ) -> &[Vec<u8>] {
+        if format == crate::types::PixelFormat::Rgba8
+            && stride >= width * 4
+            && data.len() >= stride * height
+        {
+            let img = RgbaImage {
+                width,
+                height,
+                stride,
+                data,
+            };
             return self.push(&img);
         }
         let mut rgba = std::mem::take(&mut self.rgba);
@@ -181,18 +196,28 @@ impl GridDecoder {
             return;
         };
         'sets: for set in &sets {
+            // The patch modem is a separate modem on its own fixed 112×112 grid (tier 4, v1 only); it never
+            // takes a version. Its homography is fitted at n = 112, where `grid_homography` ignores mid
+            // anchors, so a v2 frame's mids cannot bend it.
             if self.allows_tier4()
                 && let Some(h) = grid_homography(set, crate::patch_modem::PATCH_GRID_N, &luma)
             {
                 let result = crate::patch_modem::decode_patch_field(&luma, &h);
                 if !result.valid_packets.is_empty() {
-                    self.last_pixels_per_cell = pixels_per_cell(&h, crate::patch_modem::PATCH_GRID_N);
+                    self.last_pixels_per_cell =
+                        pixels_per_cell(&h, crate::patch_modem::PATCH_GRID_N);
                     self.frames.extend(result.valid_packets);
                     break 'sets;
                 }
             }
 
             for n in grid_sizes_for(set) {
+                // The grid size identifies the codec version (v1: 112/144, v2: 120/152); every layout used for
+                // this attempt must be that version's, or a v1 frame would be sampled with the v2 layout and
+                // vice versa.
+                let Some(version) = grid_version_for_size(n) else {
+                    continue;
+                };
                 let tiers: Vec<GridTier> = grid_tier_for_size(n)
                     .into_iter()
                     .filter(|&t| self.allows(t))
@@ -204,9 +229,9 @@ impl GridDecoder {
                 let Some(coarse) = grid_homography(set, n, &luma) else {
                     continue;
                 };
-                let h = self.refine(&luma, &coarse, &tiers);
+                let h = self.refine(&luma, &coarse, &tiers, version);
                 lap(t, self.timing.as_mut().map(|s| &mut s.refine));
-                if self.decode_grid(img, &h, n, &tiers) {
+                if self.decode_grid(img, &h, n, &tiers, version) {
                     self.last_pixels_per_cell = pixels_per_cell(&h, n);
                     break 'sets;
                 }
@@ -220,6 +245,7 @@ impl GridDecoder {
         luma: &crate::types::LumaPlane,
         coarse: &Homography,
         tiers: &[GridTier],
+        version: u8,
     ) -> Homography {
         let tier = tiers
             .iter()
@@ -230,7 +256,7 @@ impl GridDecoder {
             .calibration
             .get(&tier)
             .map_or(DEFAULT_SIGMA, |c| c.channel.sigma);
-        let pts = anchor_points(grid_layout(tier), sigma);
+        let pts = anchor_points(grid_layout_version(tier, version), sigma);
         match refine_homography(luma, coarse, &pts) {
             Some(r) if r.rms < MAX_REFINE_RMS => r.h,
             _ => *coarse,
@@ -242,6 +268,7 @@ impl GridDecoder {
         tier: GridTier,
         img: &RgbaImage<'_>,
         h: &Homography,
+        version: u8,
     ) -> Option<Calibration> {
         if let Some(c) = self.calibration.get(&tier) {
             return Some(Calibration {
@@ -249,7 +276,7 @@ impl GridDecoder {
                 centroids: c.centroids.clone(),
             });
         }
-        let layout = grid_layout(tier);
+        let layout = grid_layout_version(tier, version);
         let fallback = anchor_calibration(img, h, layout, &default_calibration())?;
         Some(Calibration {
             channel: fallback,
@@ -267,6 +294,7 @@ impl GridDecoder {
         h: &Homography,
         n: usize,
         tiers: &[GridTier],
+        version: u8,
     ) -> bool {
         // Header strips are identical for all tiers of the same grid size; decode them with the first tier's layout.
         let probe_tier = match self.last_tier {
@@ -274,13 +302,13 @@ impl GridDecoder {
             _ => tiers[0],
         };
         let t = clock(self.timed());
-        let Some(probe_cal) = self.calib_for(probe_tier, img, h) else {
+        let Some(probe_cal) = self.calib_for(probe_tier, img, h, version) else {
             return false;
         };
         let Some(probe) = observe(
             img,
             h,
-            grid_layout(probe_tier),
+            grid_layout_version(probe_tier, version),
             &probe_cal.channel,
             &probe_cal.centroids,
         ) else {
@@ -288,10 +316,13 @@ impl GridDecoder {
         };
         lap(t, self.timing.as_mut().map(|s| &mut s.observe));
         let t = clock(self.timed());
+        // The header's codec version must agree with the grid size it was decoded under; a v1 header in a
+        // v2-sized grid (or vice versa) is a torn/misaligned read, not a frame.
         let candidates: Vec<HeaderCandidate> = decode_headers(&probe)
             .into_iter()
             .filter(|c| {
-                GridTier::from_u8(c.header.tier).is_some_and(|t| tiers.contains(&t))
+                c.header.version == version
+                    && GridTier::from_u8(c.header.tier).is_some_and(|t| tiers.contains(&t))
                     && self.stream_matches(&c.header)
             })
             .collect();
@@ -300,13 +331,13 @@ impl GridDecoder {
             let Some(tier) = GridTier::from_u8(cand.header.tier) else {
                 continue;
             };
-            let layout = grid_layout(tier);
+            let layout = grid_layout_version(tier, version);
             if layout.n != n {
                 continue;
             }
             if cand.header.r#type == FrameType::Calibration {
                 let t = clock(self.timed());
-                let ok = self.calibrate(img, h, tier, &cand);
+                let ok = self.calibrate(img, h, tier, &cand, version);
                 lap(t, self.timing.as_mut().map(|s| &mut s.calibrate));
                 if ok {
                     return true;
@@ -318,7 +349,7 @@ impl GridDecoder {
                 obs = &probe;
             } else {
                 let t = clock(self.timed());
-                let Some(cal) = self.calib_for(tier, img, h) else {
+                let Some(cal) = self.calib_for(tier, img, h, version) else {
                     continue;
                 };
                 let Some(o) = observe(img, h, layout, &cal.channel, &cal.centroids) else {
@@ -368,12 +399,13 @@ impl GridDecoder {
         h: &Homography,
         tier: GridTier,
         cand: &HeaderCandidate,
+        version: u8,
     ) -> bool {
         // The calibration frame's header CRC covers an empty payload; the header RS decode already verified it.
         if !header_crc_matches(&cand.bytes, &[]) {
             return false;
         }
-        let layout = grid_layout(tier);
+        let layout = grid_layout_version(tier, version);
         let Some(pic) = calibration_picture(layout, &cand.bytes) else {
             return false;
         };

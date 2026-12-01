@@ -303,6 +303,8 @@ mod header {
     fn to_header(h: &Hdr) -> FrameHeader {
         let sid = b64(&h.stream_id);
         FrameHeader {
+            // The committed header vectors are codec v1 (ADR-0025): the generator pins version 1.
+            version: 1,
             tier: h.tier,
             r#type: frame_type(&h.r#type),
             r#loop: h.r#loop,
@@ -328,7 +330,7 @@ mod header {
         for c in &v.headers {
             let h = to_header(&c.header);
             let payload = b64(&c.payload);
-            let enc = encode_frame_header(&h, &payload).unwrap();
+            let enc = encode_frame_header_version(&h, &payload, 1).unwrap();
             assert_eq!(enc.to_vec(), b64(&c.encoded));
             assert_eq!(parse_frame_header(&enc).unwrap(), to_header(&c.parsed));
             assert_eq!(header_crc_matches(&enc, &payload), c.crc_matches);
@@ -656,7 +658,7 @@ mod layout {
             let got: Vec<u8> = grid_tier_for_size(*n).iter().map(|t| *t as u8).collect();
             assert_eq!(got, v.grid_tier_for_size[i]);
         }
-        let l = grid_layout(tier(t));
+        let l = grid_layout_version(tier(t), 1);
         for (i, j) in [0usize, 1, 34, 35, 36, 1000, 8924].iter().enumerate() {
             let p = stream_position(*j, l.codewords);
             assert_eq!(
@@ -687,7 +689,7 @@ mod layout {
         assert_eq!(l.systematic_bytes, e.systematic_bytes);
         assert_eq!(l.symbol_size, e.symbol_size);
         // Same instance on repeat calls (cached).
-        assert!(std::ptr::eq(l, grid_layout(tier(t))));
+        assert!(std::ptr::eq(l, grid_layout_version(tier(t), 1)));
 
         let stream = b64(&v.stream);
         let cells = stream_to_cells(&stream, l, &mut Xorshift32::new(77));
@@ -699,7 +701,7 @@ mod layout {
         assert_eq!(fnv(&cells_to_stream(&noisy, l)), v.noisy_back_hash);
 
         let c: Cal = load(&format!("calibration-t{t}"));
-        let cal = calibration_layout(tier(t));
+        let cal = calibration_layout_version(tier(t), 1);
         assert_eq!(RAMP_PATCH, c.ramp_patch);
         assert_eq!(cal.symbols, b64_i16(&c.symbols), "symbols");
         assert_eq!(
@@ -734,7 +736,7 @@ mod layout {
 mod grid {
     use super::*;
     use sealed_facet::grid::*;
-    use sealed_facet::layout::grid_layout;
+    use sealed_facet::layout::grid_layout_version;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -790,7 +792,7 @@ mod grid {
             (PIC_BG, PIC_WHITE, PIC_GRAY_BASE),
             (v.pic_bg, v.pic_white, v.pic_gray_base)
         );
-        let l = grid_layout(tier(t));
+        let l = grid_layout_version(tier(t), 1);
         let id = identity(&v.id);
         let payload = b64(&v.payload);
         let header = b64(&v.header);
@@ -890,7 +892,7 @@ mod grid {
 
     fn check_decode(t: u8) {
         let v: DecodeVectors = load(&format!("decode-t{t}"));
-        let l = grid_layout(tier(t));
+        let l = grid_layout_version(tier(t), 1);
         let id = identity(&v.id);
         let payload = b64(&v.payload);
         let FrameMask { mask, .. } = frame_mask(l, &id);
@@ -972,11 +974,12 @@ mod fixtures {
     use super::*;
     use sealed_facet::grid::{FrameIdentity, calibration_picture, data_picture};
     use sealed_facet::header::parse_frame_header;
-    use sealed_facet::layout::grid_layout;
+    use sealed_facet::layout::grid_layout_version;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct HeaderParsed {
+        version: u8,
         tier: u8,
         r#type: String,
         r#loop: bool,
@@ -1029,6 +1032,7 @@ mod fixtures {
             let parsed = parse_frame_header(&header)
                 .unwrap_or_else(|| panic!("{}: header does not parse", f.name));
             let hp = &f.truth.header_parsed;
+            assert_eq!(parsed.version, hp.version, "{}", f.name);
             assert_eq!(parsed.tier, hp.tier, "{}", f.name);
             assert_eq!(parsed.r#type, frame_type(&hp.r#type), "{}", f.name);
             assert_eq!(parsed.r#loop, hp.r#loop, "{}", f.name);
@@ -1037,7 +1041,7 @@ mod fixtures {
             assert_eq!(parsed.sbn, hp.sbn, "{}", f.name);
             assert_eq!(parsed.esi, hp.esi, "{}", f.name);
             assert_eq!(parsed.tier, f.tier);
-            let l = grid_layout(tier(f.tier));
+            let l = grid_layout_version(tier(f.tier), 1);
             assert_eq!(l.n, f.n);
             let expected = b64_i16(&f.truth.picture);
             let payload = b64(&f.truth.payload);

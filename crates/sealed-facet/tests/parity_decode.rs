@@ -19,7 +19,7 @@ use sealed_facet::equalize::{
 };
 use sealed_facet::grid::calibration_picture;
 use sealed_facet::header::parse_frame_header;
-use sealed_facet::layout::grid_layout;
+use sealed_facet::layout::grid_layout_version;
 use sealed_facet::model::response_model;
 use sealed_facet::sample::{CellSamples, ChannelLut, LUT_LEN, linear_lut};
 use sealed_facet::types::{GridTier, Homography, RgbaImage};
@@ -707,7 +707,7 @@ mod fixtures {
                 serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let name = &f.name;
             let tier = GridTier::from_u8(f.tier).expect("grid tier");
-            let layout = grid_layout(tier);
+            let layout = grid_layout_version(tier, 1);
             assert_eq!(layout.n, f.n, "{name}: grid size");
             let data = std::fs::read(format!("{dir}/{}", f.capture.file)).unwrap();
             assert_eq!(

@@ -68,10 +68,11 @@ describe.skipIf(!ready)("native grid decoder (wasm)", () => {
       native.dispose();
     });
   }
-  it("declines v2 frames (codec v2, ADR-0025) so the JavaScript decoder handles them", { timeout: 120_000 }, async () => {
-    // The Rust decoder knows only the v1 grid sizes (112/144); a v2 frame (120/152) must yield no frames from
-    // native — never a v1-layout misdecode — and the JS receiver must still rebuild the envelope from the same
-    // captures (the worker falls back to JS when native returns nothing).
+  it("accepts v2 frames (codec v2, ADR-0025) and decodes them natively", { timeout: 120_000 }, async () => {
+    // The Rust decoder now implements the v2 layout (mid-edge lock anchors, grids 120/152), so a v2 frame
+    // must decode natively to the frame the sender emitted — never yield nothing for the JavaScript decoder
+    // to pick up. The stream completes here from native frames alone (fed via pushFrameBytes), which also
+    // proves the native bytes are correct (header CRC + RaptorQ).
     const factory = await loadNativeDecoder(readFileSync(wasmPath));
     const native = factory.create([1]);
     const rng = new Rng(23);
@@ -80,13 +81,18 @@ describe.skipIf(!ready)("native grid decoder (wasm)", () => {
     const receiver = new FacetReceiver();
     const channel = new CameraChannel({ seed: 71, width: 576, height: 576, blurCells: 0.3, maxRotationDeg: 5, dropRate: 0, scale: [0.9, 1.0] });
     const sizePx = 580;
+    let nativeDataFrames = 0;
+    let nativeFrames = 0;
     for (let i = 0; i < 60 && !receiver.progress.complete; i++) {
       const frame = sender.next();
       const cap = channel.capture(sender.render(frame, sizePx), cellSizeFor(sizePx, TIERS[1].grid)).image;
       const frames = native.push(cap);
-      expect(frames.length, `frame ${i} (${frame.type}): native must decline the v2 frame`).toBe(0);
-      receiver.push(cap);
+      nativeFrames += frames.length;
+      if (frame.type === "data" && frames.length > 0) nativeDataFrames++;
+      for (const f of frames) receiver.pushFrameBytes(f);
     }
+    expect(nativeDataFrames, "native must decode v2 data frames itself").toBeGreaterThan(0);
+    expect(nativeFrames).toBeGreaterThan(0);
     expect(receiver.progress.complete).toBe(true);
     expect(Buffer.from(receiver.result()!)).toEqual(Buffer.from(envelope));
     native.dispose();

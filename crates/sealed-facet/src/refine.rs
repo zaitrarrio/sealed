@@ -169,6 +169,14 @@ pub fn refine_points(layout: &GridLayout, sigma: f64, strips: Option<&[u8]>) -> 
         [n - a, n - a, n + q, n + q],
         [-q, n - a, a, n + q],
     ];
+    // Codec v2 mid-edge lock anchors (ADR-0025): each 6 × 6 anchor plus its margin, so the refinement that fits
+    // the homography also sees the directly measured edge positions. (The `levels` table already marks mid cells
+    // from `anchorLight`; only the sample regions are new.)
+    for [cx, cy] in &layout.mid_centers {
+        let ox = *cx as i64 - 3;
+        let oy = *cy as i64 - 3;
+        regions.push([ox - q, oy - q, ox + 6 + q, oy + 6 + q]);
+    }
     if strips.is_some() {
         regions.push([a, -q, n - a, 2]);
         regions.push([a, n - 2, n - a, n + q]);
@@ -186,7 +194,7 @@ pub fn refine_points(layout: &GridLayout, sigma: f64, strips: Option<&[u8]>) -> 
     }
 }
 
-type PointCache = Vec<((usize, u64), Arc<RefinePoints>)>;
+type PointCache = Vec<((usize, u8, u64), Arc<RefinePoints>)>;
 
 fn point_cache() -> &'static Mutex<PointCache> {
     static CACHE: Mutex<PointCache> = Mutex::new(Vec::new());
@@ -199,10 +207,10 @@ fn js_round(x: f64) -> f64 {
     if x - f >= 0.5 { f + 1.0 } else { f }
 }
 
-/// Anchor-only points, cached per (grid, σ rounded to 1/50).
+/// Anchor-only points, cached per (grid, version, σ rounded to 1/50).
 pub fn anchor_points(layout: &GridLayout, sigma: f64) -> Arc<RefinePoints> {
     let rounded = js_round(sigma * 50.0);
-    let key = (layout.n, rounded.to_bits());
+    let key = (layout.n, layout.version, rounded.to_bits());
     let mut cache = point_cache().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, p)) = cache.iter().find(|(k, _)| *k == key) {
         return Arc::clone(p);

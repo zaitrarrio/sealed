@@ -2,7 +2,8 @@
 //! own error correction in T0. Port of `packages/core/src/facet/header.ts`.
 //!
 //! ```text
-//!   byte 0      magic 0xF (high nibble) ∥ version 1 (low nibble)
+//!   byte 0      magic 0xF (high nibble) ∥ codec version (low nibble: 1 = corner anchors only,
+//!               2 = corner anchors + mid-edge lock anchors, ADR-0025; T0 QR frames stay at 1)
 //!   byte 1      tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop flag (bit 1) ∥ signed flag (bit 0)
 //!   bytes 2–5   stream_id
 //!   byte 6      SBN
@@ -22,7 +23,10 @@ use crate::types::FrameType;
 pub const HEADER_BYTES: usize = 12;
 pub const HEADER_RS_N: usize = 20;
 pub const HEADER_BITS: usize = HEADER_RS_N * 8;
-pub const CODEC_VERSION: u8 = 1;
+/// Current codec version: grid tiers (v2 layout, ADR-0025). T0 QR frames still encode version 1.
+pub const CODEC_VERSION: u8 = 2;
+/// Codec version 1: corner anchors only, grids 112/144. v2 receivers still decode v1 frames.
+pub const LEGACY_CODEC_VERSION: u8 = 1;
 const MAGIC: u8 = 0xf;
 /// Payload bytes covered by the CRC.
 pub const CRC_PAYLOAD_BYTES: usize = 64;
@@ -46,6 +50,8 @@ pub fn frame_type_index(t: FrameType) -> u8 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameHeader {
+    /// Codec version from the header (1 or 2); the grid size must agree with it.
+    pub version: u8,
     /// Tier 0–3.
     pub tier: u8,
     pub r#type: FrameType,
@@ -62,6 +68,7 @@ pub struct FrameHeader {
 pub enum HeaderError {
     TierOutOfRange,
     EsiOutOfRange,
+    VersionOutOfRange,
 }
 
 /// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no final XOR) over the concatenation of `parts`.
@@ -90,10 +97,11 @@ fn crc_payload(payload: &[u8]) -> [u8; CRC_PAYLOAD_BYTES] {
     out
 }
 
-/// Serialize a header for `payload` (computes the CRC).
-pub fn encode_frame_header(
+/// Serialize a header for `payload` (computes the CRC), stamping `version` (1 or 2).
+pub fn encode_frame_header_version(
     h: &FrameHeader,
     payload: &[u8],
+    version: u8,
 ) -> Result<[u8; HEADER_BYTES], HeaderError> {
     if h.tier > 3 {
         return Err(HeaderError::TierOutOfRange);
@@ -101,9 +109,12 @@ pub fn encode_frame_header(
     if h.esi > 0xff_ffff {
         return Err(HeaderError::EsiOutOfRange);
     }
+    if version != CODEC_VERSION && version != LEGACY_CODEC_VERSION {
+        return Err(HeaderError::VersionOutOfRange);
+    }
     let t = frame_type_index(h.r#type);
     let mut out = [0u8; HEADER_BYTES];
-    out[0] = (MAGIC << 4) | CODEC_VERSION;
+    out[0] = (MAGIC << 4) | version;
     out[1] = (h.tier << 5) | (t << 2) | if h.r#loop { 2 } else { 0 } | if h.signed { 1 } else { 0 };
     out[2..6].copy_from_slice(&h.stream_id);
     out[6] = h.sbn;
@@ -116,14 +127,25 @@ pub fn encode_frame_header(
     Ok(out)
 }
 
+/// Serialize a header for `payload` (computes the CRC) at the current codec version (2).
+pub fn encode_frame_header(
+    h: &FrameHeader,
+    payload: &[u8],
+) -> Result<[u8; HEADER_BYTES], HeaderError> {
+    encode_frame_header_version(h, payload, CODEC_VERSION)
+}
+
 /// Parse the header fields (magic, version, tier and type checked; CRC not checked). `None` if malformed.
+/// Versions 1 and 2 are both accepted: a v2 receiver decodes v1 frames, and a v1 receiver rejects v2 frames
+/// (version mismatch) instead of silently misdecoding them.
 pub fn parse_frame_header(b: &[u8]) -> Option<FrameHeader> {
     if b.len() < HEADER_BYTES {
         return None;
     }
     let b0 = b[0];
     let b1 = b[1];
-    if b0 >> 4 != MAGIC || (b0 & 0xf) != CODEC_VERSION {
+    let version = b0 & 0xf;
+    if b0 >> 4 != MAGIC || (version != CODEC_VERSION && version != LEGACY_CODEC_VERSION) {
         return None;
     }
     let tier = b1 >> 5;
@@ -134,6 +156,7 @@ pub fn parse_frame_header(b: &[u8]) -> Option<FrameHeader> {
     let mut stream_id = [0u8; 4];
     stream_id.copy_from_slice(&b[2..6]);
     Some(FrameHeader {
+        version,
         tier,
         r#type,
         r#loop: (b1 & 2) != 0,

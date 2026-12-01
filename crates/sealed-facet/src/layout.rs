@@ -12,9 +12,10 @@
 
 use std::sync::OnceLock;
 
+use crate::header::CODEC_VERSION;
 use crate::palette::GRAY_RAMP;
 use crate::random::{SeedPart, Xorshift32, seed_from, shuffle_in_place};
-use crate::types::{GridTier, TIERS, tier_spec};
+use crate::types::{GridTier, TIERS, grid_for, tier_spec};
 
 pub const QUIET_CELLS: usize = 2;
 pub const ANCHOR_CELLS: usize = 8;
@@ -57,6 +58,33 @@ pub const ANCHOR_INTERIOR_RUNS: [&[u32]; 4] = [&[1, 4, 1], &[1, 1, 2, 1, 1], &[2
 /// Which sides of each anchor face the quiet zone: [x side (-1 or +1), y side (-1 or +1)].
 pub const ANCHOR_QUIET_SIDES: [[i8; 2]; 4] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 
+/// Codec v2 mid-edge anchors (ADR-0025): 6 × 6 cells, one per edge midpoint.
+pub const MID_CELLS: usize = 6;
+/// Light (1) / dark (0) for bands 0 (outer) … 2 (center 2 × 2) of a mid-edge anchor.
+pub const MID_BANDS: [u8; 3] = [1, 0, 1];
+/// Interior run lengths (cells) along a line through a mid-edge anchor's center: D1 L2 D1.
+pub const MID_INTERIOR_RUNS: [u32; 3] = [1, 2, 1];
+/// Mid-edge anchor identity in the detector: corners are 0–3, a mid is 4.
+pub const MID_ID: usize = 4;
+
+/// Mid-edge anchor origins (top, right, bottom, left) for an N-cell grid, as [x0, y0] cell origins.
+pub fn mid_anchor_origins(n: usize) -> [[usize; 2]; 4] {
+    let h = n / 2 - MID_CELLS / 2;
+    [
+        [h, 2],
+        [n - 2 - MID_CELLS, h],
+        [h, n - 2 - MID_CELLS],
+        [2, h],
+    ]
+}
+
+/// Mid-edge anchor centers in grid units, by edge (top, right, bottom, left).
+pub fn mid_center_points(n: usize) -> [[f64; 2]; 4] {
+    let h = n as f64 / 2.0;
+    let nf = n as f64;
+    [[h, 5.0], [nf - 5.0, h], [h, nf - 5.0], [5.0, h]]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CellKind {
@@ -69,6 +97,8 @@ pub enum CellKind {
 #[derive(Clone, Debug)]
 pub struct GridLayout {
     pub tier: GridTier,
+    /// Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors).
+    pub version: u8,
     pub n: usize,
     /// `CellKind` (as u8) per cell, index y * n + x.
     pub kind: Vec<u8>,
@@ -81,6 +111,8 @@ pub struct GridLayout {
     pub data_order: Vec<u32>,
     /// Anchor centers in grid units, by corner.
     pub anchor_centers: [[f64; 2]; 4],
+    /// Mid-edge anchor centers in grid units, by edge (top, right, bottom, left); empty for v1.
+    pub mid_centers: Vec<[f64; 2]>,
     pub bits_per_cell: u8,
     pub codewords: usize,
     /// Cells that carry codeword bits (the rest of `data_order` is padding).
@@ -92,9 +124,9 @@ pub struct GridLayout {
     pub symbol_size: usize,
 }
 
-fn build_layout(tier: GridTier) -> GridLayout {
+fn build_layout(tier: GridTier, version: u8) -> GridLayout {
     let spec = tier_spec(tier);
-    let n = spec.grid;
+    let n = grid_for(tier, version);
     let mut kind = vec![CellKind::Data as u8; n * n];
     let mut anchor_light = vec![0u8; n * n];
     let origins = [
@@ -114,6 +146,25 @@ fn build_layout(tier: GridTier) -> GridLayout {
                 let idx = (oy + ay) * n + ox + ax;
                 kind[idx] = CellKind::Anchor as u8;
                 anchor_light[idx] = bands[d];
+            }
+        }
+    }
+    // Codec v2: a 6 × 6 mid-edge anchor on each edge midpoint (ADR-0025). The mid anchors are Anchor-kind
+    // cells, so rendering, the known-structure model and calibration pick them up from `anchor_light` with no
+    // further changes.
+    if version == 2 {
+        for [ox, oy] in mid_anchor_origins(n) {
+            for ay in 0..MID_CELLS {
+                for ax in 0..MID_CELLS {
+                    let d = ax.min(MID_CELLS - 1 - ax).min(ay).min(MID_CELLS - 1 - ay);
+                    let idx = (oy + ay) * n + ox + ax;
+                    assert!(
+                        kind[idx] == CellKind::Data as u8,
+                        "tier {tier:?}: mid-edge anchor overlaps a reserved cell"
+                    );
+                    kind[idx] = CellKind::Anchor as u8;
+                    anchor_light[idx] = MID_BANDS[d];
+                }
             }
         }
     }
@@ -154,6 +205,7 @@ fn build_layout(tier: GridTier) -> GridLayout {
     let nf = n as f64;
     GridLayout {
         tier,
+        version,
         n,
         kind,
         anchor_light,
@@ -166,6 +218,11 @@ fn build_layout(tier: GridTier) -> GridLayout {
             [nf - half, nf - half],
             [half, nf - half],
         ],
+        mid_centers: if version == 2 {
+            mid_center_points(n).to_vec()
+        } else {
+            Vec::new()
+        },
         bits_per_cell: bpc,
         codewords: spec.codewords,
         cells_used,
@@ -175,17 +232,35 @@ fn build_layout(tier: GridTier) -> GridLayout {
     }
 }
 
-/// The fixed layout of a grid tier, built once per tier.
-pub fn grid_layout(tier: GridTier) -> &'static GridLayout {
-    static CACHE: [OnceLock<GridLayout>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
-    CACHE[tier as usize - 1].get_or_init(|| build_layout(tier))
+/// The fixed layout of a grid tier and codec version, built once per (tier, version).
+pub fn grid_layout_version(tier: GridTier, version: u8) -> &'static GridLayout {
+    assert!(
+        version == 1 || version == 2,
+        "unknown codec version {version}"
+    );
+    static CACHE: [OnceLock<GridLayout>; 6] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    CACHE[(tier as usize - 1) * 2 + (version as usize - 1)]
+        .get_or_init(|| build_layout(tier, version))
 }
 
-/// Grid tiers whose side is `n` cells.
+/// The fixed layout of a grid tier at the current codec version (v2, ADR-0025). v1 layouts are
+/// `grid_layout_version(tier, 1)`.
+pub fn grid_layout(tier: GridTier) -> &'static GridLayout {
+    grid_layout_version(tier, CODEC_VERSION)
+}
+
+/// Grid tiers whose v1 or v2 grid size is `n` (a size identifies both tier and codec version).
 pub fn grid_tier_for_size(n: usize) -> Vec<GridTier> {
     TIERS
         .iter()
-        .filter(|s| s.grid == n)
+        .filter(|s| s.grid == n || crate::types::V1_GRID[s.tier as usize - 1] == n)
         .map(|s| s.tier)
         .collect()
 }
@@ -276,8 +351,8 @@ pub struct CalibrationLayout {
 
 pub const RAMP_PATCH: usize = 3;
 
-fn build_calibration(tier: GridTier) -> CalibrationLayout {
-    let layout = grid_layout(tier);
+fn build_calibration(tier: GridTier, version: u8) -> CalibrationLayout {
+    let layout = grid_layout_version(tier, version);
     let n = layout.n;
     let colors = tier_spec(tier).colors as u32;
     let mut symbols = vec![-1i16; n * n];
@@ -328,9 +403,25 @@ fn build_calibration(tier: GridTier) -> CalibrationLayout {
     }
 }
 
-/// The calibration-frame layout of a grid tier, built once per tier.
+/// The calibration-frame layout of a grid tier and codec version, built once per (tier, version).
+pub fn calibration_layout_version(tier: GridTier, version: u8) -> &'static CalibrationLayout {
+    assert!(
+        version == 1 || version == 2,
+        "unknown codec version {version}"
+    );
+    static CACHE: [OnceLock<CalibrationLayout>; 6] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    CACHE[(tier as usize - 1) * 2 + (version as usize - 1)]
+        .get_or_init(|| build_calibration(tier, version))
+}
+
+/// The calibration-frame layout of a grid tier at the current codec version (v2).
 pub fn calibration_layout(tier: GridTier) -> &'static CalibrationLayout {
-    static CACHE: [OnceLock<CalibrationLayout>; 3] =
-        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
-    CACHE[tier as usize - 1].get_or_init(|| build_calibration(tier))
+    calibration_layout_version(tier, CODEC_VERSION)
 }

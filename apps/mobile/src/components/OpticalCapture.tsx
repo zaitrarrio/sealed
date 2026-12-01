@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RgbaImage } from "@sealed/core";
 import { FacetDecodeSession, type DecodeProgress, type DecodeResult, type DecodeSessionOptions } from "../lib/facet-decode";
-import { createGridDecoder, nativeFormat } from "../lib/native-facet";
+import { createGridDecoder } from "../lib/native-facet";
+import { pushRawFrame } from "../lib/pixel-fallback";
 import type { StreamInfo } from "./camera-overlay";
 import { CodeCamera } from "./CodeCamera";
 import { PixelCamera, type RawFrame } from "./PixelCamera";
@@ -117,11 +118,7 @@ function PixelCapture({ options, onProgress, onComplete, onError, overlay }: Cap
   useEffect(() => () => native?.dispose(), [native]);
   const onImage = useCallback((image: RgbaImage, at: number) => feed((s) => s.push(image, at)), [feed]);
   const onRaw = useCallback(
-    (f: RawFrame, at: number) =>
-      feed((s) => {
-        const frames = native ? native.pushRaw(f.data, f.width, f.height, f.bytesPerRow, nativeFormat(f.format)) : [];
-        return s.pushFrameBytes(frames, at);
-      }),
+    (f: RawFrame, at: number) => feed((s) => pushRawFrame(s, native, f, at)),
     [feed, native],
   );
   return (

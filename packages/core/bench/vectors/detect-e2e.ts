@@ -49,9 +49,8 @@ const sets = det.detect(cap);
 const luma = det.luma;
 if (!luma || sets.length === 0) throw new Error("detector found nothing; adjust the capture");
 const perSet = sets.map((set) => {
-  // Pinned to the v1 sizes the Rust decoder knows (ADR-0025): the TS detector also reports 120/152, but the
-  // committed vectors are for the v1 Rust decoder, whose gridSizesFor returns only [112, 144].
-  const sizes = gridSizesFor(set).filter((sz) => sz === 112 || sz === 144);
+  // All four grid sizes now: the Rust decoder knows v1 (112/144) and v2 (120/152) alike (ADR-0025).
+  const sizes = gridSizesFor(set);
   const hs = sizes.map((sz) => {
     const h = gridHomography(set, sz, luma);
     return { n: sz, h: h ? Array.from(h) : null, ppc: h ? pixelsPerCell(h, sz) : null };

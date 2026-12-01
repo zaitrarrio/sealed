@@ -4,12 +4,17 @@
  * wants tightly packed RGBA and gains nothing above ~1000 px on the long side, so this also box-downsamples by an
  * integer factor. Pure, so it is unit-tested.
  */
-import type { RgbaImage } from "@sealed/core";
+import type { NativePixelFormat, RgbaImage } from "@sealed/core";
 
 export type RawPixelFormat = "rgb-bgra-8-bit" | "rgb-rgba-8-bit" | "rgb-rgb-8-bit";
 
 export function isSupportedFormat(f: string): f is RawPixelFormat {
   return f === "rgb-bgra-8-bit" || f === "rgb-rgba-8-bit" || f === "rgb-rgb-8-bit";
+}
+
+/** VisionCamera's pixel format names → the decoder's layouts (shared by the native and JS paths). */
+export function nativeFormat(f: RawPixelFormat): NativePixelFormat {
+  return f === "rgb-bgra-8-bit" ? "bgra" : f === "rgb-rgb-8-bit" ? "rgb" : "rgba";
 }
 
 export function toRgba(src: Uint8Array, width: number, height: number, bytesPerRow: number, format: RawPixelFormat, maxSide = 1024): RgbaImage {
