@@ -7,11 +7,15 @@
  * Per tier (1 and 3): a calibration frame then data frames, through one FacetReceiver so calibration state
  * carries over exactly as on a device. Each frame writes <name>.json (small values, base64 for short arrays)
  * plus <name>.rgba (capture), <name>.luma (f32), <name>.feat (f32 corrected features, after calibration).
+ *
+ * Pinned to codec v1 (ADR-0025): the Rust decoder is v1-only, so the sender's frames are re-rendered from
+ * their header fields + payload with the v1 layout instead of sender.render (which now emits v2 frames).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { prepareBenchmarkStream, type Tier } from "../src/index";
-import { cellSizeFor } from "../src/facet/render";
+import { V1_GRID } from "../src/facet/tiers";
+import { cellSizeFor, renderPicture } from "../src/facet/render";
 import { CameraChannel } from "../test/facet/channel";
 import { GridDetector, gridHomography, linearLuma } from "../src/facet/detect";
 import { anchorPoints, refineHomography } from "../src/facet/refine";
@@ -20,7 +24,7 @@ import { paletteExcess } from "../src/facet/palette";
 import { anchorCalibration, defaultCalibration, fitChannel, DEFAULT_SIGMA, type ChannelCalibration } from "../src/facet/calibrate";
 import { observe, decodeHeaders, decodeData } from "../src/facet/decode";
 import { calibrationPicture, dataPicture } from "../src/facet/grid";
-import { headerCrcMatches, parseFrameHeader } from "../src/facet/header";
+import { encodeFrameHeader, headerCrcMatches, parseFrameHeader } from "../src/facet/header";
 import type { GridTier } from "../src/facet/tiers";
 
 const outDir = process.argv[2] ?? resolve(process.cwd(), "../../crates/sealed-facet/fixtures");
@@ -30,12 +34,12 @@ const b64 = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLe
 const f64 = (a: Float64Array | number[]) => Array.from(a);
 
 async function run(tier: GridTier, frames: number): Promise<void> {
-  const n = tier === 3 ? 144 : 112;
+  const n = V1_GRID[tier];
   const { sender } = await prepareBenchmarkStream({ size: 48 * 1024, tier, seed: 100 + tier });
   const channel = new CameraChannel({ seed: 7 + tier, blurCells: 0.3, maxRotationDeg: 12, dropRate: 0 });
   const px = 900;
   const cellPx = cellSizeFor(px, n);
-  const layout: GridLayout = gridLayout(tier);
+  const layout: GridLayout = gridLayout(tier, 1);
   let calibration: { channel: ChannelCalibration; centroids: Float32Array } | null = null;
   let written = 0;
   let seq = 0;
@@ -45,12 +49,16 @@ async function run(tier: GridTier, frames: number): Promise<void> {
     // The stream opens with 3 calibration and 3 descriptor frames, then data: keep the first of each, then data.
     if (frame.type === "calibration" && seq > 1) continue;
     if (frame.type === "descriptor" && seq !== 4) continue;
-    const img = sender.render(frame, px);
-    const cap = channel.capture(img, cellPx).image;
     const name = `t${tier}-${String(written).padStart(2, "0")}-${frame.type}`;
     const internal = (sender as unknown as { frames: Map<number, { header: Uint8Array; payload: Uint8Array; sbn: number; esi: number; streamId: Uint8Array }> }).frames.get(frame.sequence)!;
-    const truthHeader = parseFrameHeader(internal.header)!;
-    const picture = frame.type === "calibration" ? calibrationPicture(layout, internal.header) : dataPicture(layout, internal.header, { streamId: internal.streamId, tier, type: frame.type, sbn: internal.sbn, esi: internal.esi }, internal.payload);
+    // v1 rendering of the sender's frame (ADR-0025): same header fields + payload, codec version 1.
+    const v2Header = parseFrameHeader(internal.header)!;
+    const { version: _version, ...headerFields } = v2Header;
+    const header1 = encodeFrameHeader(headerFields, internal.payload, 1);
+    const truthHeader = parseFrameHeader(header1)!;
+    const picture = frame.type === "calibration" ? calibrationPicture(layout, header1) : dataPicture(layout, header1, { streamId: internal.streamId, tier, type: frame.type, sbn: internal.sbn, esi: internal.esi }, internal.payload);
+    const img = renderPicture(picture, layout.n, tier, px);
+    const cap = channel.capture(img, cellPx).image;
 
     // Stages, as FacetReceiver.tryGrid runs them.
     const det = new GridDetector();
@@ -71,7 +79,7 @@ async function run(tier: GridTier, frames: number): Promise<void> {
     const obs = observe(cap, h, layout, cal.channel, cal.centroids);
     if (!obs) throw new Error(`${name}: observe failed`);
     const cands = decodeHeaders(obs);
-    const cand = cands.find((c) => Buffer.from(c.bytes).equals(Buffer.from(internal.header)));
+    const cand = cands.find((c) => Buffer.from(c.bytes).equals(Buffer.from(header1)));
     let payload: Uint8Array | null = null;
     let codewordFraction = 0;
     let fit: ReturnType<typeof fitChannel> = null;
@@ -93,7 +101,7 @@ async function run(tier: GridTier, frames: number): Promise<void> {
       capture: { width: cap.width, height: cap.height, file: `${name}.rgba` },
       luma: { width: luma.width, height: luma.height, file: `${name}.luma` },
       truth: {
-        header: b64(internal.header),
+        header: b64(header1),
         headerParsed: { ...truthHeader, streamId: b64(truthHeader.streamId) },
         payload: b64(internal.payload),
         picture: b64(picture),

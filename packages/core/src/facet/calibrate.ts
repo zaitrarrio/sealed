@@ -254,7 +254,7 @@ export function fitChannel(
   let lut = prev.lut;
   let sigma0 = prev.fitted ? prev.sigma : DEFAULT_SIGMA;
   if (isCalibrationFrame) {
-    const cal = calibrationLayout(tier);
+    const cal = calibrationLayout(tier, layout.version);
     const centers = cal.rampCenters.map((r) => r.cell);
     const codes = sampleCells(img, h, n, CODE_LUT, centers);
     const src = sourceFromPicture(pic, n, nominal);

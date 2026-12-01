@@ -11,12 +11,26 @@
  *    consistent cell size; the grid size N is inferred from anchor spacing (and confirmed by the header later).
  * 4. Homography from the four anchor centers (DLT), then refined: along lines through each anchor center the
  *    receiver finds the band-1 → band-0 edges at ±3 cells with sub-pixel interpolation and re-centers the anchor.
+ *
+ * Codec v2 (ADR-0025) adds a 6 × 6 mid-edge lock anchor on each edge, interior runs [1, 2, 1]. Mid anchors are
+ * found by the same row scan with their own template, clustered separately, and attached to a corner set when
+ * they sit at the predicted edge midpoint with a fitted unit matching the corners'. The homography is then
+ * fitted to eight points (least squares), so each edge's position is measured directly instead of extrapolated
+ * from the corners. When no complete corner set exists but all four mids are found, the frame is bounded from
+ * the mids alone (corners derived, all four rotations tried; the header CRC disambiguates the rotation).
+ *
+ * Corner/mid classification is by fitted unit, not by fit residual: [1, 2, 1] is an exact (unit, erosion) fit
+ * of the [1, 4, 1] and [2, 2, 2] corner templates (at 0.6× and 0.75× the true unit), so under blur no per-row
+ * score separates them — an erosion penalty was tried and misclassified blurred corners as mids, breaking
+ * detection outright. The row scan therefore emits corner and mid matches independently (a window can yield
+ * both), and `attachMids` / `midOnlySets` gate mids on unit agreement with the corner set (or with each
+ * other), which rejects the 0.6×/1.67× misfits.
  */
 import type { RgbaImage } from "./types";
 import { SRGB_TO_LINEAR_8 } from "./palette";
-import { ANCHOR_CELLS, ANCHOR_INTERIOR_RUNS, type Corner } from "./layout";
-import { TIERS } from "./tiers";
-import { homographyFrom4, project, type Homography } from "./homography";
+import { ANCHOR_CELLS, ANCHOR_INTERIOR_RUNS, MID_INTERIOR_RUNS, midCenterPoints, type Corner } from "./layout";
+import { TIERS, V1_GRID, gridVersionForSize } from "./tiers";
+import { homographyFrom4, homographyFromPoints, project, type Homography } from "./homography";
 
 export interface LumaPlane {
   readonly width: number;
@@ -31,25 +45,35 @@ export interface CornerSet {
   /** Mean cell size in pixels estimated from the anchors' run lengths. */
   readonly unit: number;
   readonly score: number;
+  /**
+   * Image positions of the mid-edge lock anchors (top, right, bottom, left); null where not found. Present
+   * only on v2 frames; the homography is fitted to the corners plus every mid listed here.
+   */
+  readonly mids: readonly (readonly [number, number] | null)[];
 }
+
+/** Anchor identity: 0–3 = corner (TL, TR, BR, BL), 4 = mid-edge lock anchor (ADR-0025). */
+export type AnchorId = Corner | 4;
+export const MID_ID: AnchorId = 4;
 
 interface Match {
   a: number;
   b: number;
-  corner: Corner;
+  id: AnchorId;
   unit: number;
   err: number;
 }
 
 interface Cluster {
-  corner: Corner;
+  id: AnchorId;
   sx: number;
   sy: number;
   su: number;
   w: number;
 }
 
-const GRID_SIZES: readonly number[] = Array.from(new Set([TIERS[1].grid, TIERS[2].grid, TIERS[3].grid])).sort((a, b) => a - b);
+/** All grid sizes, v1 and v2 (a size identifies the codec version). */
+const GRID_SIZES: readonly number[] = Array.from(new Set([V1_GRID[1], V1_GRID[3], TIERS[1].grid, TIERS[3].grid])).sort((a, b) => a - b);
 const MIN_UNIT_PX = 2.5;
 /** Largest per-run deviation (in cells) from an anchor template after fitting unit and erosion. */
 const MAX_RUN_ERROR = 0.5;
@@ -184,7 +208,42 @@ function fitInterior(r: Runs, first: number, t: readonly number[]): { u: number;
   return { u, err: max, sum };
 }
 
-/** Finds anchor-interior patterns in a run-length encoded line. `lumaAt(i)` gives the line's luma. */
+/**
+ * Flanking-run and dark-run checks for a candidate interior match: the light runs on either side must be at
+ * least 0.45u and at most `flankCap`·u (the shorter one), and wide dark runs must be genuinely dark (rejects
+ * dim glyph areas in the data region). Mid matches use a looser cap (4u): an edge mid's outward flank
+ * legitimately extends into the header strip and quiet zone, and the 2.6u cap rejected its diagonal
+ * cross-checks whenever the adjacent header/data cells were light.
+ */
+function passesGuards(r: Runs, i: number, last: number, m: number, u: number, lumaAt: (i: number) => number, white: number, flankCap = 2.6): boolean {
+  const la = r.len[i] as number;
+  const lb = r.len[last] as number;
+  if (la < 0.45 * u || lb < 0.45 * u || Math.min(la, lb) > flankCap * u) return false;
+  for (let j = 0; j < m; j += 2) {
+    const s = r.start[i + 1 + j] as number;
+    const l = r.len[i + 1 + j] as number;
+    if (l < 2 * u) continue;
+    let acc = 0;
+    for (let k = 0; k < l; k++) acc += lumaAt(s + k);
+    if (acc / l > 0.3 * white) return false;
+  }
+  return true;
+}
+
+/**
+ * Finds anchor-interior patterns in a run-length encoded line. `lumaAt(i)` gives the line's luma. Emits corner
+ * matches (best of the four corner templates by fit residual — exactly the v1 behaviour) and, independently,
+ * mid-edge lock anchor matches (the [1, 2, 1] template, ADR-0025).
+ *
+ * The two classifications deliberately never compete: the mid interior [1, 2, 1] is an exact (unit, erosion)
+ * fit of the TL [1, 4, 1] template (u′ = 0.6·u) and of the BR [2, 2, 2] template (u′ = 0.75·u), and a corner
+ * fits the mid template with u′ = 1.67·u — so under blur, where the fitted erosion is large, no per-row score
+ * can tell a corner from a mid (an erosion penalty was tried and misclassified blurred corners as mids,
+ * breaking detection outright). The separation happens later, by fitted unit: a corner set's unit u is known
+ * from its corners, and only mid hits whose fitted unit is within 1.4× of u are attached (`attachMids`); a
+ * corner row misread as a mid reports 1.67·u and is rejected there. A window can therefore emit both a corner
+ * match and a mid match; the cross-checks and the unit gate sort out which one is real.
+ */
 function findMatches(r: Runs, lumaAt: (i: number) => number, white: number, maxUnit: number, out: Match[]): void {
   const cnt = r.count;
   for (let i = 0; i + 2 < cnt; i++) {
@@ -195,7 +254,9 @@ function findMatches(r: Runs, lumaAt: (i: number) => number, white: number, maxU
       const a = r.start[i + 1] as number;
       const b = r.start[last] as number;
       const span = b - a;
-      if (span < 6 * MIN_UNIT_PX * 0.7 || span > 6 * maxUnit) continue;
+      // Smallest interior total for this run count (the mid anchor's 4 cells for m = 3; 6 otherwise).
+      const minSum = m === 3 ? 4 : 6;
+      if (span < minSum * MIN_UNIT_PX * 0.7 || span > 6 * maxUnit) continue;
       let best: Corner | -1 = -1;
       let bestErr = Infinity;
       let bestU = 0;
@@ -208,24 +269,15 @@ function findMatches(r: Runs, lumaAt: (i: number) => number, white: number, maxU
         best = c as Corner;
         bestU = f.u;
       }
-      if (best === -1) continue;
-      const u = bestU;
-      if (u < MIN_UNIT_PX || u > maxUnit) continue;
-      const la = r.len[i] as number;
-      const lb = r.len[last] as number;
-      if (la < 0.45 * u || lb < 0.45 * u || Math.min(la, lb) > 2.6 * u) continue;
-      // Wide dark runs must be genuinely dark (rejects dim glyph areas in the data region).
-      let ok = true;
-      for (let j = 0; j < m && ok; j += 2) {
-        const s = r.start[i + 1 + j] as number;
-        const l = r.len[i + 1 + j] as number;
-        if (l < 2 * u) continue;
-        let acc = 0;
-        for (let k = 0; k < l; k++) acc += lumaAt(s + k);
-        if (acc / l > 0.3 * white) ok = false;
+      if (best !== -1 && bestU >= MIN_UNIT_PX && bestU <= maxUnit && passesGuards(r, i, last, m, bestU, lumaAt, white)) {
+        out.push({ a, b, id: best, unit: bestU, err: bestErr });
       }
-      if (!ok) continue;
-      out.push({ a, b, corner: best, unit: u, err: bestErr });
+      if (m === 3) {
+        const f = fitInterior(r, i + 1, MID_INTERIOR_RUNS);
+        if (f && f.err <= MAX_RUN_ERROR && f.u >= MIN_UNIT_PX && f.u <= maxUnit && passesGuards(r, i, last, m, f.u, lumaAt, white, 4)) {
+          out.push({ a, b, id: MID_ID, unit: f.u, err: f.sum });
+        }
+      }
     }
   }
 }
@@ -275,6 +327,7 @@ export class GridDetector {
     const H = luma.height;
     const maxUnit = Math.max(W, H) / 80;
     const clusters: Cluster[] = [];
+    const midClusters: Cluster[] = [];
     const rowMatches: Match[] = [];
     const lineMatches: Match[] = [];
     let processed = 0;
@@ -287,24 +340,25 @@ export class GridDetector {
       for (const m of rowMatches) {
         if (++processed > MAX_ROW_HITS) break;
         const cx = (m.a + m.b) / 2;
+        const target = m.id === MID_ID ? midClusters : clusters;
         // Skip rows through an anchor that is already well established (saves the cross-checks).
-        if (nearSaturated(clusters, m.corner, cx, y + 0.5)) continue;
-        const v = this.crossCheck(bin, ld, W, H, cx, y + 0.5, 0, 1, m.unit, m.corner, white, maxUnit, lineMatches);
+        if (nearSaturated(target, m.id, cx, y + 0.5)) continue;
+        const v = this.crossCheck(bin, ld, W, H, cx, y + 0.5, 0, 1, m.unit, m.id, white, maxUnit, lineMatches);
         if (!v) continue;
         const cy = y + 0.5 + v.offset;
-        const h2 = this.crossCheck(bin, ld, W, H, cx, cy, 1, 0, m.unit, m.corner, white, maxUnit, lineMatches);
+        const h2 = this.crossCheck(bin, ld, W, H, cx, cy, 1, 0, m.unit, m.id, white, maxUnit, lineMatches);
         if (!h2) continue;
         const fx = cx + h2.offset;
         // Both diagonals through the center: along any line through the center of concentric squares the run
         // ratios hold, while glyph data almost never repeats the pattern in all four directions.
-        const d1 = this.crossCheck(bin, ld, W, H, fx, cy, 1, 1, m.unit, m.corner, white, maxUnit, lineMatches);
+        const d1 = this.crossCheck(bin, ld, W, H, fx, cy, 1, 1, m.unit, m.id, white, maxUnit, lineMatches);
         if (!d1) continue;
-        const d2 = this.crossCheck(bin, ld, W, H, fx, cy, 1, -1, m.unit, m.corner, white, maxUnit, lineMatches);
+        const d2 = this.crossCheck(bin, ld, W, H, fx, cy, 1, -1, m.unit, m.id, white, maxUnit, lineMatches);
         if (!d2) continue;
-        addHit(clusters, m.corner, fx, cy, (m.unit + v.unit + h2.unit) / 3);
+        addHit(target, m.id, fx, cy, (m.unit + v.unit + h2.unit) / 3);
       }
     }
-    return selectCornerSets(clusters);
+    return selectCornerSets(clusters, midClusters);
   }
 
   /** Image white level: 99.5th percentile of luma (subsampled). */
@@ -386,7 +440,7 @@ export class GridDetector {
     dx: number,
     dy: number,
     unit: number,
-    corner: Corner,
+    id: AnchorId,
     white: number,
     maxUnit: number,
     matches: Match[],
@@ -422,7 +476,7 @@ export class GridDetector {
     let bestD = Infinity;
     const rel = span - first + 0.5;
     for (const m of matches) {
-      if (m.corner !== corner || rel < m.a || rel > m.b) continue;
+      if (m.id !== id || rel < m.a || rel > m.b) continue;
       if (m.unit < unit / 1.8 || m.unit > unit * 1.8) continue;
       const d = Math.abs((m.a + m.b) / 2 - rel);
       if (d < bestD) {
@@ -435,10 +489,10 @@ export class GridDetector {
   }
 }
 
-/** True when a cluster of this corner near (x, y) already holds enough hits to be certain. */
-function nearSaturated(clusters: Cluster[], corner: Corner, x: number, y: number): boolean {
+/** True when a cluster of this anchor near (x, y) already holds enough hits to be certain. */
+function nearSaturated(clusters: Cluster[], id: AnchorId, x: number, y: number): boolean {
   for (const c of clusters) {
-    if (c.corner !== corner || c.w < SATURATED_HITS) continue;
+    if (c.id !== id || c.w < SATURATED_HITS) continue;
     const cu = c.su / c.w;
     const dx = c.sx / c.w - x;
     const dy = c.sy / c.w - y;
@@ -447,9 +501,9 @@ function nearSaturated(clusters: Cluster[], corner: Corner, x: number, y: number
   return false;
 }
 
-function addHit(clusters: Cluster[], corner: Corner, x: number, y: number, u: number): void {
+function addHit(clusters: Cluster[], id: AnchorId, x: number, y: number, u: number): void {
   for (const c of clusters) {
-    if (c.corner !== corner) continue;
+    if (c.id !== id) continue;
     const cu = c.su / c.w;
     const dx = c.sx / c.w - x;
     const dy = c.sy / c.w - y;
@@ -461,50 +515,184 @@ function addHit(clusters: Cluster[], corner: Corner, x: number, y: number, u: nu
       return;
     }
   }
-  if (clusters.length < MAX_CLUSTERS) clusters.push({ corner, sx: x, sy: y, su: u, w: 1 });
+  if (clusters.length < MAX_CLUSTERS) clusters.push({ id, sx: x, sy: y, su: u, w: 1 });
 }
 
 function cross(o: readonly [number, number], a: readonly [number, number], b: readonly [number, number]): number {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 }
 
-function selectCornerSets(clusters: Cluster[]): CornerSet[] {
+/**
+ * Mid-edge lock anchors at the predicted edge midpoints of a corner set (top, right, bottom, left). A mid
+ * cluster is attached only when its fitted unit agrees with the corner set's unit: a corner row misread as a
+ * mid reports 1.67× the true unit, and a mid row misread as a corner reports 0.6× — both are rejected by the
+ * 1.4× gate, while a true mid reports the true unit. Position alone cannot do this (see `findMatches`).
+ *
+ * The predicted positions come from projecting the true mid centers through the four-corner homography, not
+ * from averaging adjacent corners: under perspective the image of an edge midpoint is not the midpoint of the
+ * edge's image (off by 1–1.5 cells at the capture angles used here), which left the 2-cell attachment gate
+ * marginal. Corner averaging is the fallback if the homography is degenerate.
+ */
+function attachMids(points: readonly (readonly [number, number])[], unit: number, midClusters: Cluster[]): (readonly [number, number] | null)[] {
+  const sides = [0, 1, 2, 3].map((i) => {
+    const p = points[i] as [number, number];
+    const q = points[(i + 1) % 4] as [number, number];
+    return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  });
+  const nEst = sides.reduce((s, v) => s + v, 0) / 4 / unit + ANCHOR_CELLS;
+  const n = GRID_SIZES.slice().sort((a, b) => Math.abs(a - nEst) - Math.abs(b - nEst))[0] as number;
+  const h = Math.abs(nEst - n) <= 4 ? homographyFrom4(anchorCenterPoints(n), points) : null;
+  const predicted: [number, number][] = h
+    ? midCenterPoints(n).map(([x, y]) => project(h, x, y))
+    : [0, 1, 2, 3].map((e) => {
+        const a = points[e] as [number, number];
+        const b = points[(e + 1) % 4] as [number, number];
+        return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as [number, number];
+      });
+  return predicted.map(([px, py]) => {
+    let best: Cluster | null = null;
+    let bestD = Infinity;
+    for (const c of midClusters) {
+      if (c.w < 2) continue;
+      const cu = c.su / c.w;
+      if (cu < unit / 1.4 || cu > unit * 1.4) continue;
+      const d = Math.hypot(c.sx / c.w - px, c.sy / c.w - py);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (!best || bestD > 2 * unit) return null;
+    return [best.sx / best.w, best.sy / best.w] as [number, number];
+  });
+}
+
+function selectCornerSets(clusters: Cluster[], midClusters: Cluster[]): CornerSet[] {
   const per: Cluster[][] = [[], [], [], []];
-  for (const c of clusters) if (c.w >= 2) (per[c.corner] as Cluster[]).push(c);
+  for (const c of clusters) if (c.w >= 2) (per[c.id] as Cluster[]).push(c);
   for (const p of per) p.sort((a, b) => b.w - a.w);
   const tops = per.map((p) => p.slice(0, 3));
-  if (tops.some((t) => t.length === 0)) return [];
   const minSide = (GRID_SIZES[0] as number) - ANCHOR_CELLS;
   const maxSide = (GRID_SIZES[GRID_SIZES.length - 1] as number) - ANCHOR_CELLS;
   const out: CornerSet[] = [];
-  for (const a of tops[0] as Cluster[]) {
-    for (const b of tops[1] as Cluster[]) {
-      for (const c of tops[2] as Cluster[]) {
-        for (const d of tops[3] as Cluster[]) {
-          const cs = [a, b, c, d];
-          const pts = cs.map((k) => [k.sx / k.w, k.sy / k.w] as [number, number]);
-          const units = cs.map((k) => k.su / k.w);
-          const umin = Math.min(...units);
-          const umax = Math.max(...units);
-          if (umax > 1.8 * umin) continue;
-          const u = units.reduce((s, v) => s + v, 0) / 4;
-          const sides = [0, 1, 2, 3].map((i) => {
-            const p = pts[i] as [number, number];
-            const q = pts[(i + 1) % 4] as [number, number];
-            return Math.hypot(q[0] - p[0], q[1] - p[1]);
-          });
-          const mean = sides.reduce((s, v) => s + v, 0) / 4;
-          if (sides.some((s) => s < 0.6 * mean || s > 1.6 * mean)) continue;
-          if (mean / u < 0.6 * minSide || mean / u > 1.5 * maxSide) continue;
-          const signs = [0, 1, 2, 3].map((i) => Math.sign(cross(pts[i] as [number, number], pts[(i + 1) % 4] as [number, number], pts[(i + 2) % 4] as [number, number])));
-          if (signs.some((s) => s === 0 || s !== signs[0])) continue;
-          out.push({ points: pts, unit: u, score: cs.reduce((s, k) => s + k.w, 0) });
+  if (!tops.some((t) => t.length === 0)) {
+    for (const a of tops[0] as Cluster[]) {
+      for (const b of tops[1] as Cluster[]) {
+        for (const c of tops[2] as Cluster[]) {
+          for (const d of tops[3] as Cluster[]) {
+            const cs = [a, b, c, d];
+            const pts = cs.map((k) => [k.sx / k.w, k.sy / k.w] as [number, number]);
+            const units = cs.map((k) => k.su / k.w);
+            const umin = Math.min(...units);
+            const umax = Math.max(...units);
+            if (umax > 1.8 * umin) continue;
+            const u = units.reduce((s, v) => s + v, 0) / 4;
+            const sides = [0, 1, 2, 3].map((i) => {
+              const p = pts[i] as [number, number];
+              const q = pts[(i + 1) % 4] as [number, number];
+              return Math.hypot(q[0] - p[0], q[1] - p[1]);
+            });
+            const mean = sides.reduce((s, v) => s + v, 0) / 4;
+            if (sides.some((s) => s < 0.6 * mean || s > 1.6 * mean)) continue;
+            if (mean / u < 0.6 * minSide || mean / u > 1.5 * maxSide) continue;
+            const signs = [0, 1, 2, 3].map((i) => Math.sign(cross(pts[i] as [number, number], pts[(i + 1) % 4] as [number, number], pts[(i + 2) % 4] as [number, number])));
+            if (signs.some((s) => s === 0 || s !== signs[0])) continue;
+            out.push({ points: pts, unit: u, score: cs.reduce((s, k) => s + k.w, 0), mids: attachMids(pts, u, midClusters) });
+          }
         }
       }
     }
   }
+  if (out.length === 0) {
+    // No complete corner set (a corner degraded or occluded): bound the frame from the four mid-edge lock
+    // anchors alone. The mids are identical, so the rotation is unknown — all four rotations are returned and
+    // the header CRC disambiguates them downstream.
+    for (const set of midOnlySets(midClusters)) out.push(set);
+  }
   out.sort((x, y) => y.score - x.score);
-  return out.slice(0, 3);
+  return out.slice(0, 4);
+}
+
+/**
+ * Corner sets derived from the four mid-edge lock anchors (ADR-0025). The mids sit at (N/2, 5), (N−5, N/2),
+ * (N/2, N−5), (5, N/2), so opposite mids are (N−10)·u apart and adjacent mids form a square of side
+ * (N−10)·u/√2. Corners are the square's vertices scaled out to the (N−8)·u anchor spacing.
+ *
+ * Mid clusters are tried in unit groups first: corner rows misread as mids form clusters at the corner
+ * positions with fitted unit 1.67× the true unit, and those fail the grid-size snap below (a corner square
+ * snaps to no valid N at that unit), while the true-mid group snaps exactly. Without grouping, a misfit
+ * cluster could displace a true mid from the top four and the square check would fail on the mixed set.
+ */
+function midOnlySets(midClusters: Cluster[]): CornerSet[] {
+  const clusters = midClusters.filter((c) => c.w >= 2).sort((a, b) => a.su / a.w - b.su / b.w);
+  const groups: Cluster[][] = [];
+  for (const c of clusters) {
+    const u = c.su / c.w;
+    const g = groups[groups.length - 1];
+    const gu = g ? (g[0] as Cluster).su / (g[0] as Cluster).w : 0;
+    if (g && u < gu * 1.25) g.push(c);
+    else groups.push([c]);
+  }
+  for (const g of groups) {
+    const sets = midOnlySetsForGroup(g);
+    if (sets.length > 0) return sets;
+  }
+  return [];
+}
+
+function midOnlySetsForGroup(midClusters: Cluster[]): CornerSet[] {
+  const mids = midClusters
+    .sort((a, b) => b.w - a.w)
+    .slice(0, 4);
+  if (mids.length < 4) return [];
+  const pts = mids.map((c) => [c.sx / c.w, c.sy / c.w] as [number, number]);
+  const units = mids.map((c) => c.su / c.w);
+  const umin = Math.min(...units);
+  const umax = Math.max(...units);
+  if (umax > 1.8 * umin) return [];
+  const u = units.reduce((s, v) => s + v, 0) / 4;
+  const cx = pts.reduce((s, p) => s + p[0], 0) / 4;
+  const cy = pts.reduce((s, p) => s + p[1], 0) / 4;
+  // Distances from the centroid must agree (a square), and the cyclic order must be a square.
+  const dc = pts.map((p) => Math.hypot(p[0] - cx, p[1] - cy));
+  const dMean = dc.reduce((s, v) => s + v, 0) / 4;
+  if (dc.some((d) => Math.abs(d - dMean) > 0.15 * dMean)) return [];
+  const order = pts
+    .map((p, i) => ({ p, i, a: Math.atan2(p[1] - cy, p[0] - cx) }))
+    .sort((x, y) => x.a - y.a)
+    .map((o) => o.i);
+  const cyc = order.map((i) => pts[i] as [number, number]);
+  const sides = [0, 1, 2, 3].map((i) => Math.hypot((cyc[(i + 1) % 4] as [number, number])[0] - (cyc[i] as [number, number])[0], (cyc[(i + 1) % 4] as [number, number])[1] - (cyc[i] as [number, number])[1]));
+  const sMean = sides.reduce((s, v) => s + v, 0) / 4;
+  if (sides.some((s) => Math.abs(s - sMean) > 0.15 * sMean)) return [];
+  // Opposite mids are (N−10)·u apart; the mean of the two diagonals is robust to mild perspective, which
+  // stretches one diagonal and shrinks the other. Snap N to a known grid size.
+  const diag = (i: number, j: number): number => Math.hypot((cyc[j] as [number, number])[0] - (cyc[i] as [number, number])[0], (cyc[j] as [number, number])[1] - (cyc[i] as [number, number])[1]);
+  const opp = (diag(0, 2) + diag(1, 3)) / 2;
+  const nEst = opp / u + 10;
+  const n = GRID_SIZES.slice().sort((a, b) => Math.abs(a - nEst) - Math.abs(b - nEst))[0] as number;
+  if (Math.abs(nEst - n) > 2) return [];
+  const score = mids.reduce((s, c) => s + c.w, 0);
+  const out: CornerSet[] = [];
+  for (let r = 0; r < 4; r++) {
+    const top = cyc[r] as [number, number];
+    const right = cyc[(r + 1) % 4] as [number, number];
+    const bottom = cyc[(r + 2) % 4] as [number, number];
+    const left = cyc[(r + 3) % 4] as [number, number];
+    // Half-vectors from the centroid to the right/bottom mids, scaled from the (N−10)·u mid spacing to the
+    // (N−8)·u corner-anchor spacing.
+    const k = (n - 8) / (n - 10);
+    const dx: [number, number] = [((right[0] - left[0]) / 2) * k, ((right[1] - left[1]) / 2) * k];
+    const dy: [number, number] = [((bottom[0] - top[0]) / 2) * k, ((bottom[1] - top[1]) / 2) * k];
+    const corners: [number, number][] = [
+      [cx - dx[0] - dy[0], cy - dx[1] - dy[1]],
+      [cx + dx[0] - dy[0], cy + dx[1] - dy[1]],
+      [cx + dx[0] + dy[0], cy + dx[1] + dy[1]],
+      [cx - dx[0] + dy[0], cy - dx[1] + dy[1]],
+    ];
+    out.push({ points: corners, unit: u, score, mids: [top, right, bottom, left] });
+  }
+  return out;
 }
 
 /** Grid sizes to try for a corner set, most plausible first. */
@@ -531,15 +719,35 @@ export function anchorCenterPoints(n: number): [number, number][] {
   ];
 }
 
-/** Homography for an N-cell grid from a corner set, refined on the anchors' band edges. Null if degenerate. */
+/**
+ * Homography for an N-cell grid from a corner set, refined on the anchors' band edges. Null if degenerate.
+ * On v2 frames the fit uses the four corners plus every attached mid-edge lock anchor (least squares over
+ * eight points), so each edge's position is measured directly; on v1 frames, or when no mid was found, it is
+ * the four-corner fit as before. Mid anchors are ignored for v1 grid sizes (a spurious mid match must never
+ * bend a v1 or patch-modem frame).
+ */
 export function gridHomography(set: CornerSet, n: number, luma: LumaPlane): Homography | null {
   const centers = anchorCenterPoints(n);
-  let h = homographyFrom4(centers, set.points);
+  const useMids = gridVersionForSize(n) === 2 && set.mids.some((m) => m !== null);
+  const fit = (cornerPts: readonly (readonly [number, number])[]): Homography | null => {
+    if (!useMids) return homographyFrom4(centers, cornerPts);
+    const src: (readonly [number, number])[] = [...centers];
+    const dst: (readonly [number, number])[] = [...cornerPts];
+    const mids = midCenterPoints(n);
+    set.mids.forEach((m, i) => {
+      if (m) {
+        src.push(mids[i] as [number, number]);
+        dst.push(m as [number, number]);
+      }
+    });
+    return homographyFromPoints(src, dst);
+  };
+  let h = fit(set.points);
   if (!h) return null;
   for (let iter = 0; iter < 2; iter++) {
     const refined = refineAnchors(h, n, luma);
     if (!refined) break;
-    const h2 = homographyFrom4(centers, refined);
+    const h2 = fit(refined);
     if (!h2) break;
     h = h2;
   }

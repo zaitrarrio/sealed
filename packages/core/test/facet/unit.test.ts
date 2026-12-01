@@ -50,7 +50,7 @@ describe("Facet symbol alphabet and layout", () => {
 
   it("matches the spec's per-frame capacity table", () => {
     expect([TIERS[0].symbolSize, TIERS[1].symbolSize, TIERS[2].symbolSize, TIERS[3].symbolSize]).toEqual([840, 7240, 8280, 14072]);
-    expect([TIERS[1].grid, TIERS[2].grid, TIERS[3].grid]).toEqual([112, 112, 144]);
+    expect([TIERS[1].grid, TIERS[2].grid, TIERS[3].grid]).toEqual([120, 120, 152]);
   });
 
   it("chooses tiers from measured capability (spec §7.7)", () => {

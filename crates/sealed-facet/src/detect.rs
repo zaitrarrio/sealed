@@ -62,6 +62,10 @@ const MAX_CLUSTERS: usize = 4096;
 const SATURATED_HITS: f64 = 24.0;
 
 /// Grid sizes of the grid tiers, ascending and without duplicates (`GRID_SIZES` in detect.ts).
+/// Grid sizes the native decoder accepts. Codec v2 sizes (120/152, ADR-0025) are intentionally absent: this
+/// decoder implements the v1 layout only, so a v2 frame yields no corner set and no frames, and the caller
+/// (the web worker's `setGridFromImages` fallback) routes it to the JavaScript decoder. Do not add v2 sizes
+/// here without porting the v2 layout (mid-edge lock anchors) and the versioned header handling as well.
 fn grid_sizes() -> Vec<usize> {
     let mut v: Vec<usize> = TIERS.iter().map(|t| t.grid).collect();
     v.sort_unstable();

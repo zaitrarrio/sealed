@@ -144,7 +144,7 @@ export function dataPicture(layout: GridLayout, header: Uint8Array, id: FrameIde
 /** The cell picture of a calibration frame: palette × shape tiling plus gray ramps. */
 export function calibrationPicture(layout: GridLayout, header: Uint8Array): Int16Array {
   const pic = frame(layout, header);
-  const cal = calibrationLayout(layout.tier);
+  const cal = calibrationLayout(layout.tier, layout.version);
   for (let i = 0; i < pic.length; i++) {
     const s = cal.symbols[i] as number;
     const r = cal.ramp[i] as number;

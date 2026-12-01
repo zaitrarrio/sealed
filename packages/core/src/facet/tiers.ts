@@ -1,8 +1,11 @@
 /**
- * Facet tier table (spec §7.2, §7.3, §7.7; ADR-0008, ADR-0010).
+ * Facet tier table (spec §7.2, §7.3, §7.7; ADR-0008, ADR-0010, ADR-0025).
  *
- * Every number here is part of the wire contract for codec version 1: grid size, bits per cell, symbol size T
- * and the RS(255,207) codeword count per frame must agree between sender and receiver.
+ * Every number here is part of the wire contract for codec version 2: grid size, bits per cell, symbol size T
+ * and the RS(255,207) codeword count per frame must agree between sender and receiver. Codec v1 grids were
+ * 112/112/144 cells with corner anchors only; v2 grids are 120/120/152 cells with corner anchors plus a 6 × 6
+ * mid-edge anchor on each edge (ADR-0025). The grid size alone identifies the codec version, so a v1 frame is
+ * never mistaken for a v2 frame (see `V1_GRID` / `gridVersionForSize`).
  */
 import { planOti, type Oti } from "../fec/index";
 import type { CapabilityMeasurement, Tier } from "./types";
@@ -36,14 +39,24 @@ export interface TierSpec {
 
 export const TIERS: Record<Tier, TierSpec> = {
   0: { tier: 0, grid: 0, bitsPerCell: 0, colors: 0, dataFps: 10, holdRefreshes60: 6, symbolSize: 840, rsN: 0, rsK: 0, codewords: 0, maxSourceSymbolsPerBlock: 256 },
-  1: { tier: 1, grid: 112, bitsPerCell: 6, colors: 4, dataFps: 10, holdRefreshes60: 6, symbolSize: 7240, rsN: 255, rsK: 207, codewords: 35, maxSourceSymbolsPerBlock: 256 },
-  2: { tier: 2, grid: 112, bitsPerCell: 7, colors: 8, dataFps: 15, holdRefreshes60: 4, symbolSize: 8280, rsN: 255, rsK: 207, codewords: 40, maxSourceSymbolsPerBlock: 256 },
-  3: { tier: 3, grid: 144, bitsPerCell: 7, colors: 8, dataFps: 20, holdRefreshes60: 3, symbolSize: 14072, rsN: 255, rsK: 207, codewords: 68, maxSourceSymbolsPerBlock: 192 },
+  1: { tier: 1, grid: 120, bitsPerCell: 6, colors: 4, dataFps: 10, holdRefreshes60: 6, symbolSize: 7240, rsN: 255, rsK: 207, codewords: 35, maxSourceSymbolsPerBlock: 256 },
+  2: { tier: 2, grid: 120, bitsPerCell: 7, colors: 8, dataFps: 15, holdRefreshes60: 4, symbolSize: 8280, rsN: 255, rsK: 207, codewords: 40, maxSourceSymbolsPerBlock: 256 },
+  3: { tier: 3, grid: 152, bitsPerCell: 7, colors: 8, dataFps: 20, holdRefreshes60: 3, symbolSize: 14072, rsN: 255, rsK: 207, codewords: 68, maxSourceSymbolsPerBlock: 192 },
   4: { tier: 4, grid: 112, bitsPerCell: 1, colors: 2, dataFps: 30, holdRefreshes60: 2, symbolSize: 48, rsN: 0, rsK: 0, codewords: 16, maxSourceSymbolsPerBlock: 256 },
   5: { tier: 5, grid: 112, bitsPerCell: 1, colors: 2, dataFps: 30, holdRefreshes60: 2, symbolSize: 48, rsN: 0, rsK: 0, codewords: 16, maxSourceSymbolsPerBlock: 256 },
 };
 
 export type GridTier = 1 | 2 | 3;
+
+/** Codec v1 grid sizes (ADR-0025): v1 frames have corner anchors only and no mid-edge anchors. */
+export const V1_GRID: Record<GridTier, number> = { 1: 112, 2: 112, 3: 144 };
+
+/** Codec version of a grid frame from its size alone (v1: 112/144; v2: 120/152). Null for other sizes. */
+export function gridVersionForSize(n: number): 1 | 2 | null {
+  if (n === V1_GRID[1] || n === V1_GRID[3]) return 1;
+  if (n === TIERS[1].grid || n === TIERS[3].grid) return 2;
+  return null;
+}
 
 export function isTier(v: number): v is Tier {
   return v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5;

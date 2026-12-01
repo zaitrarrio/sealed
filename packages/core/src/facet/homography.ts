@@ -47,6 +47,37 @@ export function solveLinear(a: Float64Array, b: Float64Array, n: number): Float6
   return x;
 }
 
+/**
+ * Least-squares homography from ≥ 4 point correspondences (DLT with h33 = 1, normal equations). Used when the
+ * fit must cover more than the four corners — e.g. the four corner anchors plus the four mid-edge lock anchors
+ * (ADR-0025). With exactly four points it reduces to the same system `homographyFrom4` solves. Null if singular.
+ */
+export function homographyFromPoints(src: readonly (readonly [number, number])[], dst: readonly (readonly [number, number])[]): Homography | null {
+  if (src.length !== dst.length || src.length < 4) throw new RangeError("need at least four correspondences");
+  const ata = new Float64Array(64);
+  const atb = new Float64Array(8);
+  for (let i = 0; i < src.length; i++) {
+    const [x, y] = src[i] as readonly [number, number];
+    const [u, v] = dst[i] as readonly [number, number];
+    const rows: [number[], number][] = [
+      [[x, y, 1, 0, 0, 0, -x * u, -y * u], u],
+      [[0, 0, 0, x, y, 1, -x * v, -y * v], v],
+    ];
+    for (const [r, b] of rows) {
+      for (let a = 0; a < 8; a++) {
+        atb[a] = (atb[a] as number) + (r[a] as number) * b;
+        for (let c = 0; c < 8; c++) ata[a * 8 + c] = (ata[a * 8 + c] as number) + (r[a] as number) * (r[c] as number);
+      }
+    }
+  }
+  const h = solveLinear(ata, atb, 8);
+  if (!h) return null;
+  const out = new Float64Array(9);
+  out.set(h);
+  out[8] = 1;
+  return out;
+}
+
 /** Exact homography from four point correspondences (DLT with h33 = 1). Null if degenerate. */
 export function homographyFrom4(src: readonly (readonly [number, number])[], dst: readonly (readonly [number, number])[]): Homography | null {
   if (src.length !== 4 || dst.length !== 4) throw new RangeError("need exactly four correspondences");

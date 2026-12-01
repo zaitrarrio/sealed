@@ -388,21 +388,22 @@ A Facet stream is a sequence of frames displayed full-screen on the sender. Fram
 
 | Element | Specification |
 |---|---|
-| Grid | N × N cells; N = 112 (T1, T2) or 144 (T3) |
+| Grid | N × N cells; codec v2: N = 120 (T1, T2) or 152 (T3); codec v1: N = 112 (T1, T2) or 144 (T3) |
 | Quiet zone | 2 cells of background on all sides (outside N) |
 | Anchors | 8 × 8 cells at each corner: concentric square rings; ring count 3/4/5/6 identifies TL/TR/BR/BL |
+| Lock anchors (v2) | 6 × 6 cells at each edge midpoint, just inside the header strips (top rows 2–7, bottom rows N−8…N−3, left cols 2–7, right cols N−8…N−3); bands `[1, 0, 1]`, so a line through the centre reads L D1 L2 D1 L. The detector measures all four edge positions directly and fits the homography to eight points; see ADR-0025 |
 | Header strips | rows 0–1 and rows N−2…N−1, columns 9…N−10; 1 bit per cell, black/white |
 | Data region | all remaining cells |
 | Background | #0B0908 (warm near-black) |
 | Minimum display size | 6 px per cell on the sender's screen; client chooses largest integer cell size that fits |
 
-Capacity per frame:
+Capacity per frame (codec v2; v1 data cells are 11,912 / 11,912 / 19,976 at N = 112/112/144):
 
 | Tier | Data cells | Bits/cell | Raw bytes | RS codewords | Payload T (bytes) |
 |---|---|---|---|---|---|
-| T1 | 11,912 | 6 | 8,934 | 35 | 7,240 |
-| T2 | 11,912 | 7 | 10,423 | 40 | 8,280 |
-| T3 | 19,976 | 7 | 17,479 | 68 | 14,072 |
+| T1 | 13,592 | 6 | 10,194 | 35 | 7,240 |
+| T2 | 13,592 | 7 | 11,893 | 40 | 8,280 |
+| T3 | 22,168 | 7 | 19,397 | 68 | 14,072 |
 
 Unused bits after the last codeword are filled with a PRNG pattern seeded by `stream_id ∥ frame counter` to keep color statistics uniform.
 
@@ -432,7 +433,7 @@ Each data cell carries `b_c` color bits and 4 shape bits.
 
 | Byte | Field | Notes |
 |---|---|---|
-| 0 | magic (high nibble 0xF) ∥ version (low nibble, 1) | |
+| 0 | magic (high nibble 0xF) ∥ version (low nibble, 2 for grid tiers, 1 for T0 and legacy v1 grid frames) | |
 | 1 | tier (3 bits) ∥ frame type (3 bits) ∥ flags (2 bits) | types: 0 calibration, 1 descriptor, 2 data, 3 end; flags: loop, signed |
 | 2–5 | stream_id | random per stream |
 | 6 | SBN | RaptorQ source block number |
@@ -450,8 +451,8 @@ Each data cell carries `b_c` color bits and 4 shape bits.
 ## 7.6 Capture and decode pipeline
 
 1. **Acquire** raw frames (AVCaptureVideoDataOutput, CameraX ImageAnalysis, MediaStreamTrackProcessor or rVFC + OffscreenCanvas). Never via a video encoder.
-2. **Detect anchors** at reduced resolution (live pass, every frame), estimate homography.
-3. **Decode headers** from both strips; accept the first strip that RS-decodes and passes CRC. Update coverage UI.
+2. **Detect anchors** at reduced resolution (live pass, every frame), estimate homography. On v2 frames the detector also finds the four mid-edge lock anchors and fits the homography to eight points (least squares), so each edge is measured directly; if no complete corner set exists but all four mids are found, the frame is bounded from the mids alone (all four rotations tried, header CRC disambiguates). Corner/mid classification is by fitted unit against the frame's unit (see ADR-0025) — never by fit residual alone, which cannot separate the affinely equivalent `[1, 2, 1]` and `[1, 4, 1]` / `[2, 2, 2]` interiors under blur.
+3. **Decode headers** from both strips; accept the first strip that RS-decodes and passes CRC. The header's version must agree with the grid size it was decoded under (v1: 112/144, v2: 120/152); a mismatch is a torn/misaligned read, not a frame. Update coverage UI.
 4. **Rectify** the data region on GPU into an N × N × 4-sample buffer.
 5. **Color-correct** with the 3×3 matrix and per-channel gamma fitted from the latest calibration frame.
 6. **Classify** each cell: color by nearest calibrated centroid in Lab; shape by correlation against 16 templates. Emit hard decisions plus per-cell confidence.

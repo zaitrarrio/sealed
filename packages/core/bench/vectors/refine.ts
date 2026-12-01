@@ -9,7 +9,8 @@ import { Xorshift32 } from "../../src/facet/random";
 import { b64, print } from "./util";
 
 const tier = Number(process.argv[2] ?? "1") as 1 | 2 | 3;
-const layout = gridLayout(tier);
+// Pinned to codec v1: the committed Rust parity vectors stay valid for the v1 Rust decoder (ADR-0025).
+const layout = gridLayout(tier, 1);
 const sigma = 0.35;
 
 const xy16 = (xy: Float64Array): string => b64(Int16Array.from(xy, (v) => v * 8));

@@ -4,7 +4,8 @@ import { Xorshift32 } from "../../src/facet/random";
 import { b64, bytes, diff, fnv, print } from "./util";
 
 const tier = Number(process.argv[2] ?? "1") as 1 | 2 | 3;
-const l = gridLayout(tier);
+// Pinned to codec v1: the committed Rust parity vectors stay valid for the v1 Rust decoder (ADR-0025).
+const l = gridLayout(tier, 1);
 const rng = new Xorshift32(3000 + tier);
 const rand = (n: number) => Uint8Array.from({ length: n }, () => rng.next() & 0xff);
 const id: FrameIdentity = { streamId: Uint8Array.from([9, 8, 7, 6]), tier, type: "descriptor", sbn: 1, esi: 77 };

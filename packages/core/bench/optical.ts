@@ -67,7 +67,7 @@ async function run(tier: Tier, path: Row["path"]): Promise<Row> {
   const meter = new BenchmarkMeter();
   const channel = new CameraChannel({ seed: 31 + tier, blurCells: tier === 0 ? 0.15 : 0.3, maxRotationDeg: tier === 0 ? 5 : 15, dropRate: 0.1 });
   const px = 1000;
-  const cellPx = tier === 0 ? Math.floor(px / (QR_VERSION * 4 + 17 + 2 * QR_QUIET_MODULES)) : cellSizeFor(px, tier === 3 ? 144 : 112);
+  const cellPx = tier === 0 ? Math.floor(px / (QR_VERSION * 4 + 17 + 2 * QR_QUIET_MODULES)) : cellSizeFor(px, TIERS[tier].grid);
   let shown = 0;
   let renderMs = 0;
   let decodeMs = 0;

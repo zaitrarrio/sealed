@@ -13,7 +13,7 @@
 import { RaptorQDecoder, decodeOti } from "../fec/index";
 import { ctEqual } from "../bytes";
 import type { CapabilityMeasurement, ReceiveProgress, RgbaImage, StreamDescriptor, Tier } from "./types";
-import { TIERS, isT0SymbolSize, type GridTier } from "./tiers";
+import { TIERS, gridVersionForSize, isT0SymbolSize, type GridTier } from "./tiers";
 import { LossEstimator } from "./backchannel";
 import { GridDetector, gridHomography, gridSizesFor, pixelsPerCell, type LumaPlane } from "./detect";
 import { anchorPoints, refineHomography } from "./refine";
@@ -268,12 +268,16 @@ export class FacetReceiver {
     if (!luma) return false;
     for (const set of sets) {
       for (const n of gridSizesFor(set)) {
+        // The grid size identifies the codec version (v1: 112/144, v2: 120/152); every layout used for this
+        // attempt must be that version's, or a v1 frame would be sampled with the v2 layout and vice versa.
+        const version = gridVersionForSize(n);
+        if (!version) continue;
         const tiers = gridTierForSize(n).filter((t) => this.allowed.has(t));
         if (tiers.length === 0) continue;
         const coarse = gridHomography(set, n, luma);
         if (!coarse) continue;
-        const h = this.refine(luma, coarse, tiers);
-        if (this.decodeGrid(image, h, n, tiers)) {
+        const h = this.refine(luma, coarse, tiers, version);
+        if (this.decodeGrid(image, h, n, tiers, version)) {
           this.lastPixelsPerCell = pixelsPerCell(h, n);
           return true;
         }
@@ -286,36 +290,40 @@ export class FacetReceiver {
    * Sub-cell registration: aligns the anchors' known structure to the luma with the current blur estimate. The
    * detector's anchor centers are good to ≈ 0.1–0.2 cell; glyph quadrants need a few hundredths.
    */
-  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[]): Homography {
+  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[], version: 1 | 2): Homography {
     const tier = tiers.find((t) => this.calibration.has(t)) ?? (tiers[0] as GridTier);
     const sigma = this.calibration.get(tier)?.channel.sigma ?? DEFAULT_SIGMA;
-    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier), sigma));
+    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier, version), sigma));
     return r && r.rms < MAX_REFINE_RMS ? r.h : coarse;
   }
 
-  private calibFor(tier: GridTier, image: RgbaImage, h: Homography): Calib | null {
+  private calibFor(tier: GridTier, image: RgbaImage, h: Homography, version: 1 | 2): Calib | null {
     const c = this.calibration.get(tier);
     if (c) return c;
-    const layout = gridLayout(tier);
+    const layout = gridLayout(tier, version);
     const fallback = anchorCalibration(image, h, layout, defaultCalibration());
     if (!fallback) return null;
     return { channel: fallback, centroids: paletteExcess(tier) };
   }
 
-  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[]): boolean {
+  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[], version: 1 | 2): boolean {
     // Header strips are identical for all tiers of the same grid size; decode them with the first tier's layout.
     const probeTier = this.lastTier !== null && tiers.includes(this.lastTier as GridTier) ? (this.lastTier as GridTier) : (tiers[0] as GridTier);
-    const probeCal = this.calibFor(probeTier, image, h);
+    const probeCal = this.calibFor(probeTier, image, h, version);
     if (!probeCal) return false;
-    const probe = observe(image, h, gridLayout(probeTier), probeCal.channel, probeCal.centroids);
+    const probe = observe(image, h, gridLayout(probeTier, version), probeCal.channel, probeCal.centroids);
     if (!probe) return false;
-    const candidates = decodeHeaders(probe).filter((c) => tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header));
+    // The header's codec version must agree with the grid size it was decoded under; a v1 header in a v2-sized
+    // grid (or vice versa) is a torn/misaligned read, not a frame.
+    const candidates = decodeHeaders(probe).filter(
+      (c) => c.header.version === version && tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header),
+    );
     for (const cand of candidates) {
       const tier = cand.header.tier as GridTier;
-      const layout = gridLayout(tier);
+      const layout = gridLayout(tier, version);
       if (layout.n !== n) continue;
       if (cand.header.type === "calibration") {
-        if (this.calibrate(image, h, tier, cand)) return true;
+        if (this.calibrate(image, h, tier, cand, version)) return true;
         continue;
       }
       // Skip the expensive data decode when its result would be discarded: a data symbol already held, a block
@@ -326,7 +334,7 @@ export class FacetReceiver {
         this.framesDecoded++;
         return true;
       }
-      const cal = this.calibFor(tier, image, h);
+      const cal = this.calibFor(tier, image, h, version);
       if (!cal) continue;
       const obs = tier === probeTier && cal === probeCal ? probe : observe(image, h, layout, cal.channel, cal.centroids);
       if (!obs) continue;
@@ -361,10 +369,10 @@ export class FacetReceiver {
     return dec !== null && h.sbn < dec.blockCount && dec.isBlockComplete(h.sbn);
   }
 
-  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate): boolean {
+  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate, version: 1 | 2): boolean {
     // The calibration frame's header CRC covers an empty payload; the header RS decode already verified it.
     if (!headerCrcMatches(cand.bytes, new Uint8Array(0))) return false;
-    const layout = gridLayout(tier);
+    const layout = gridLayout(tier, version);
     const prev = this.calibration.get(tier);
     const pic = calibrationPicture(layout, cand.bytes);
     const fit = fitChannel(image, h, layout, pic, prev?.channel ?? defaultCalibration(), prev?.centroids ?? paletteExcess(tier), true);

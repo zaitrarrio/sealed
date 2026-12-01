@@ -3,7 +3,8 @@ import { Xorshift32 } from "../../src/facet/random";
 import { b64, digits, fnv, print } from "./util";
 
 const tier = Number(process.argv[2] ?? "1") as 1 | 2 | 3;
-const l = gridLayout(tier);
+// Pinned to codec v1: the committed Rust parity vectors stay valid for the v1 Rust decoder (ADR-0025).
+const l = gridLayout(tier, 1);
 const rng = new Xorshift32(1000 + tier);
 const stream = Uint8Array.from({ length: l.streamBytes }, () => rng.next() & 0xff);
 const cells = streamToCells(stream, l, new Xorshift32(77));

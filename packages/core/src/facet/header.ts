@@ -2,7 +2,8 @@
  * Facet frame header (spec §7.5): 12 bytes, protected by RS(20,12) over GF(256) in the grid tiers and by QR's
  * own error correction in T0.
  *
- *   byte 0      magic 0xF (high nibble) ∥ version 1 (low nibble)
+ *   byte 0      magic 0xF (high nibble) ∥ codec version (low nibble: 1 = corner anchors only,
+ *               2 = corner anchors + mid-edge lock anchors, ADR-0025; T0 QR frames stay at 1)
  *   byte 1      tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop flag (bit 1) ∥ signed flag (bit 0)
  *   bytes 2–5   stream_id
  *   byte 6      SBN
@@ -20,7 +21,10 @@ import { Xorshift32, seedFrom } from "./random";
 export const HEADER_BYTES = 12;
 export const HEADER_RS_N = 20;
 export const HEADER_BITS = HEADER_RS_N * 8;
-export const CODEC_VERSION = 1;
+/** Current codec version: grid tiers (v2 layout, ADR-0025). T0 QR frames still encode version 1. */
+export const CODEC_VERSION = 2;
+/** Codec version 1: corner anchors only, grids 112/144. v2 receivers still decode v1 frames. */
+export const LEGACY_CODEC_VERSION = 1;
 const MAGIC = 0xf;
 /** Payload bytes covered by the CRC. */
 export const CRC_PAYLOAD_BYTES = 64;
@@ -28,6 +32,8 @@ export const CRC_PAYLOAD_BYTES = 64;
 const FRAME_TYPES: readonly FrameType[] = ["calibration", "descriptor", "data", "end"];
 
 export interface FrameHeader {
+  /** Codec version from the header (1 or 2); the grid size must agree with it. */
+  version: number;
   tier: Tier;
   type: FrameType;
   loop: boolean;
@@ -55,14 +61,19 @@ function crcPayload(payload: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Serialize a header for `payload` (computes the CRC). */
-export function encodeFrameHeader(h: FrameHeader, payload: Uint8Array): Uint8Array {
+/**
+ * Serialize a header for `payload` (computes the CRC). `version` is the codec version to stamp: grid tiers
+ * encode CODEC_VERSION (2), T0 QR frames encode 1 (their layout never changed). A header parsed from bytes
+ * carries its own version in `FrameHeader.version`.
+ */
+export function encodeFrameHeader(h: Omit<FrameHeader, "version">, payload: Uint8Array, version: number = CODEC_VERSION): Uint8Array {
   if (h.streamId.length !== 4) throw new RangeError("stream_id must be 4 bytes");
   if (!Number.isInteger(h.sbn) || h.sbn < 0 || h.sbn > 0xff) throw new RangeError("SBN out of range");
   if (!Number.isInteger(h.esi) || h.esi < 0 || h.esi > 0xffffff) throw new RangeError("ESI out of range");
+  if (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION) throw new RangeError(`unknown codec version ${version}`);
   const t = FRAME_TYPES.indexOf(h.type);
   const out = new Uint8Array(HEADER_BYTES);
-  out[0] = (MAGIC << 4) | CODEC_VERSION;
+  out[0] = (MAGIC << 4) | version;
   out[1] = (h.tier << 5) | (t << 2) | (h.loop ? 2 : 0) | (h.signed ? 1 : 0);
   out.set(h.streamId, 2);
   out[6] = h.sbn;
@@ -75,16 +86,22 @@ export function encodeFrameHeader(h: FrameHeader, payload: Uint8Array): Uint8Arr
   return out;
 }
 
-/** Parse the header fields (magic, version, tier and type checked; CRC not checked). Null if malformed. */
+/**
+ * Parse the header fields (magic, version, tier and type checked; CRC not checked). Null if malformed.
+ * Versions 1 and 2 are both accepted: a v2 receiver decodes v1 frames, and a v1 receiver rejects v2 frames
+ * (version mismatch) instead of silently misdecoding them.
+ */
 export function parseFrameHeader(b: Uint8Array): FrameHeader | null {
   if (b.length < HEADER_BYTES) return null;
   const b0 = b[0] as number;
   const b1 = b[1] as number;
-  if (b0 >> 4 !== MAGIC || (b0 & 0xf) !== CODEC_VERSION) return null;
+  const version = b0 & 0xf;
+  if (b0 >> 4 !== MAGIC || (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION)) return null;
   const tier = b1 >> 5;
   const type = FRAME_TYPES[(b1 >> 2) & 7];
   if (!isTier(tier) || !type) return null;
   return {
+    version,
     tier,
     type,
     loop: (b1 & 2) !== 0,

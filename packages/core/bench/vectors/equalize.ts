@@ -206,7 +206,8 @@ const fab = fuseStats(fa, fb);
 const fusion = { a: { b: b64(fa.b), m: b64(fa.m), captures: fa.captures }, b: { b: b64(fb.b), m: b64(fb.m), captures: fb.captures }, out: { b: b64(fab.b), m: b64(fab.m), captures: fab.captures } };
 
 const payload = Uint8Array.from({ length: 300 }, () => rng.next() & 0xff);
-const headerBytes = encodeFrameHeader({ tier: 1, type: "data", loop: false, signed: true, streamId: Uint8Array.from([1, 2, 3, 4]), sbn: 5, esi: 0x010203 }, payload);
+// Pinned to codec v1: the committed Rust parity vectors stay valid for the v1 Rust decoder (ADR-0025).
+const headerBytes = encodeFrameHeader({ tier: 1, type: "data", loop: false, signed: true, streamId: Uint8Array.from([1, 2, 3, 4]), sbn: 5, esi: 0x010203 }, payload, 1);
 const candidate: HeaderCandidate = { bytes: headerBytes, header: parseFrameHeader(headerBytes)!, strip: "bottom" };
 const altered = Uint8Array.from(payload);
 altered[10] ^= 1;

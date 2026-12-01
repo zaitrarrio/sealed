@@ -17,7 +17,7 @@ import { RaptorQEncoder, encodeOti, type Oti } from "../fec/index";
 import { randomBytes } from "../crypto/primitives";
 import type { FacetFrame, FrameType, RgbaImage, StreamDescriptor, Tier } from "./types";
 import { QR_HOLDS, TIERS, planStreamOti, type GridTier } from "./tiers";
-import { encodeFrameHeader } from "./header";
+import { CODEC_VERSION, encodeFrameHeader } from "./header";
 import { encodeDescriptorPayload } from "./descriptor";
 import { calibrationPicture, dataPicture, gridLayout } from "./grid";
 import { renderPicture } from "./render";
@@ -226,7 +226,12 @@ class TierStream {
     } else {
       payload = new Uint8Array(0);
     }
-    const header = encodeFrameHeader({ tier: this.tier, type, loop: this.loop, signed: this.signed, streamId: this.streamId, sbn, esi }, payload);
+    // Grid tiers emit codec v2 headers (dedicated mid-edge lock pixels, ADR-0025); T0 QR frames stay at v1.
+    const header = encodeFrameHeader(
+      { tier: this.tier, type, loop: this.loop, signed: this.signed, streamId: this.streamId, sbn, esi },
+      payload,
+      isGridTier(this.tier) ? CODEC_VERSION : 1,
+    );
     const hold = this.hold;
     return { tier: this.tier, type, holdRefreshes: hold, sequence, header, payload, sbn, esi, streamId: this.streamId };
   }
