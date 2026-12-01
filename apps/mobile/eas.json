@@ -8,8 +8,8 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://bush-media-friend-cardiff.trycloudflare.com",
-        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.to"
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay.gialabs.sh",
+        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.gialabs.sh"
       },
       "ios": {
         "simulator": false
@@ -19,8 +19,8 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://bush-media-friend-cardiff.trycloudflare.com",
-        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.to"
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay.gialabs.sh",
+        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.gialabs.sh"
       },
       "ios": {
         "simulator": true
@@ -29,15 +29,15 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://relay.staging.sealed.to",
-        "EXPO_PUBLIC_WEB_ORIGIN": "https://staging.sealed.to"
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay.gialabs.sh",
+        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.gialabs.sh"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://relay.sealed.to",
-        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.to"
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay.gialabs.sh",
+        "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed.gialabs.sh"
       }
     }
   },
