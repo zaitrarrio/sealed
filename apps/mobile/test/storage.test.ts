@@ -1,7 +1,7 @@
-import { SoftwareAgreementKey, randomBytes } from "@sealed/core";
+import { SoftwareAgreementKey, openEnvelopeToSink, randomBytes, sealEnvelope } from "@sealed/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { EncryptedStorage, allRecords, deserialize, kvGet, kvSet, putRecord, serialize, setStorageForTesting, type SecretBackend, type StorageBackend } from "../src/lib/storage";
-import { ReceiveSink, decryptToCache, deleteReceived, listReceived, shareReceived, storeOpened } from "../src/lib/received";
+import { ReceiveSink, decryptToCache, deleteReceived, listReceived, setReceivedFrom, shareReceived } from "../src/lib/received";
 import { __fs } from "./mocks/expo-file-system";
 import { shared } from "./mocks/expo-sharing";
 
@@ -112,7 +112,11 @@ describe("received files at rest", () => {
 
   it("needs this device's key, and shareReceived removes the plaintext copy", async () => {
     const device = new SoftwareAgreementKey();
-    const [rec] = await storeOpened(device, [{ entry: entry("dir/note.txt", 5), data: new TextEncoder().encode("hello") }]);
+    const cek = randomBytes(32);
+    const { bytes } = await sealEnvelope([{ path: "dir/note.txt", mediaType: "text/plain", size: 5, data: new TextEncoder().encode("hello") }], { transferId: randomBytes(16), cek, ttlSeconds: 3600 });
+    const sink = new ReceiveSink(device);
+    await openEnvelopeToSink(bytes, cek, sink);
+    const [rec] = sink.files;
     await expect(decryptToCache(rec!, new SoftwareAgreementKey())).rejects.toThrow();
     await shareReceived(rec!, device);
     expect(new TextDecoder().decode(shared[0]!.bytes)).toBe("hello");
@@ -121,16 +125,32 @@ describe("received files at rest", () => {
 
   it("handles empty files and deletion, and discard removes partial receives", async () => {
     const device = new SoftwareAgreementKey();
-    const [rec] = await storeOpened(device, [{ entry: entry("empty", 0), data: new Uint8Array(0) }]);
+    const cek = randomBytes(32);
+    const { bytes } = await sealEnvelope([{ path: "empty", mediaType: "application/octet-stream", size: 0, data: new Uint8Array(0) }], { transferId: randomBytes(16), cek, ttlSeconds: 3600 });
+    const sink = new ReceiveSink(device);
+    await openEnvelopeToSink(bytes, cek, sink);
+    const [rec] = sink.files;
     expect(await (await decryptToCache(rec!, device)).bytes()).toEqual(new Uint8Array(0));
     await deleteReceived(rec!.id);
     expect(await listReceived()).toEqual([]);
 
+    const partial = new ReceiveSink(device);
+    partial.onFileStart();
+    await partial.onFileData(entry("x", 10), randomBytes(10));
+    await partial.discard();
+    expect([...__fs.files.keys()].filter((k) => k.endsWith(".sealed"))).toEqual([]);
+  });
+
+  it("patches the sender label onto stored files, in memory and in the index", async () => {
+    const device = new SoftwareAgreementKey();
     const sink = new ReceiveSink(device);
     sink.onFileStart();
-    await sink.onFileData(entry("x", 10), randomBytes(10));
-    await sink.discard();
-    expect([...__fs.files.keys()].filter((k) => k.endsWith(".sealed"))).toEqual([]);
+    await sink.onFileData(entry("a.txt", 3), new TextEncoder().encode("hey"));
+    await sink.onFileEnd(entry("a.txt", 3));
+    expect((await listReceived())[0]?.from).toBeUndefined();
+    await setReceivedFrom(sink.files, "Ada");
+    expect(sink.files[0]?.from).toBe("Ada");
+    expect((await listReceived())[0]?.from).toBe("Ada");
   });
 
   it("keeps nothing when discarded while the last file is being finished", async () => {

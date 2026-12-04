@@ -20,7 +20,7 @@ import { decodePathFor, tierForMeasurement } from "../../src/lib/capability";
 import { codeOrigin } from "../../src/lib/config";
 import type { DecodeProgress, DecodeSessionOptions } from "../../src/lib/facet-decode";
 import { formatBytes } from "../../src/lib/bytes";
-import { deleteReceived, storeOpened, type ReceivedFile } from "../../src/lib/received";
+import { deleteReceived, ReceiveSink, setReceivedFrom, type ReceivedFile } from "../../src/lib/received";
 import { describeSender, type SenderView } from "../../src/lib/sender-check";
 import { nativeFacetAvailable } from "../../src/lib/native-facet";
 import { session, useSession } from "../../src/lib/session";
@@ -51,7 +51,10 @@ export default function ReceiveOffline() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.keys, tier]);
 
-  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys ? { mode: "airgap", airgap: { device: s.keys, nonce: offer.nonce } } : null), [offer, s.keys]);
+  // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
+  // never exists as a whole file in memory (iOS terminates the app if it does at completion).
+  const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, capturing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys && sink ? { mode: "airgap", airgap: { device: s.keys, nonce: offer.nonce }, sink } : null), [offer, s.keys, sink]);
 
   const rememberPixelSpeed = () => {
     const m = lastUpdate.current?.measurement;
@@ -135,12 +138,13 @@ export default function ReceiveOffline() {
             onComplete={(r) => {
               rememberPixelSpeed();
               signal.done();
-              if (!s.keys) return;
-              const keys = s.keys;
+              if (!sink) return;
               const sas = lastUpdate.current?.sas ?? null;
               void (async () => {
+                // Files were streamed into the sink during open; the result carries no file bytes.
                 const sender = await describeSender(r.sender, s.chain).catch(() => null);
-                const files = await storeOpened(keys.agreement, r.files, sender?.display);
+                const files = [...sink.files];
+                if (sender?.display) await setReceivedFrom(files, sender.display);
                 setResult({ files, sender, sas, kept: false });
               })().catch((e: unknown) => setError(errorMessage(e)));
             }}

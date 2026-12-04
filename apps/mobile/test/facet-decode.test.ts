@@ -8,7 +8,7 @@
  * fail CRC and the stream never completes. 960 px matches what the phone actually delivers (1920×1080 camera
  * frames, downsampled to ≤ 1024 on the long side by frame-convert).
  */
-import { SoftwareAgreementKey, SoftwareSigningKey, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBroadcastStream, randomBytes, utf8, type FacetSender, type RgbaImage } from "@sealed/core";
+import { SoftwareAgreementKey, SoftwareSigningKey, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBroadcastStream, randomBytes, utf8, type ExtractSink, type FacetSender, type RgbaImage } from "@sealed/core";
 import { describe, expect, it } from "vitest";
 import { FacetDecodeSession, type DecodeResult } from "../src/lib/facet-decode";
 import { toRgba } from "../src/lib/frame-convert";
@@ -93,5 +93,45 @@ describe("optical receive through the platform QR detector (detector path)", () 
     expect(result).toBeDefined();
     expect(seen).toBe(sas);
     expect(result!.files[1]!.data).toEqual(files[1]!.data);
+  });
+});
+
+describe("optical receive with a completion sink", () => {
+  it("streams into the sink and the completion result carries no whole-file bytes", { timeout: 240_000 }, async () => {
+    const device = { agreement: new SoftwareAgreementKey(), signing: new SoftwareSigningKey() };
+    const offer = createReverseKeyOffer("https://sealed.to", device, "Phone", 1);
+    const rk = parseCode(offer.code);
+    if (rk.kind !== "reverse-key") throw new Error("expected a reverse key code");
+    const { sender, sas } = await prepareAirgapStream({ files, reverseKey: rk, senderLabel: "Laptop" });
+    const parts: Uint8Array[] = [];
+    let maxChunk = 0;
+    const sink: ExtractSink = {
+      onFileData: (_entry, chunk) => {
+        maxChunk = Math.max(maxChunk, chunk.length);
+        parts.push(chunk.slice());
+      },
+    };
+    const session = new FacetDecodeSession({ mode: "airgap", airgap: { device, nonce: offer.nonce }, sink });
+    const { result, sas: seen } = await run(sender, session);
+    expect(seen).toBe(sas);
+    expect(result.mode).toBe("airgap");
+    // The completion handler must never hold a whole file: no bytes at all in the result.
+    expect(result.files).toEqual([]);
+    expect("data" in (result as unknown as Record<string, unknown>)).toBe(false);
+    // …while the sink received the exact bytes, in pieces no larger than one segment (1 MiB).
+    // (A small file fits in one segment, so the piece bound — not "smaller than the file" — is the
+    // meaningful check here; the multi-MB bound is proven in the core envelope test.)
+    expect(maxChunk).toBeLessThanOrEqual(1024 * 1024);
+    let len = 0;
+    for (const p of parts) len += p.length;
+    expect(len).toBe(11 + 3000);
+    const joined = new Uint8Array(len);
+    let off = 0;
+    for (const p of parts) {
+      joined.set(p, off);
+      off += p.length;
+    }
+    expect(joined.subarray(0, 11)).toEqual(utf8("hello world"));
+    expect(joined.subarray(11)).toEqual(files[1]!.data);
   });
 });

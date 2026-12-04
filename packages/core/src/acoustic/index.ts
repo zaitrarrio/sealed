@@ -40,7 +40,9 @@ export {
   prepareBroadcastAcousticStream,
   airgapAcousticReceiverSas,
   openAcousticEnvelope,
+  openAcousticEnvelopeToSink,
   type OpenedAcoustic,
+  type OpenedAcousticStream,
 } from "./flows";
 export {
   CALL_KEY_BYTES,

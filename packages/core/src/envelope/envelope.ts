@@ -445,12 +445,31 @@ export interface OpenedFile {
   data: Uint8Array;
 }
 
-/** Opens a contiguous Envelope fully in memory. */
-export async function openEnvelope(bytes: Uint8Array, cek: Uint8Array, opts: OpenOptions = {}): Promise<{ manifest: Manifest; files: OpenedFile[] }> {
+/**
+ * Opens a contiguous Envelope straight into a sink, one segment at a time. The plaintext is never held as a
+ * whole file: decrypted segments (1 MiB each) flow through the extractor into `onFileData` in chunks, so the
+ * peak plaintext in memory is ~one segment, not the file size. Receivers on memory-constrained devices (the
+ * phone, where iOS terminates the app outright once it grows too large) must use this instead of
+ * `openEnvelope`, which materializes every file.
+ */
+export async function openEnvelopeToSink(bytes: Uint8Array, cek: Uint8Array, sink: ExtractSink, opts: OpenOptions = {}): Promise<{ manifest: Manifest }> {
   const reader = await EnvelopeReader.open(bytes, cek, opts);
+  const ex = new PayloadExtractor(reader.manifest, sink);
+  for (let i = 0; i < reader.manifest.segmentCount; i++) {
+    const off = reader.segmentOffset(i);
+    const last = i === reader.manifest.segmentCount - 1;
+    const end = off + reader.segmentCipherLength(i);
+    if (end > bytes.length) throw new ManifestError("truncated envelope");
+    await ex.push(await reader.decryptSegment(i, bytes.subarray(off, end)), last);
+  }
+  return { manifest: reader.manifest };
+}
+
+/** Opens a contiguous Envelope fully in memory. Prefer `openEnvelopeToSink` when the caller only stores the files. */
+export async function openEnvelope(bytes: Uint8Array, cek: Uint8Array, opts: OpenOptions = {}): Promise<{ manifest: Manifest; files: OpenedFile[] }> {
   const out: OpenedFile[] = [];
   let current: Uint8Array[] = [];
-  const ex = new PayloadExtractor(reader.manifest, {
+  const { manifest } = await openEnvelopeToSink(bytes, cek, {
     onFileStart: () => {
       current = [];
     },
@@ -460,13 +479,6 @@ export async function openEnvelope(bytes: Uint8Array, cek: Uint8Array, opts: Ope
     onFileEnd: (entry) => {
       out.push({ entry, data: concat(...current) });
     },
-  });
-  for (let i = 0; i < reader.manifest.segmentCount; i++) {
-    const off = reader.segmentOffset(i);
-    const last = i === reader.manifest.segmentCount - 1;
-    const end = off + reader.segmentCipherLength(i);
-    if (end > bytes.length) throw new ManifestError("truncated envelope");
-    await ex.push(await reader.decryptSegment(i, bytes.subarray(off, end)), last);
-  }
-  return { manifest: reader.manifest, files: out };
+  }, opts);
+  return { manifest, files: out };
 }

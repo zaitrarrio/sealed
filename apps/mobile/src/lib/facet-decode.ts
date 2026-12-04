@@ -12,8 +12,10 @@ import {
   FacetReceiver,
   airgapReceiverSas,
   openOpticalEnvelope,
+  openOpticalEnvelopeToSink,
   unwrapKey,
   type DeviceKeys,
+  type ExtractSink,
   type FileEntry,
   type ReceiveProgress,
   type RgbaImage,
@@ -45,6 +47,13 @@ export interface DecodeSessionOptions {
   mode: DecodeMode;
   /** Air-gap: this device's keys and the nonce of the reverse key code it displayed. */
   airgap?: { device: DeviceKeys; nonce: Uint8Array };
+  /**
+   * Where completed files go. When set, the Envelope is opened straight into the sink chunk by chunk and
+   * `DecodeResult.files` is empty — the plaintext never exists as a whole file in memory, which is what
+   * keeps iOS from terminating the app at completion. Mobile receivers must set this; without it the
+   * session falls back to the whole-file open (kept for tests and for callers that genuinely need bytes).
+   */
+  sink?: ExtractSink;
 }
 
 export class FacetDecodeSession {
@@ -98,7 +107,7 @@ export class FacetDecodeSession {
     };
     if (!progress.complete || this.done) return { update };
     this.done = true;
-    return { update, result: await this.open() };
+    return { update, result: this.opts.sink ? await this.openToSink(this.opts.sink) : await this.open() };
   }
 
   private sas(): string | null {
@@ -130,6 +139,21 @@ export class FacetDecodeSession {
     return {
       mode: opened.mode,
       files: opened.files.map((f) => ({ entry: f.entry, data: f.data })),
+      sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
+      publisher: opened.publisher ?? null,
+    };
+  }
+
+  /**
+   * Streaming open into a caller-owned sink. The result carries no file bytes (`files` is empty) — the
+   * caller reads what was stored from the sink itself. This is the path every mobile receive must use.
+   */
+  private async openToSink(sink: ExtractSink): Promise<DecodeResult> {
+    const opened = await openOpticalEnvelopeToSink(this.receiver, this.opts.airgap ? { device: this.opts.airgap.device } : {}, sink);
+    const s = opened.manifest.sender;
+    return {
+      mode: opened.mode,
+      files: [],
       sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
       publisher: opened.publisher ?? null,
     };

@@ -11,10 +11,12 @@ export {
   prepareBroadcastStream,
   airgapReceiverSas,
   openOpticalEnvelope,
+  openOpticalEnvelopeToSink,
   OpticalError,
   type BroadcastPublisher,
   type QrStreamOptions,
   type OpenedOptical,
+  type OpenedOpticalStream,
 } from "./optical";
 export { qrFrameBytes, qrFrameText, QR_FRAME_BYTES, QR_VERSION } from "./qr";
 export { base45Decode, base45Encode } from "./base45";

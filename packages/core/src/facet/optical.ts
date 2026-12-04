@@ -10,7 +10,7 @@
  * {1: stream_id, 2: OTI, 3: manifest digest}; the Envelope manifest is additionally signed by the same key through
  * sealEnvelope's sender option, and the receiver checks that both signatures come from the same key.
  */
-import { ctEqual } from "../bytes";
+import { concat, ctEqual } from "../bytes";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { SoftwareAgreementKey, type AgreementKey, type DeviceKeys, type SigningKey } from "../crypto/keys";
 import { signObject, verifyObject } from "../crypto/sig";
@@ -18,7 +18,7 @@ import { airgapSas } from "../crypto/sas";
 import { compress } from "../crypto/keyid";
 import { unwrapKey, wrapKey } from "../crypto/wrap";
 import { reverseKeyCode, type ParsedCode } from "../protocol/codes";
-import { HEADER_LENGTH, decodeHeader, openEnvelope, sealEnvelope, type EnvelopeInput, type OpenedFile } from "../envelope/envelope";
+import { HEADER_LENGTH, decodeHeader, openEnvelopeToSink, sealEnvelope, type EnvelopeInput, type ExtractSink, type OpenedFile } from "../envelope/envelope";
 import type { Manifest } from "../envelope/manifest";
 import { encodeOti } from "../fec/index";
 import type { StreamDescriptor, Tier } from "./types";
@@ -174,17 +174,23 @@ export interface OpenedOptical {
   publisher?: { fingerprint: Uint8Array; signingKey: Uint8Array; signatureValid: boolean };
 }
 
+export interface OpenedOpticalStream {
+  manifest: Manifest;
+  mode: "airgap" | "broadcast";
+  publisher?: { fingerprint: Uint8Array; signingKey: Uint8Array; signatureValid: boolean };
+}
+
 /**
- * Opens the Envelope a receiver reconstructed. Air-gap needs `device` (the receiver's DAK unwraps the CEK);
- * `expectedSenderAgreementKey` requires HPKE Auth mode from a pinned sender. Broadcast needs nothing; the
- * publisher signature result is reported, not enforced (the UI shows "Signature present, publisher not
- * verified" unless the fingerprint is pinned).
+ * Opens the Envelope a receiver reconstructed, streaming the plaintext straight into `sink` instead of
+ * materializing whole files (see `openEnvelopeToSink`). The returned object carries no file bytes — only the
+ * manifest, mode and publisher verdict. Mobile receivers must use this: the whole-file open peaks at ~2.5–3×
+ * the file size in RAM at completion, which iOS answers by terminating the app.
  */
-export async function openOpticalEnvelope(receiver: FacetReceiver, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }): Promise<OpenedOptical> {
+export async function openOpticalEnvelopeToSink(receiver: FacetReceiver, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }, sink: ExtractSink): Promise<OpenedOpticalStream> {
   const envelope = receiver.result();
   const d = receiver.descriptor;
   if (!envelope || !d) throw new OpticalError("the optical stream is not complete");
-  if (d.cek) return openBroadcast(envelope, d);
+  if (d.cek) return openBroadcastToSink(envelope, d, sink);
   if (!d.wrap) throw new OpticalError("descriptor carries neither a wrap nor a content key");
   if (!o.device) throw new OpticalError("an Air-gap transfer needs this device's keys to open");
   let cek: Uint8Array;
@@ -197,14 +203,14 @@ export async function openOpticalEnvelope(receiver: FacetReceiver, o: { device?:
   if (o.expectedSenderAgreementKey && d.senderPublicKey && !ctEqual(compress(d.senderPublicKey), compress(o.expectedSenderAgreementKey))) {
     throw new OpticalError("descriptor sender key does not match the pinned sender");
   }
-  const { manifest, files } = await openEnvelope(envelope, cek);
-  return { manifest, files, mode: "airgap" };
+  const { manifest } = await openEnvelopeToSink(envelope, cek, sink);
+  return { manifest, mode: "airgap" };
 }
 
-async function openBroadcast(envelope: Uint8Array, d: StreamDescriptor): Promise<OpenedOptical> {
+async function openBroadcastToSink(envelope: Uint8Array, d: StreamDescriptor, sink: ExtractSink): Promise<OpenedOpticalStream> {
   const cek = d.cek as Uint8Array;
-  const { manifest, files } = await openEnvelope(envelope, cek);
-  if (!d.signature && !d.publisherSigningKey) return { manifest, files, mode: "broadcast" };
+  const { manifest } = await openEnvelopeToSink(envelope, cek, sink);
+  if (!d.signature && !d.publisherSigningKey) return { manifest, mode: "broadcast" };
   const signingKey = d.publisherSigningKey ?? new Uint8Array(0);
   const fingerprint = d.publisherFingerprint ?? new Uint8Array(0);
   let valid = false;
@@ -215,5 +221,31 @@ async function openBroadcast(envelope: Uint8Array, d: StreamDescriptor): Promise
     const manifestOk = manifest.sender !== undefined && manifest.signature !== undefined && ctEqual(manifest.sender.signingPublicKey, d.publisherSigningKey);
     valid = digestOk && sigOk && manifestOk;
   }
-  return { manifest, files, mode: "broadcast", publisher: { fingerprint, signingKey, signatureValid: valid } };
+  return { manifest, mode: "broadcast", publisher: { fingerprint, signingKey, signatureValid: valid } };
+}
+
+/**
+ * Opens the Envelope a receiver reconstructed. Air-gap needs `device` (the receiver's DAK unwraps the CEK);
+ * `expectedSenderAgreementKey` requires HPKE Auth mode from a pinned sender. Broadcast needs nothing; the
+ * publisher signature result is reported, not enforced (the UI shows "Signature present, publisher not
+ * verified" unless the fingerprint is pinned).
+ *
+ * This materializes every file in memory. Prefer `openOpticalEnvelopeToSink` when the caller only stores the
+ * files (the phone must — see above).
+ */
+export async function openOpticalEnvelope(receiver: FacetReceiver, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }): Promise<OpenedOptical> {
+  const files: OpenedFile[] = [];
+  let current: Uint8Array[] = [];
+  const opened = await openOpticalEnvelopeToSink(receiver, o, {
+    onFileStart: () => {
+      current = [];
+    },
+    onFileData: (_e, chunk) => {
+      current.push(chunk.slice());
+    },
+    onFileEnd: (entry) => {
+      files.push({ entry, data: concat(...current) });
+    },
+  });
+  return { ...opened, files };
 }

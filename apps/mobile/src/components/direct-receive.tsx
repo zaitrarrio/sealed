@@ -7,9 +7,9 @@ import { CaptureStatus } from "./CaptureStatus";
 import { OpticalCapture } from "./OpticalCapture";
 import { ReceivedFiles } from "./ReceivedFiles";
 import type { DecodeProgress, DecodeSessionOptions } from "../lib/facet-decode";
-import { storeOpened, type ReceivedFile } from "../lib/received";
+import { ReceiveSink, type ReceivedFile } from "../lib/received";
 import { useSession } from "../lib/session";
-import { Button, Card, Notice, P, errorMessage } from "../ui/kit";
+import { Button, Card, Notice, P } from "../ui/kit";
 
 export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const s = useSession();
@@ -18,7 +18,10 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [batches, setBatches] = useState<ReceivedFile[][]>([]);
   const [error, setError] = useState<string | null>(null);
-  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast" }), [attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
+  // never exists as a whole file in memory (iOS terminates the app if it does at completion).
+  const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options = useMemo<DecodeSessionOptions>(() => (sink ? { mode: "broadcast", sink } : { mode: "broadcast" }), [sink]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (autoStart) setCapturing(true);
@@ -37,20 +40,16 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
             key={attempt}
             options={options}
             onProgress={setUpdate}
-            onComplete={(r) => {
-              const keys = s.keys;
-              if (!keys) {
+            onComplete={() => {
+              if (!sink) {
                 setError("This phone's keys are not ready yet.");
                 setCapturing(false);
                 return;
               }
-              void storeOpened(keys.agreement, r.files)
-                .then((files) => {
-                  setBatches((prev) => [files, ...prev]);
-                  setCapturing(false);
-                  setUpdate(null);
-                })
-                .catch((e: unknown) => setError(errorMessage(e)));
+              // Files were streamed into the sink during open; the result carries no file bytes.
+              setBatches((prev) => [[...sink.files], ...prev]);
+              setCapturing(false);
+              setUpdate(null);
             }}
             onError={setError}
           />

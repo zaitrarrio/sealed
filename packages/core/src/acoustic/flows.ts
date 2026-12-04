@@ -2,7 +2,7 @@
  * Acoustic Air-gap and Broadcast flows. Same trust paths as optical (spec §6.5–6.6): reverse-key + SAS for
  * strangers, pinned Auth wraps for contacts, open CEK for Broadcast. The transport is speaker → microphone.
  */
-import { ctEqual } from "../bytes";
+import { concat, ctEqual } from "../bytes";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { SoftwareAgreementKey, type AgreementKey, type DeviceKeys } from "../crypto/keys";
 import { signObject, verifyObject } from "../crypto/sig";
@@ -10,7 +10,7 @@ import { airgapSas } from "../crypto/sas";
 import { compress } from "../crypto/keyid";
 import { unwrapKey, wrapKey } from "../crypto/wrap";
 import type { ParsedCode } from "../protocol/codes";
-import { openEnvelope, sealEnvelope, type EnvelopeInput, type OpenedFile } from "../envelope/envelope";
+import { openEnvelopeToSink, sealEnvelope, type EnvelopeInput, type ExtractSink, type OpenedFile } from "../envelope/envelope";
 import type { Manifest } from "../envelope/manifest";
 import { encodeOti, planOti } from "../fec/index";
 import { manifestPartOf, type BroadcastPublisher } from "../facet/optical";
@@ -121,15 +121,27 @@ export interface OpenedAcoustic {
   publisher?: { fingerprint: Uint8Array; signingKey: Uint8Array; signatureValid: boolean };
 }
 
-/** Opens a completed acoustic Envelope (same crypto as optical). */
-export async function openAcousticEnvelope(
+export interface OpenedAcousticStream {
+  manifest: Manifest;
+  mode: "airgap" | "broadcast";
+  publisher?: { fingerprint: Uint8Array; signingKey: Uint8Array; signatureValid: boolean };
+}
+
+/**
+ * Opens a completed acoustic Envelope straight into `sink` instead of materializing whole files (see
+ * `openEnvelopeToSink`). The returned object carries no file bytes. Mobile receivers must use this — the
+ * whole-file open peaks at ~2.5–3× the file size in RAM at completion, which iOS answers by terminating
+ * the app.
+ */
+export async function openAcousticEnvelopeToSink(
   receiver: AcousticReceiver,
   o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array },
-): Promise<OpenedAcoustic> {
+  sink: ExtractSink,
+): Promise<OpenedAcousticStream> {
   const envelope = receiver.result();
   const d = receiver.streamDescriptor;
   if (!envelope || !d) throw new AcousticError("the acoustic stream is not complete");
-  if (d.cek) return openBroadcast(envelope, d);
+  if (d.cek) return openBroadcastToSink(envelope, d, sink);
   if (!d.wrap) throw new AcousticError("descriptor carries neither a wrap nor a content key");
   if (!o.device) throw new AcousticError("an Air-gap transfer needs this device's keys to open");
   let cek: Uint8Array;
@@ -141,14 +153,14 @@ export async function openAcousticEnvelope(
   if (o.expectedSenderAgreementKey && d.senderPublicKey && !ctEqual(compress(d.senderPublicKey), compress(o.expectedSenderAgreementKey))) {
     throw new AcousticError("descriptor sender key does not match the pinned sender");
   }
-  const { manifest, files } = await openEnvelope(envelope, cek);
-  return { manifest, files, mode: "airgap" };
+  const { manifest } = await openEnvelopeToSink(envelope, cek, sink);
+  return { manifest, mode: "airgap" };
 }
 
-async function openBroadcast(envelope: Uint8Array, d: NonNullable<AcousticReceiver["streamDescriptor"]>): Promise<OpenedAcoustic> {
+async function openBroadcastToSink(envelope: Uint8Array, d: NonNullable<AcousticReceiver["streamDescriptor"]>, sink: ExtractSink): Promise<OpenedAcousticStream> {
   const cek = d.cek as Uint8Array;
-  const { manifest, files } = await openEnvelope(envelope, cek);
-  if (!d.signature && !d.publisherSigningKey) return { manifest, files, mode: "broadcast" };
+  const { manifest } = await openEnvelopeToSink(envelope, cek, sink);
+  if (!d.signature && !d.publisherSigningKey) return { manifest, mode: "broadcast" };
   const signingKey = d.publisherSigningKey ?? new Uint8Array(0);
   const fingerprint = d.publisherFingerprint ?? new Uint8Array(0);
   let valid = false;
@@ -158,7 +170,31 @@ async function openBroadcast(envelope: Uint8Array, d: NonNullable<AcousticReceiv
     const manifestOk = manifest.sender !== undefined && manifest.signature !== undefined && ctEqual(manifest.sender.signingPublicKey, d.publisherSigningKey);
     valid = digestOk && sigOk && manifestOk;
   }
-  return { manifest, files, mode: "broadcast", publisher: { fingerprint, signingKey, signatureValid: valid } };
+  return { manifest, mode: "broadcast", publisher: { fingerprint, signingKey, signatureValid: valid } };
+}
+
+/**
+ * Opens a completed acoustic Envelope (same crypto as optical). This materializes every file in memory;
+ * prefer `openAcousticEnvelopeToSink` when the caller only stores the files (the phone must — see above).
+ */
+export async function openAcousticEnvelope(
+  receiver: AcousticReceiver,
+  o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array },
+): Promise<OpenedAcoustic> {
+  const files: OpenedFile[] = [];
+  let current: Uint8Array[] = [];
+  const opened = await openAcousticEnvelopeToSink(receiver, o, {
+    onFileStart: () => {
+      current = [];
+    },
+    onFileData: (_e, chunk) => {
+      current.push(chunk.slice());
+    },
+    onFileEnd: (entry) => {
+      files.push({ entry, data: concat(...current) });
+    },
+  });
+  return { ...opened, files };
 }
 
 export { estimateAcousticSeconds };
