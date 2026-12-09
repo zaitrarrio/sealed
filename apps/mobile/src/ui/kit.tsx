@@ -4,6 +4,7 @@ import { color, radius, size, space } from "@sealed/tokens";
 import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -51,10 +52,21 @@ export function Row({ children, gap = space.sm, between = false, wrap = true, st
   return <View style={[{ flexDirection: "row", alignItems: "center", gap, flexWrap: wrap ? "wrap" : "nowrap" }, between && { justifyContent: "space-between" }, style]}>{children}</View>;
 }
 
-export function Title({ children, eyebrow }: { children: ReactNode; eyebrow?: string }) {
+export function Title({ children, eyebrow, mark }: { children: ReactNode; eyebrow?: string; mark?: boolean }) {
   return (
     <View style={{ gap: 4 }}>
-      {eyebrow ? <Eyebrow>{eyebrow}</Eyebrow> : null}
+      {eyebrow ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {mark ? (
+            <Image
+              source={require("../../assets/icon.png")}
+              style={{ width: 28, height: 28, borderRadius: 7 }}
+              accessibilityLabel="Sealed logo"
+            />
+          ) : null}
+          <Eyebrow>{eyebrow}</Eyebrow>
+        </View>
+      ) : null}
       <Text style={styles.h1} accessibilityRole="header">
         {children}
       </Text>

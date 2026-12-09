@@ -43,6 +43,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     orientation: "portrait",
     userInterfaceStyle: "dark",
     backgroundColor: "#14110F",
+    icon: "./assets/icon.png",
     platforms: ["ios", "android"],
     ios: {
       bundleIdentifier: bundleId,
@@ -61,6 +62,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     android: {
       package: androidPackage,
+      adaptiveIcon: {
+        foregroundImage: "./assets/adaptive-icon.png",
+        backgroundColor: "#14110F",
+      },
       blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.SYSTEM_ALERT_WINDOW"],
       permissions: ["android.permission.CAMERA", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"],
       intentFilters: [
@@ -77,6 +82,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       "expo-router",
       "expo-secure-store",
       "expo-sharing",
+      [
+        "expo-splash-screen",
+        {
+          image: "./assets/splash.png",
+          resizeMode: "contain",
+          backgroundColor: "#14110F",
+        },
+      ],
       [
         "expo-audio",
         {

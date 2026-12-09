@@ -20,6 +20,7 @@
     "build:eas:ios": "eas build --profile development --platform ios",
     "build:eas:sim": "eas build --profile development:simulator --platform ios",
     "build:eas:android": "eas build --profile development --platform android",
+    "eas-build-pre-install": "node scripts/eas-build-facet-ios.mjs",
     "eas-build-post-install": "install-skia",
     "postinstall": "install-skia",
     "prebuild": "expo prebuild --no-install --clean"

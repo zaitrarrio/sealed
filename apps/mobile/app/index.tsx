@@ -24,7 +24,7 @@ export default function Home() {
   if (!s.profile.fingerprint) {
     return (
       <Screen>
-        <Title eyebrow="Sealed">Send a file. It shows up in their inbox.</Title>
+        <Title eyebrow="Sealed" mark>Send a file. It shows up in their inbox.</Title>
         <P>No server and no code. Tap Send, and on the other phone point the camera at this screen.</P>
         <Button title="Send" tone="primary" onPress={() => router.push("/send")} testID="action-share" />
         <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
@@ -45,7 +45,7 @@ export default function Home() {
 
   return (
     <Screen>
-      <Title eyebrow={s.profile.label}>Send a file. It shows up in their inbox.</Title>
+      <Title eyebrow={s.profile.label} mark>Send a file. It shows up in their inbox.</Title>
       {s.profile.fingerprint && !s.active ? <Notice>This phone is no longer an active device of your identity. You can still send and receive directly.</Notice> : null}
       <Stack>
         <Tile
