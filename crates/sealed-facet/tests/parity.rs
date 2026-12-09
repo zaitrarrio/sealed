@@ -875,10 +875,14 @@ mod grid {
         forced: Option<String>,
         known: Option<Known>,
         max_failures: Option<usize>,
+        #[serde(default)]
+        crc: bool,
         payload: Option<String>,
         ok: String,
         stream_hash: u32,
         failed: usize,
+        #[serde(default)]
+        deep_recovered: usize,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -929,6 +933,30 @@ mod grid {
                     stream: stream.clone(),
                 }
             });
+            // The CRC-gated deep rung is checked against the same header the TypeScript generator used
+            // (v2 header over this frame's id + payload).
+            let header = if c.crc {
+                let s = b64(&v.id.stream_id);
+                let h = sealed_facet::header::FrameHeader {
+                    version: sealed_facet::header::CODEC_VERSION,
+                    tier: v.id.tier,
+                    r#type: frame_type(&v.id.r#type),
+                    r#loop: false,
+                    signed: false,
+                    stream_id: [s[0], s[1], s[2], s[3]],
+                    sbn: v.id.sbn,
+                    esi: v.id.esi,
+                };
+                Some(
+                    sealed_facet::header::encode_frame_header(&h, &payload)
+                        .expect("header encodes"),
+                )
+            } else {
+                None
+            };
+            let crc_check = header
+                .as_ref()
+                .map(|h| move |p: &[u8]| sealed_facet::header::header_crc_matches(h, p));
             let res = decode_stream(
                 l,
                 &received,
@@ -937,10 +965,17 @@ mod grid {
                 forced.as_deref(),
                 known.as_ref(),
                 c.max_failures,
+                crc_check
+                    .as_ref()
+                    .map(|f| f as &(dyn Fn(&[u8]) -> bool + Sync)),
             )
             .unwrap();
             assert_eq!(res.failed, c.failed, "{name}: failed");
             assert_eq!(res.ok, b64(&c.ok), "{name}: ok");
+            assert_eq!(
+                res.deep_recovered, c.deep_recovered,
+                "{name}: deep_recovered"
+            );
             assert_eq!(
                 res.payload,
                 c.payload.as_deref().map(b64),
@@ -953,7 +988,7 @@ mod grid {
                 assert_eq!(res.payload.as_deref(), Some(full.as_slice()));
             }
         }
-        assert!(decode_stream(l, &stream[..10], &mask, &[1.0; 10], None, None, None).is_none());
+        assert!(decode_stream(l, &stream[..10], &mask, &[1.0; 10], None, None, None, None).is_none());
     }
 
     #[test]

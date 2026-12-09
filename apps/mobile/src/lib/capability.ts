@@ -3,9 +3,10 @@
  * stream the sender produces, so it must reflect what this phone can actually decode.
  *
  * Phones read T0 (QR) frames with the platform's own detector, which keeps up with the sender and needs no
- * alignment, so T0 is the default and what every offline transfer uses. The colour-grid tiers (T1–T3) need the
- * JavaScript image decoder (~0.5 s per frame on a phone) until a native decoder ships; a phone offers a grid
- * tier only when a measured pixel decode keeps up with that tier's frame interval, which the benchmark records.
+ * alignment, so T0 is the default and what every offline transfer uses. The colour-grid tiers (T1–T3) are
+ * decoded by the native grid decoder when the build ships it (ADR-0023), falling back to the JavaScript image
+ * decoder (~0.5 s per frame on a phone); a phone offers a grid tier only when a measured pixel decode keeps
+ * up with that tier's frame interval, which the benchmark records.
  */
 import { TIERS, type Tier } from "@sealed/core";
 

@@ -305,6 +305,8 @@ pub struct DataDecodeResult {
     pub stats: Option<FusionStats>,
     /// Fraction of codewords that decoded.
     pub codeword_fraction: f64,
+    /// Codewords recovered only by the CRC-gated deep rung (48 erasures).
+    pub deep_recovered: usize,
 }
 
 impl DataDecodeResult {
@@ -312,6 +314,7 @@ impl DataDecodeResult {
         payload: None,
         stats: None,
         codeword_fraction: 0.0,
+        deep_recovered: 0,
     };
 }
 
@@ -439,7 +442,11 @@ pub fn decode_data(
     let mut ok_fraction = 0f64;
     let mut decoded: Option<DecodedCodewords> = None;
     let mut payload: Option<Vec<u8>> = None;
+    let mut deep_recovered = 0usize;
     let mut y = vec![0f32; n * n * 12];
+    // Header CRC gate for the deep erasure rung: a deep-retry codeword is trusted only when the assembled
+    // payload matches the header it was decoded under.
+    let crc_check = |p: &[u8]| header_crc_matches(&candidate.bytes, p);
 
     for round in 0..=TURBO_ROUNDS {
         let positions: Vec<usize> = (0..used).filter(|&p| known[p] == 0).collect();
@@ -473,6 +480,7 @@ pub fn decode_data(
                     None,
                     decoded_r.as_ref(),
                     max_failures,
+                    Some(&crc_check),
                 )
             };
             let mut on_iteration = |r: usize, a_sym: &[u8], a_margin: &[f32]| -> bool {
@@ -515,6 +523,7 @@ pub fn decode_data(
         ok_fraction =
             result.ok.iter().map(|&v| v as u32).sum::<u32>() as f64 / layout.codewords as f64;
         if let Some(p) = result.payload {
+            deep_recovered = result.deep_recovered;
             payload = Some(p);
             break;
         }
@@ -531,11 +540,15 @@ pub fn decode_data(
                 && prior.m.len() == stats.m.len()
             {
                 let fused = fuse_stats(prior, &stats);
-                if let Some(out) = decode_from_stats(layout, &fused, &obs.centroids, &mask) {
+                if let Some(out) =
+                    decode_from_stats(layout, &fused, &obs.centroids, &mask, Some(&crc_check))
+                    && let Some(p) = out.payload
+                {
                     return DataDecodeResult {
-                        payload: Some(out),
+                        payload: Some(p),
                         stats: None,
                         codeword_fraction: 1.0,
+                        deep_recovered: out.deep_recovered,
                     };
                 }
                 last_stats = Some(fused);
@@ -573,12 +586,14 @@ pub fn decode_data(
             payload: Some(payload),
             stats: None,
             codeword_fraction: 1.0,
+            deep_recovered,
         };
     }
     DataDecodeResult {
         payload: None,
         stats: last_stats,
         codeword_fraction: ok_fraction,
+        deep_recovered: 0,
     }
 }
 
@@ -597,7 +612,8 @@ fn decode_from_stats(
     stats: &FusionStats,
     centroids: &[f32],
     mask: &[u8],
-) -> Option<Vec<u8>> {
+    crc_check: Option<&(dyn Fn(&[u8]) -> bool + Sync)>,
+) -> Option<StreamDecodeResult> {
     let used = layout.cells_used;
     let classes = cell_classes(layout);
     let entry_classes: Vec<u8> = (0..used)
@@ -605,7 +621,7 @@ fn decode_from_stats(
         .collect();
     let d = detect_from_stats(&stats.b, &stats.m, &entry_classes, centroids)?;
     let (stream, conf) = cells_to_stream_with_conf(layout, &d.sym, &d.margin);
-    decode_stream(layout, &stream, mask, &conf, None, None, None)?.payload
+    decode_stream(layout, &stream, mask, &conf, None, None, None, crc_check)
 }
 
 /// CRC check of a decoded payload against its header.

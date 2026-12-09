@@ -14,7 +14,7 @@
 import { ReedSolomon } from "../fec/index";
 import type { FrameType } from "./types";
 import { calibrationLayout, CellKind, gridLayout, streamToCells, cellsToStream, type GridLayout } from "./layout";
-import { HEADER_BITS, headerStripBits } from "./header";
+import { CRC_PAYLOAD_BYTES, HEADER_BITS, headerStripBits } from "./header";
 import { Xorshift32, seedFrom } from "./random";
 import type { GridTier } from "./tiers";
 
@@ -51,9 +51,27 @@ export function frameMask(layout: GridLayout, id: FrameIdentity): { mask: Uint8A
  * Inner-code decoding policy: erase the least confident bytes in steps, and keep RS_SAFETY_MARGIN parity symbols
  * unused (2e + f ≤ n − k − margin). With 8 spare symbols a codeword that is not within reach decodes to a wrong
  * codeword with probability ≈ 256⁻⁸, so wrong symbols do not reach RaptorQ (the header CRC covers only 64 bytes).
+ *
+ * Phase 1a (GMD deep rung): when a CRC check is supplied, a codeword that fails every ladder rung is retried
+ * once with DEEP_ERASURES least-confident bytes erased — the full radius n − k, where any word "decodes", so
+ * the margin guard cannot vouch for it. The retry is therefore accepted only provisionally: the assembled
+ * payload must pass the header CRC-16 (which binds the header to the first 64 payload bytes) or the codeword
+ * is reverted to failed. The deep rung is offered only to codewords that contribute at least one byte to the
+ * CRC-covered prefix (codeword index < CRC_PAYLOAD_BYTES); for later codewords (T3's last four) the CRC
+ * could not see a miscorrection at all, so they keep the margin-guarded ladder.
+ *
+ * The CRC can only vouch for the retry if the retry actually recomputes a byte the CRC covers: a miscorrection
+ * is a confident-but-wrong byte among the unerased positions, and if every covered byte of the codeword was
+ * left unerased (and correct), the wrong retry sails through the CRC unchanged. The deep erasure set therefore
+ * always includes the codeword's CRC-covered positions (systematic position 0, and position 1 when
+ * `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to DEEP_ERASURES total: a
+ * wrong retry then recomputes a covered byte wrong with probability 255/256 per covered byte, so the
+ * frame-level CRC rejects the miscorrection instead of delivering it.
  */
 const ERASURE_LADDER: readonly number[] = [0, 8, 16, 24, 32, 40];
 const RS_SAFETY_MARGIN = 8;
+/** Total erasures of the CRC-gated deep rung: the full RS(255,207) radius (n − k = 48). */
+const DEEP_ERASURES = 48;
 
 const rsCache = new Map<string, ReedSolomon>();
 export function innerRs(n = 255, k = 207): ReedSolomon {
@@ -161,6 +179,8 @@ export interface StreamDecodeResult {
   /** Corrected, re-whitened stream bytes for decoded codewords (others hold the received bytes). */
   stream: Uint8Array;
   failed: number;
+  /** Codewords decoded only by the CRC-gated deep rung (48 erasures) that survived the CRC check. */
+  deepRecovered: number;
 }
 
 /** Codewords already decoded in an earlier pass, with their corrected (whitened) stream bytes. */
@@ -174,6 +194,10 @@ export interface DecodedCodewords {
  * `forcedErasures` marks bytes that must be erased (torn-frame salvage). Known zero-fill bytes are restored.
  * Codewords marked in `known.ok` are taken from `known.stream` instead of being decoded again. Decoding stops after
  * `maxFailures` failed codewords (the payload is then null; remaining codewords are reported as not ok).
+ * When `crcCheck` is supplied, codewords that fail the margin-guarded ladder get one CRC-gated deep retry
+ * (48 erasures); the payload is returned only if the check passes, and deep-retry codewords are reverted to
+ * failed when it does not, so a miscorrection can neither poison turbo feedback nor reach the caller.
+ * Without a check the deep rung is never attempted and behaviour is unchanged.
  */
 export function decodeStream(
   layout: GridLayout,
@@ -183,6 +207,7 @@ export function decodeStream(
   forcedErasures?: Uint8Array,
   known?: DecodedCodewords,
   maxFailures = Infinity,
+  crcCheck?: (payload: Uint8Array) => boolean,
 ): StreamDecodeResult {
   const C = layout.codewords;
   const rs = innerRs();
@@ -194,7 +219,19 @@ export function decodeStream(
   const conf = new Float32Array(rs.n);
   const idx = new Int32Array(rs.n);
   const maxErasures = rs.n - rs.k;
+  /** Codewords decoded only by the CRC-gated deep rung (reverted unless the payload passes the CRC). */
+  const deep = new Uint8Array(C);
   let failed = 0;
+  const revertDeep = (): number => {
+    let reverted = 0;
+    for (let c = 0; c < C; c++) {
+      if (!deep[c] || !ok[c]) continue;
+      ok[c] = 0;
+      for (let p = 0; p < rs.n; p++) stream[p * C + c] = received[p * C + c] as number;
+      reverted++;
+    }
+    return reverted;
+  };
   for (let c = 0; c < C; c++) {
     if (known && known.ok[c]) {
       ok[c] = 1;
@@ -222,13 +259,17 @@ export function decodeStream(
     }
     if (forced.length > maxErasures) {
       failed++;
-      if (failed >= maxFailures) return { payload: null, ok, stream, failed };
+      if (failed >= maxFailures) {
+        failed += revertDeep();
+        return { payload: null, ok, stream, failed, deepRecovered: 0 };
+      }
       continue;
     }
     const forcedSet = new Set(forced);
     const order = Array.from(idx).filter((p) => !forcedSet.has(p)).sort((a, b) => (conf[a] as number) - (conf[b] as number));
     let out: Uint8Array | null = null;
     let full: Uint8Array | null = null;
+    let isDeep = false;
     for (const extra of ERASURE_LADDER) {
       const erased = extra === 0 ? forced : forced.concat(order.slice(0, extra));
       if (erased.length > maxErasures - RS_SAFETY_MARGIN) break;
@@ -246,18 +287,63 @@ export function decodeStream(
       break;
     }
     if (!out || !full) {
+      // Deep rung, CRC-gated: one final retry at the full radius. The CRC-covered positions of this codeword
+      // are forced into the erasure set (see the policy note above): systematic position p holds payload byte
+      // p * C + c, covered iff < CRC_PAYLOAD_BYTES — position 0 always (c < CRC_PAYLOAD_BYTES here),
+      // position 1 when c + C < 64; later positions never are. Forced erasures count toward the total; if
+      // forced + covered already exceed it, the rung is skipped. No margin guard is possible here — at
+      // f = n − k any word "decodes" to the codeword agreeing with its unerased bytes — so the result is
+      // flagged deep and validated against the header CRC below.
+      if (crcCheck && c < CRC_PAYLOAD_BYTES) {
+        const erasedSet = new Set<number>(forced);
+        erasedSet.add(0);
+        if (c + C < CRC_PAYLOAD_BYTES) erasedSet.add(1);
+        if (erasedSet.size <= DEEP_ERASURES) {
+          const erased = [...erasedSet];
+          for (const p of order) {
+            if (erased.length >= DEEP_ERASURES) break;
+            if (!erasedSet.has(p)) {
+              erased.push(p);
+              erasedSet.add(p);
+            }
+          }
+          const cand = rs.decode(cw, erased);
+          if (cand) {
+            out = cand;
+            full = rs.encode(cand);
+            isDeep = true;
+          }
+        }
+      }
+    }
+    if (!out || !full) {
       failed++;
-      if (failed >= maxFailures) return { payload: null, ok, stream, failed };
+      if (failed >= maxFailures) {
+        failed += revertDeep();
+        return { payload: null, ok, stream, failed, deepRecovered: 0 };
+      }
       continue;
     }
     ok[c] = 1;
+    if (isDeep) deep[c] = 1;
     for (let p = 0; p < rs.n; p++) {
       const j = p * C + c;
       stream[j] = (full[p] as number) ^ (mask[j] as number);
       if (p < rs.k && j < T) payload[j] = out[p] as number;
     }
   }
-  return { payload: failed === 0 ? payload : null, ok, stream, failed };
+  let deepRecovered = 0;
+  for (let c = 0; c < C; c++) deepRecovered += deep[c] as number;
+  let outPayload: Uint8Array | null = failed === 0 ? payload : null;
+  if (deepRecovered > 0) {
+    // The deep rung's margin-free decode is trusted only if the assembled payload passes the header CRC.
+    if (!outPayload || !crcCheck || !crcCheck(outPayload)) {
+      failed += revertDeep();
+      deepRecovered = 0;
+      outPayload = null;
+    }
+  }
+  return { payload: outPayload, ok, stream, failed, deepRecovered };
 }
 
 /** Cell values (permutation order, used cells) implied by a stream. */

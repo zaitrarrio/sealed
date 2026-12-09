@@ -95,9 +95,9 @@ function ShowStream() {
           <option value={5}>T5 — Learned Optical Modem (Learned Grid: Walsh-Hadamard + Neural Equalizer)</option>
           <option value={4}>T4 — Monochrome Patch Modem (Oct 21 Baseline: Hard Thresholding)</option>
           <option value={0}>T0 — QR (every phone and browser)</option>
-          <option value={1}>T1 — colour grid (experimental)</option>
-          <option value={2}>T2 — colour grid (experimental)</option>
-          <option value={3}>T3 — colour grid (experimental)</option>
+          <option value={1}>T1 — colour grid</option>
+          <option value={2}>T2 — colour grid</option>
+          <option value={3}>T3 — colour grid</option>
         </select>
       </label>
       {tier === 5 ? (
@@ -147,7 +147,7 @@ function ShowStream() {
           </p>
         </>
       ) : (
-        <Notice>Grid streams are decoded in JavaScript on the filming side, a frame or two per second at best.</Notice>
+        <Notice>Grid streams are decoded by the filming device's native decoder when it has one (the native build on phones, the WASM decoder in browsers); without it they fall back to JavaScript, a frame or two per second at best.</Notice>
       )}
       {error && <Notice tone="danger">{error}</Notice>}
       <button

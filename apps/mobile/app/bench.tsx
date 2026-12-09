@@ -4,7 +4,7 @@
  * pair or type: the stream names its own seed and size, so the filming phone knows what to expect.
  *
  * T0 (QR) is read by the platform detector, as real offline transfers are. The colour-grid tiers use the
- * JavaScript pixel decoder, which is why they are marked experimental.
+ * native grid decoder on builds that ship it (ADR-0023), falling back to the JavaScript pixel decoder.
  */
 import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
@@ -128,7 +128,11 @@ function ShowStream() {
           <P tone="subtle">{`Your offline transfers use ${describeQrStream(saved)}${isDefaultQrStream(saved) ? " (the default)" : ""}.`}</P>
         </>
       ) : (
-        <Notice>Grid tiers are experimental: the filming phone decodes them in JavaScript, about two frames a second at best.</Notice>
+        <Notice>
+          {nativeFacetAvailable()
+            ? "Grid tiers are decoded by Sealed's native decoder on the filming phone; film one below to measure how fast."
+            : "Grid tiers carry more per frame, but this build decodes them in JavaScript (slow); film one below to measure it first."}
+        </Notice>
       )}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Button

@@ -128,6 +128,8 @@ export class BenchmarkMeter {
   private finishing: Promise<void> | null = null;
   private native: GridFrameDecoder | null = null;
   private nativeMs: number[] = [];
+  /** Meter-clock time the native decoder last returned a frame (null when it never has). */
+  private lastNativeFrameAt: number | null = null;
 
   constructor(private readonly now: () => number = () => (typeof performance !== "undefined" ? performance.now() : Date.now())) {}
 
@@ -149,6 +151,7 @@ export class BenchmarkMeter {
       const frames = native.push(image);
       this.nativeMs.push(this.now() - t0);
       if (this.nativeMs.length > 120) this.nativeMs.shift();
+      if (frames.length > 0) this.lastNativeFrameAt = t0;
 
       let patchOk = false;
       const gridFrames: Uint8Array[] = [];
@@ -181,10 +184,12 @@ export class BenchmarkMeter {
         return;
       }
 
-      // No native grid or patch frame: if locked onto grid tier (1-3), stay focused without QR overhead
-      const currentTier = this.receiver.progress.tier;
-      if (currentTier !== null && currentTier > 0) return;
-      this.track(() => this.receiver.push(image, this.now()));
+      // No native grid or patch frame: give the JavaScript decoder one chance at this frame unless the
+      // native decoder owns the stream already — descriptor known AND a native frame within the last 2 s.
+      // Before the descriptor lands, this frame may be the calibration or descriptor the stream needs
+      // before any symbol counts; when the native decoder is blind entirely, the fallback carries the run.
+      if (this.jsFallbackSettled()) return;
+      this.trackJsGrid(image);
       return;
     }
 
@@ -226,6 +231,7 @@ export class BenchmarkMeter {
       const frames = native.pushRaw(data, width, height, stride, format);
       this.nativeMs.push(this.now() - t0);
       if (this.nativeMs.length > 120) this.nativeMs.shift();
+      if (frames.length > 0) this.lastNativeFrameAt = t0;
 
       let patchOk = false;
       const gridFrames: Uint8Array[] = [];
@@ -257,6 +263,15 @@ export class BenchmarkMeter {
         });
         return;
       }
+
+      // No native grid or patch frame: give the JavaScript decoder one chance at this frame unless the
+      // native decoder owns the stream already — descriptor known AND a native frame within the last 2 s.
+      // Before the descriptor lands, this frame may be the calibration or descriptor the stream needs
+      // before any symbol counts; when the native decoder is blind entirely, the fallback carries the run.
+      // Without this, every frame the native decoder misses is lost, including the rare calibration (1/64)
+      // and descriptor (1/32) frames, and the meter can sit at valid frames > 0 with goodput 0 indefinitely.
+      if (this.jsFallbackSettled()) return;
+      this.trackJsGrid(rawToRgba(data, width, height, stride, format, 720));
       return;
     }
 
@@ -282,12 +297,40 @@ export class BenchmarkMeter {
       }
       return;
     }
+
+    // Grid tiers (T1–T3) through the JavaScript receiver, as `pushImage` does without native.
+    this.track(() => this.receiver.push(img, this.now()));
   }
 
   /** Decodes grid tiers with the native module from now on; the receiver keeps QR from images. */
   useNative(decoder: GridFrameDecoder): void {
     this.native = decoder;
     this.receiver.setGridFromImages(false);
+  }
+
+  /**
+   * True when the native decoder owns the stream and the JavaScript fallback should stay out of the way:
+   * the descriptor is known (symbols count) and the native decoder returned a frame within the last 2 s.
+   * False before the descriptor lands, or when the native decoder has gone quiet — both states where a
+   * missed frame may be the calibration/descriptor the stream needs, or the whole run.
+   */
+  private jsFallbackSettled(): boolean {
+    if (this.receiver.progress.symbolsNeeded === 0) return false;
+    if (this.lastNativeFrameAt === null) return false;
+    return this.now() - this.lastNativeFrameAt <= 2000;
+  }
+
+  /**
+   * One JavaScript grid attempt at `image`. `useNative` turns grid-from-images off (native owns grid), so
+   * re-enable it just for this call; `push` is synchronous, so the flag is restored before returning.
+   */
+  private trackJsGrid(image: RgbaImage): void {
+    this.receiver.setGridFromImages(true);
+    try {
+      this.track(() => this.receiver.push(image, this.now()));
+    } finally {
+      this.receiver.setGridFromImages(false);
+    }
   }
 
   private track(push: () => { framesDecoded: number; complete: boolean }): void {

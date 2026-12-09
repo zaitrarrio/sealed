@@ -22,8 +22,13 @@ import { useAppActive } from "../lib/app-state";
 import { FrameScheduler, layoutCodes, streamSizePx, type CodeSlot } from "../lib/frame-scheduler";
 import { Button, Card, H2, P, Row, fonts } from "../ui/kit";
 
-/** Upper bound on rendered grid-frame pixels per side (scaled to the display by Skia). */
-const MAX_RENDER_PX = 768;
+/**
+ * Upper bound on rendered grid-frame pixels per side (scaled to the display by Skia). 1024 keeps the
+ * smallest grid (T3, 152 cells + quiet zone) at 6 px/cell — the spec minimum (MIN_CELL_PX) — where 768
+ * rendered it at 4 px/cell and the decoder lost all margin to optical blur (0/120 frames at 0.6-cell blur
+ * in the Part A probe, against 8/8 at 0.35).
+ */
+const MAX_RENDER_PX = 1024;
 /** QR quiet zone, in modules, on each side (ISO/IEC 18004). */
 const QUIET = 4;
 export const MAX_CODES_PER_SCREEN = 4;

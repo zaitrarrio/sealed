@@ -14,7 +14,7 @@
 
 use std::sync::OnceLock;
 
-use crate::header::{HEADER_BITS, frame_type_index, header_strip_bits, js_cmp};
+use crate::header::{CRC_PAYLOAD_BYTES, HEADER_BITS, frame_type_index, header_strip_bits, js_cmp};
 use crate::layout::{
     CellKind, GridLayout, calibration_layout_version, cells_to_stream, stream_to_cells,
 };
@@ -68,8 +68,26 @@ pub fn frame_mask(layout: &GridLayout, id: &FrameIdentity) -> FrameMask {
 /// Inner-code decoding policy: erase the least confident bytes in steps, and keep `RS_SAFETY_MARGIN` parity
 /// symbols unused (2e + f ≤ n − k − margin). With 8 spare symbols a codeword that is not within reach decodes to
 /// a wrong codeword with probability ≈ 256⁻⁸, so wrong symbols do not reach RaptorQ.
+///
+/// Phase 1a (GMD deep rung): when a CRC check is supplied, a codeword that fails every ladder rung is retried
+/// once with `DEEP_ERASURES` least-confident bytes erased — the full radius n − k, where any word "decodes", so
+/// the margin guard cannot vouch for it. The retry is therefore accepted only provisionally: the assembled
+/// payload must pass the header CRC-16 (which binds the header to the first 64 payload bytes) or the codeword
+/// is reverted to failed. The deep rung is offered only to codewords that contribute at least one byte to the
+/// CRC-covered prefix (codeword index < `CRC_PAYLOAD_BYTES`); for later codewords (T3's last four) the CRC
+/// could not see a miscorrection at all, so they keep the margin-guarded ladder.
+///
+/// The CRC can only vouch for the retry if the retry actually recomputes a byte the CRC covers: a miscorrection
+/// is a confident-but-wrong byte among the unerased positions, and if every covered byte of the codeword was
+/// left unerased (and correct), the wrong retry sails through the CRC unchanged. The deep erasure set therefore
+/// always includes the codeword's CRC-covered positions (systematic position 0, and position 1 when
+/// `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to `DEEP_ERASURES` total: a
+/// wrong retry then recomputes a covered byte wrong with probability 255/256 per covered byte, so the
+/// frame-level CRC rejects the miscorrection instead of delivering it.
 const ERASURE_LADDER: [usize; 6] = [0, 8, 16, 24, 32, 40];
 const RS_SAFETY_MARGIN: usize = 8;
+/// Total erasures of the CRC-gated deep rung: the full RS(255,207) radius (n − k = 48).
+const DEEP_ERASURES: usize = 48;
 
 /// The inner RS(255,207) code, built once.
 pub fn inner_rs() -> &'static ReedSolomon {
@@ -209,6 +227,8 @@ pub struct StreamDecodeResult {
     /// Corrected, re-whitened stream bytes for decoded codewords (others hold the received bytes).
     pub stream: Vec<u8>,
     pub failed: usize,
+    /// Codewords decoded only by the CRC-gated deep rung (48 erasures) that survived the CRC check.
+    pub deep_recovered: usize,
 }
 
 /// Codewords already decoded in an earlier pass, with their corrected (whitened) stream bytes.
@@ -222,6 +242,10 @@ pub struct DecodedCodewords {
 /// `forced_erasures` marks bytes that must be erased (torn-frame salvage). Known zero-fill bytes are restored.
 /// Codewords marked in `known.ok` are taken from `known.stream` instead of being decoded again. Decoding stops
 /// after `max_failures` failed codewords (the payload is then `None`; remaining codewords are reported as not ok).
+/// When `crc_check` is supplied, codewords that fail the margin-guarded ladder get one CRC-gated deep retry
+/// (48 erasures); the payload is returned only if the check passes, and deep-retry codewords are reverted to
+/// failed when it does not, so a miscorrection can neither poison turbo feedback nor reach the caller.
+/// Without a check the deep rung is never attempted and behaviour is unchanged.
 /// Returns `None` when `received`, `mask`, `byte_conf`, `forced_erasures` or `known` are shorter than the stream.
 pub fn decode_stream(
     layout: &GridLayout,
@@ -231,6 +255,7 @@ pub fn decode_stream(
     forced_erasures: Option<&[u8]>,
     known: Option<&DecodedCodewords>,
     max_failures: Option<usize>,
+    crc_check: Option<&(dyn Fn(&[u8]) -> bool + Sync)>,
 ) -> Option<StreamDecodeResult> {
     let c_n = layout.codewords;
     let rs = inner_rs();
@@ -250,6 +275,8 @@ pub fn decode_stream(
     let mut stream = received[..sb].to_vec();
     let mut payload = vec![0u8; t_len];
     let mut failed = 0usize;
+    // Codewords decoded only by the CRC-gated deep rung (reverted unless the payload passes the CRC).
+    let mut deep = vec![0u8; c_n];
     // Codewords are independent: they are decoded in batches across the worker threads, and the batch results
     // are then folded in codeword order (so the failure limit stops exactly where a sequential walk would, at the
     // cost of at most one batch of extra decoding).
@@ -277,6 +304,8 @@ pub fn decode_stream(
                     mask,
                     byte_conf,
                     forced_erasures,
+                    // Deep rung only where the CRC can vouch for the codeword (see the policy note above).
+                    crc_check.is_some() && c < CRC_PAYLOAD_BYTES,
                     &mut scratch,
                 );
             }
@@ -297,16 +326,25 @@ pub fn decode_stream(
                 CodewordResult::Failed => {
                     failed += 1;
                     if failed >= max_failures {
+                        failed += revert_deep(&mut ok, &mut stream, received, &deep, c_n, rs.n);
                         return Some(StreamDecodeResult {
                             payload: None,
                             ok,
                             stream,
                             failed,
+                            deep_recovered: 0,
                         });
                     }
                 }
-                CodewordResult::Decoded { out, enc } => {
+                CodewordResult::Decoded {
+                    out,
+                    enc,
+                    deep: is_deep,
+                } => {
                     ok[c] = 1;
+                    if is_deep {
+                        deep[c] = 1;
+                    }
                     for p in 0..rs.n {
                         let j = p * c_n + c;
                         stream[j] = enc[p] ^ mask[j];
@@ -319,22 +357,63 @@ pub fn decode_stream(
         }
         c0 = c1;
     }
+    let mut deep_recovered = deep.iter().map(|&v| v as usize).sum::<usize>();
+    let mut payload_out = (failed == 0).then_some(payload);
+    if deep_recovered > 0 {
+        // The deep rung's margin-free decode is trusted only if the assembled payload passes the header CRC.
+        let crc_ok = match crc_check {
+            Some(check) => payload_out.as_ref().is_some_and(|p| check(p)),
+            None => false,
+        };
+        if !crc_ok {
+            failed += revert_deep(&mut ok, &mut stream, received, &deep, c_n, rs.n);
+            deep_recovered = 0;
+            payload_out = None;
+        }
+    }
     Some(StreamDecodeResult {
-        payload: (failed == 0).then_some(payload),
+        payload: payload_out,
         ok,
         stream,
         failed,
+        deep_recovered,
     })
+}
+
+/// Reverts deep-rung codewords to failed: clears their `ok` flags and restores their received stream bytes, so
+/// an unvalidated decode can neither poison turbo feedback nor reach the caller. Returns how many reverted.
+fn revert_deep(
+    ok: &mut [u8],
+    stream: &mut [u8],
+    received: &[u8],
+    deep: &[u8],
+    c_n: usize,
+    rs_n: usize,
+) -> usize {
+    let mut reverted = 0usize;
+    for (c, &d) in deep.iter().enumerate() {
+        if d == 0 || ok[c] == 0 {
+            continue;
+        }
+        ok[c] = 0;
+        for p in 0..rs_n {
+            stream[p * c_n + c] = received[p * c_n + c];
+        }
+        reverted += 1;
+    }
+    reverted
 }
 
 enum CodewordResult {
     /// Taken from `known` (or not decoded in this batch).
     Known,
     Failed,
-    /// The decoded message and its re-encoded codeword.
+    /// The decoded message and its re-encoded codeword. `deep` marks the CRC-gated 48-erasure retry: the
+    /// caller must validate the assembled payload against the header CRC before trusting it.
     Decoded {
         out: Vec<u8>,
         enc: Vec<u8>,
+        deep: bool,
     },
 }
 
@@ -356,7 +435,10 @@ impl CodewordScratch {
     }
 }
 
-/// Decodes codeword `c` of the stream with the erasure ladder and the miscorrection guard.
+/// Decodes codeword `c` of the stream with the erasure ladder and the miscorrection guard. When `deep_allowed`,
+/// a codeword that fails every ladder rung gets one final retry erasing the `DEEP_ERASURES` least-confident
+/// bytes (the full radius n − k); the margin guard cannot vouch for that retry, so it is flagged `deep` and the
+/// caller validates it against the header CRC.
 fn decode_codeword(
     rs: &ReedSolomon,
     c: usize,
@@ -366,6 +448,7 @@ fn decode_codeword(
     mask: &[u8],
     byte_conf: &[f32],
     forced_erasures: Option<&[u8]>,
+    deep_allowed: bool,
     sc: &mut CodewordScratch,
 ) -> CodewordResult {
     let max_erasures = rs.n - rs.k;
@@ -421,7 +504,45 @@ fn decode_codeword(
         return CodewordResult::Decoded {
             out: cand,
             enc: sc.enc.clone(),
+            deep: false,
         };
+    }
+    if deep_allowed {
+        // One final retry at the full radius. The CRC-covered positions of this codeword are forced into the
+        // erasure set (see the policy note above): systematic position p holds payload byte p * c_n + c,
+        // covered iff < CRC_PAYLOAD_BYTES — position 0 always (deep_allowed implies c < 64), position 1
+        // when c + c_n < 64; later positions never are (2 * c_n >= 70). Forced erasures count toward the
+        // total; if forced + covered already exceed it, the rung is skipped. No margin guard is possible
+        // here — at f = n − k any word "decodes" to the codeword agreeing with its unerased bytes — so the
+        // result is flagged deep and the caller validates the assembled payload against the header CRC.
+        let mut erased: Vec<usize> = forced.clone();
+        for p in [0usize, 1] {
+            if p == 1 && c + c_n >= CRC_PAYLOAD_BYTES {
+                continue;
+            }
+            if !erased.contains(&p) {
+                erased.push(p);
+            }
+        }
+        if erased.len() <= DEEP_ERASURES {
+            for &p in order.iter() {
+                if erased.len() >= DEEP_ERASURES {
+                    break;
+                }
+                if !erased.contains(&p) {
+                    erased.push(p);
+                }
+            }
+            if let Some(cand) = rs.decode(&sc.cw, &erased)
+                && rs.encode_into(&cand, &mut sc.enc)
+            {
+                return CodewordResult::Decoded {
+                    out: cand,
+                    enc: sc.enc.clone(),
+                    deep: true,
+                };
+            }
+        }
     }
     CodewordResult::Failed
 }

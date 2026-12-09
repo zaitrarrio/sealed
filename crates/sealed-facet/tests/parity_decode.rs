@@ -19,7 +19,7 @@ use sealed_facet::equalize::{
 };
 use sealed_facet::grid::calibration_picture;
 use sealed_facet::header::parse_frame_header;
-use sealed_facet::layout::grid_layout_version;
+use sealed_facet::layout::{GridLayout, grid_layout_version};
 use sealed_facet::model::response_model;
 use sealed_facet::sample::{CellSamples, ChannelLut, LUT_LEN, linear_lut};
 use sealed_facet::types::{GridTier, Homography, RgbaImage};
@@ -858,4 +858,168 @@ mod fixtures {
             );
         }
     }
+}
+
+// --- Phase 1a (GMD deep rung) -------------------------------------------------------------------------------------
+//
+// Mirrors packages/core/test/facet/gmd-deep-rung.test.ts: a codeword with 45 low-confidence errors fails every
+// margin-guarded ladder rung but recovers at the CRC-gated 48-erasure retry; garbage beyond correction fails
+// cleanly; T3 codewords 64..67 (outside the CRC-covered prefix) are never offered the deep rung.
+
+fn deep_rung_setup(tier: u8) -> (&'static GridLayout, Vec<u8>, Vec<u8>, Vec<u8>, [u8; 12]) {
+    use sealed_facet::grid::{FrameIdentity, encode_stream, frame_mask};
+    use sealed_facet::header::{CODEC_VERSION, FrameHeader, encode_frame_header};
+    use sealed_facet::layout::grid_layout_version;
+    let layout = grid_layout_version(GridTier::from_u8(tier).unwrap(), 2);
+    let payload: Vec<u8> = (0..layout.symbol_size)
+        .map(|i| ((i * 37 + 11) & 0xff) as u8)
+        .collect();
+    let id = FrameIdentity {
+        stream_id: [1, 2, 3, 4],
+        tier: GridTier::from_u8(tier).unwrap(),
+        r#type: sealed_facet::types::FrameType::Data,
+        sbn: 0,
+        esi: 5,
+    };
+    let mask = frame_mask(layout, &id).mask;
+    let stream = encode_stream(layout, &payload, &mask).unwrap();
+    let header = encode_frame_header(
+        &FrameHeader {
+            version: CODEC_VERSION,
+            tier,
+            r#type: sealed_facet::types::FrameType::Data,
+            r#loop: false,
+            signed: false,
+            stream_id: [1, 2, 3, 4],
+            sbn: 0,
+            esi: 5,
+        },
+        &payload,
+    )
+    .unwrap();
+    (layout, payload, mask, stream, header)
+}
+
+fn deep_rung_corrupt(
+    stream: &[u8],
+    codewords: usize,
+    count: usize,
+    only: impl Fn(usize) -> bool,
+) -> (Vec<u8>, Vec<f32>) {
+    let mut received = stream.to_vec();
+    let mut conf = vec![1f32; stream.len()];
+    for c in 0..codewords {
+        if !only(c) {
+            continue;
+        }
+        for k in 0..count {
+            let p = (k * 11 + c * 7) % 200;
+            let j = p * codewords + c;
+            received[j] ^= 0x55;
+            conf[j] = 0.01;
+        }
+    }
+    (received, conf)
+}
+
+#[test]
+fn deep_erasure_retry_recovers_and_guards() {
+    use sealed_facet::grid::decode_stream;
+    use sealed_facet::header::header_crc_matches;
+    let (layout, payload, mask, stream, header) = deep_rung_setup(1);
+    let c_n = layout.codewords;
+    let (received, conf) = deep_rung_corrupt(&stream, c_n, 45, |_| true);
+
+    // No CRC check: the deep rung is never attempted, so the frame fails.
+    let no_crc = decode_stream(layout, &received, &mask, &conf, None, None, None, None).unwrap();
+    assert!(no_crc.payload.is_none(), "no-CRC: payload");
+    assert_eq!(no_crc.failed, c_n, "no-CRC: failed");
+    assert_eq!(no_crc.deep_recovered, 0, "no-CRC: deep_recovered");
+
+    // With the CRC gate the 48-erasure retry recovers every codeword.
+    let crc = |p: &[u8]| header_crc_matches(&header, p);
+    let res = decode_stream(
+        layout,
+        &received,
+        &mask,
+        &conf,
+        None,
+        None,
+        None,
+        Some(&crc),
+    )
+    .unwrap();
+    assert_eq!(res.failed, 0, "CRC: failed");
+    assert_eq!(res.deep_recovered, c_n, "CRC: deep_recovered");
+    assert_eq!(
+        res.payload.as_deref(),
+        Some(payload.as_slice()),
+        "CRC: payload"
+    );
+
+    // Garbage beyond correction: the deep retry "decodes" to a wrong codeword, but the CRC rejects the
+    // payload — no miscorrection reaches the caller, and the stream keeps the received bytes.
+    let (received, conf) = deep_rung_corrupt(&stream, c_n, 60, |_| true);
+    let res = decode_stream(
+        layout,
+        &received,
+        &mask,
+        &conf,
+        None,
+        None,
+        None,
+        Some(&crc),
+    )
+    .unwrap();
+    assert!(res.payload.is_none(), "garbage: payload");
+    assert_eq!(res.failed, c_n, "garbage: failed");
+    assert_eq!(res.deep_recovered, 0, "garbage: deep_recovered");
+    assert!(res.ok.iter().all(|&v| v == 0), "garbage: ok");
+    assert_eq!(res.stream, received, "garbage: stream reverted to received");
+}
+
+#[test]
+fn deep_erasure_retry_skips_crc_uncovered_tail() {
+    use sealed_facet::grid::decode_stream;
+    use sealed_facet::header::header_crc_matches;
+    let (layout, payload, mask, stream, header) = deep_rung_setup(3);
+    let c_n = layout.codewords;
+    assert_eq!(c_n, 68);
+    let crc = |p: &[u8]| header_crc_matches(&header, p);
+
+    // 45 errors in the CRC-uncovered tail (codewords 64..67): no deep rung is offered, the frame fails.
+    let (received, conf) = deep_rung_corrupt(&stream, c_n, 45, |c| c >= 64);
+    let res = decode_stream(
+        layout,
+        &received,
+        &mask,
+        &conf,
+        None,
+        None,
+        None,
+        Some(&crc),
+    )
+    .unwrap();
+    assert!(res.payload.is_none(), "tail: payload");
+    assert_eq!(res.failed, 4, "tail: failed");
+    assert_eq!(res.deep_recovered, 0, "tail: deep_recovered");
+    assert!(res.ok[..64].iter().all(|&v| v == 1), "tail: ok[..64]");
+    assert!(res.ok[64..].iter().all(|&v| v == 0), "tail: ok[64..]");
+
+    // Same corruption in the covered codewords recovers the whole frame through the deep rung.
+    let (received, conf) = deep_rung_corrupt(&stream, c_n, 45, |c| c < 64);
+    let res = decode_stream(
+        layout,
+        &received,
+        &mask,
+        &conf,
+        None,
+        None,
+        None,
+        Some(&crc),
+    )
+    .unwrap();
+    assert_eq!(res.failed, 0, "covered: failed");
+    assert_eq!(res.deep_recovered, 64, "covered: deep_recovered");
+    assert_eq!(res.payload.as_deref(), Some(payload.as_slice()), "covered: payload");
 }

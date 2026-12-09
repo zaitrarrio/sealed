@@ -220,6 +220,8 @@ export interface DataDecodeResult {
   readonly stats: FusionStats | null;
   /** Fraction of codewords that decoded. */
   readonly codewordFraction: number;
+  /** Codewords recovered only by the CRC-gated deep rung (48 erasures). */
+  readonly deepRecovered: number;
 }
 
 /** Edge class index (cy * EDGE_CLASSES + cx) of every grid cell. */
@@ -289,6 +291,10 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
   let okFraction = 0;
   let decoded: DecodedCodewords | null = null;
   let payload: Uint8Array | null = null;
+  let deepRecovered = 0;
+  // Header CRC gate for the deep erasure rung: a deep-retry codeword is trusted only when the assembled
+  // payload matches the header it was decoded under.
+  const crcCheck = (p: Uint8Array): boolean => headerCrcMatches(candidate.bytes, p);
 
   for (let round = 0; round <= TURBO_ROUNDS; round++) {
     const positions: number[] = [];
@@ -308,7 +314,7 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
         margin[p] = aMargin[i] as number;
       }
       const { stream, conf } = cellsToStreamWithConf(layout, sym, knownMargins(margin, known));
-      return decodeStream(layout, stream, mask, conf, undefined, decoded ?? undefined, maxFailures);
+      return decodeStream(layout, stream, mask, conf, undefined, decoded ?? undefined, maxFailures, crcCheck);
     };
     const ep = vampDetect(
       { n, model: obs.model, y, cells, centroids: obs.centroids, noiseVariance: s2 },
@@ -328,6 +334,7 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     okFraction = result.ok.reduce((a, v) => a + v, 0) / layout.codewords;
     if (result.payload) {
       payload = result.payload;
+      deepRecovered = result.deepRecovered;
       break;
     }
 
@@ -340,8 +347,8 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
       lastStats = { b, m, captures: 1 };
       if (prior && prior.b.length === b.length && prior.m.length === m.length) {
         const fused = fuseStats(prior, lastStats);
-        const out = decodeFromStats(layout, fused, obs.centroids, mask);
-        if (out) return { payload: out, stats: null, codewordFraction: 1 };
+        const out = decodeFromStats(layout, fused, obs.centroids, mask, crcCheck);
+        if (out?.payload) return { payload: out.payload, stats: null, codewordFraction: 1, deepRecovered: out.deepRecovered };
         lastStats = fused;
       }
     }
@@ -359,8 +366,8 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     decoded = { ok: result.ok, stream: result.stream };
     if (gained === 0) break;
   }
-  if (payload) return { payload, stats: null, codewordFraction: 1 };
-  return { payload: null, stats: lastStats, codewordFraction: okFraction };
+  if (payload) return { payload, stats: null, codewordFraction: 1, deepRecovered };
+  return { payload: null, stats: lastStats, codewordFraction: okFraction, deepRecovered: 0 };
 }
 
 function knownMargins(margin: Float32Array, known: Uint8Array): Float32Array {
@@ -413,14 +420,20 @@ export function fuseStats(a: FusionStats, b: FusionStats): FusionStats {
 }
 
 /** Decodes a payload from (fused) sufficient statistics without interference re-estimation. */
-function decodeFromStats(layout: GridLayout, stats: FusionStats, centroids: Float32Array, mask: Uint8Array): Uint8Array | null {
+function decodeFromStats(
+  layout: GridLayout,
+  stats: FusionStats,
+  centroids: Float32Array,
+  mask: Uint8Array,
+  crcCheck?: (payload: Uint8Array) => boolean,
+): StreamDecodeResult | null {
   const used = layout.cellsUsed;
   const classes = cellClasses(layout.n);
   const entryClasses = new Uint8Array(used);
   for (let p = 0; p < used; p++) entryClasses[p] = classes[layout.dataOrder[p] as number] as number;
   const { sym, margin } = detectFromStats(stats.b, stats.m, entryClasses, centroids);
   const { stream, conf } = cellsToStreamWithConf(layout, sym, margin);
-  return decodeStream(layout, stream, mask, conf).payload;
+  return decodeStream(layout, stream, mask, conf, undefined, undefined, Infinity, crcCheck);
 }
 
 /** CRC check of a decoded payload against its header. */

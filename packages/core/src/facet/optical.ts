@@ -28,7 +28,8 @@ import { isTier, planStreamOti } from "./tiers";
 
 const AIRGAP_TTL_SECONDS = 24 * 3600;
 // T0 (QR) by default: every phone and most browsers can read it with the platform's own detector, which keeps
-// up with the stream; the colour-grid tiers need the JavaScript pixel decoder (ADR-0018).
+// up with the stream; the colour-grid tiers use the native grid decoder when the build ships it (ADR-0023),
+// falling back to the JavaScript pixel decoder.
 const DEFAULT_AIRGAP_TIER: Tier = 0;
 const DEFAULT_BROADCAST_TIER: Tier = 0;
 
