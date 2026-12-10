@@ -191,11 +191,18 @@ fn layout_v2_matches_typescript() {
                 .collect::<Vec<_>>(),
             vec![3]
         );
-        assert_eq!(grid_version_for_size(112), Some(1));
-        assert_eq!(grid_version_for_size(144), Some(1));
-        assert_eq!(grid_version_for_size(120), Some(2));
-        assert_eq!(grid_version_for_size(152), Some(2));
-        assert_eq!(grid_version_for_size(100), None);
+        assert_eq!(grid_version_for_size(112, None), Some(1));
+        assert_eq!(grid_version_for_size(144, None), Some(1));
+        assert_eq!(grid_version_for_size(120, None), Some(2));
+        assert_eq!(grid_version_for_size(152, None), Some(2));
+        assert_eq!(grid_version_for_size(100, None), None);
+        // Phase 4: the header version nibble is the authority for v2 vs v3 (same grid sizes).
+        assert_eq!(grid_version_for_size(120, Some(2)), Some(2));
+        assert_eq!(grid_version_for_size(120, Some(3)), Some(3));
+        assert_eq!(grid_version_for_size(152, Some(3)), Some(3));
+        assert_eq!(grid_version_for_size(112, Some(1)), Some(1));
+        assert_eq!(grid_version_for_size(112, Some(3)), None);
+        assert_eq!(grid_version_for_size(120, Some(1)), None);
 
         let l = grid_layout_version(tier(t), 2);
         let e = &v.layout;
@@ -439,8 +446,15 @@ fn header_v2_matches_typescript_bytes() {
         encode_frame_header_version(&h, &payload, 1).unwrap(),
         want_v1
     );
+    // Phase 4: version 3 (AprilTag) encodes — the version nibble is the v2/v3 distinguisher.
+    let v3 = encode_frame_header_version(&h, &payload, 3).expect("v3 header encodes");
+    assert_eq!(v3[0], 0xf3);
+    assert_eq!(v3[1..10], want_v2[1..10]);
+    let parsed_v3 = parse_frame_header(&v3).expect("v3 header parses");
+    assert_eq!(parsed_v3.version, 3);
+    assert_eq!(parsed_v3.stream_id, [1, 2, 3, 4]);
     assert_eq!(
-        encode_frame_header_version(&h, &payload, 3),
+        encode_frame_header_version(&h, &payload, 4),
         Err(HeaderError::VersionOutOfRange)
     );
     assert_eq!(CODEC_VERSION, 2);
@@ -455,9 +469,14 @@ fn header_v2_matches_typescript_bytes() {
         }
     );
     assert_eq!(parse_frame_header(&want_v1).unwrap().version, 1);
-    // Version 3 is rejected, not silently misread.
+    // Version 3 parses (Phase 4): the header nibble carries it, and the receiver — not the parser —
+    // decides whether a v3 frame is acceptable (experiment off ⇒ rejected cleanly, never misdecoded).
+    let mut v3bytes = want_v2;
+    v3bytes[0] = 0xf3;
+    assert_eq!(parse_frame_header(&v3bytes).unwrap().version, 3);
+    // An unknown version (4) is rejected, not silently misread.
     let mut bad = want_v2;
-    bad[0] = 0xf3;
+    bad[0] = 0xf4;
     assert_eq!(parse_frame_header(&bad), None);
 }
 
@@ -656,7 +675,7 @@ fn native_decodes_v2_captures_and_v1_captures() {
                 "tier {tier:?} v2: all four mids attached"
             );
             let luma = det.luma.as_ref().expect("luma plane kept");
-            let h = grid_homography(set, n, luma).expect("v2 homography");
+            let h = grid_homography(set, n, luma, 2).expect("v2 homography");
             for i in 0..4 {
                 let detected = set.mids[i].expect("mid present");
                 let [mx, my] = mid_center_points(n)[i];

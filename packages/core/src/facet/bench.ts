@@ -13,14 +13,99 @@ import { FacetReceiver } from "./receiver";
 import { openOpticalEnvelope, prepareBroadcastStream, type QrStreamOptions } from "./optical";
 import type { FacetSender } from "./sender";
 import { TIERS } from "./tiers";
-import type { RgbaImage, Tier } from "./types";
+import type { ReceiveMetrics, RgbaImage, Tier } from "./types";
 import type { GridFrameDecoder, NativePixelFormat } from "./native";
+import type { DemodKind, LdaMode } from "./demod-lda";
 import { PatchSender, PatchReceiver } from "./patch-stream";
 import { LearnedTransferSender, LearnedTransferReceiver } from "./learned-transfer";
 import { PATCH_PAYLOAD_BYTES, rawToRgba } from "./patch-modem";
 
 const NAME = /^sealed-bench-(\d{1,10})-(\d{1,9})\.bin$/;
-export const BENCHMARK_SIZES = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024] as const;
+
+/** Wall time, independent of the meter clock (which a loopback bench may simulate). */
+function realNow(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+export const BENCHMARK_SIZES = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024, 10 * 1024 * 1024] as const;
+
+/**
+ * Phase 0 receive-path metrics aggregated over a run (Phase 3a Timing bench). Every mean is over the pushes
+ * that produced a measurement; totals and the max are over the whole run. Null means the stage never ran on
+ * that path — the native decoder path, for example, never runs the JavaScript detector, so its stage times
+ * and corner error are null rather than guessed.
+ */
+export interface TimingMetricsSummary {
+  /** Pushes that produced a measurement. */
+  pushes: number;
+  /** Pushes where at least one frame was accepted (the pipeline held the stream). */
+  lockedPushes: number;
+  /** Pushes that accepted two frames at once (dual-code runs). */
+  twoCodePushes: number;
+  /** Most frames accepted in one push. */
+  maxCodesPerPush: number;
+  /** Mean wall time per receive stage, ms (null when the stage never ran). */
+  detectMs: number | null;
+  sampleMs: number | null;
+  rsDecodeMs: number | null;
+  raptorQMs: number | null;
+  /** Mean RMS reprojection error of the fitted homography, px. */
+  cornerErrorPx: number | null;
+  /** Total candidate frames whose header/payload CRC failed after RS decode. */
+  crcFailedTiles: number;
+  /** Longest run of image frames with zero usable grid cells. */
+  maxZeroTileStreak: number;
+  /** Mean code width in sensor pixels per grid cell. */
+  pixelsPerCell: number | null;
+  /** Mean JS decode time per camera frame, ms. */
+  decodeMsPerFrame: number | null;
+}
+
+function emptyMetricsAggregate(): TimingMetricsSummary & {
+  detectSum: number;
+  detectN: number;
+  sampleSum: number;
+  sampleN: number;
+  rsSum: number;
+  rsN: number;
+  rqSum: number;
+  rqN: number;
+  cornerSum: number;
+  cornerN: number;
+  ppcSum: number;
+  ppcN: number;
+  decodeSum: number;
+  decodeN: number;
+} {
+  return {
+    pushes: 0,
+    lockedPushes: 0,
+    twoCodePushes: 0,
+    maxCodesPerPush: 0,
+    detectMs: null,
+    sampleMs: null,
+    rsDecodeMs: null,
+    raptorQMs: null,
+    cornerErrorPx: null,
+    crcFailedTiles: 0,
+    maxZeroTileStreak: 0,
+    pixelsPerCell: null,
+    decodeMsPerFrame: null,
+    detectSum: 0,
+    detectN: 0,
+    sampleSum: 0,
+    sampleN: 0,
+    rsSum: 0,
+    rsN: 0,
+    rqSum: 0,
+    rqN: 0,
+    cornerSum: 0,
+    cornerN: 0,
+    ppcSum: 0,
+    ppcN: 0,
+    decodeSum: 0,
+    decodeN: 0,
+  };
+}
 
 /** Deterministic test bytes (xorshift32 from `seed`). */
 export function benchmarkPayload(seed: number, size: number): Uint8Array {
@@ -56,7 +141,7 @@ export interface BenchmarkStream {
 }
 
 /** The sender side: a looping Broadcast stream of benchmark bytes. Incompressible, so size = bytes on screen. */
-export async function prepareBenchmarkStream(o: { size: number; tier: Tier; seed?: number; qr?: QrStreamOptions }): Promise<BenchmarkStream> {
+export async function prepareBenchmarkStream(o: { size: number; tier: Tier; seed?: number; qr?: QrStreamOptions; apriltag?: boolean }): Promise<BenchmarkStream> {
   const seed = (o.seed ?? Math.floor(Math.random() * 0xffffffff)) >>> 0;
   const data = benchmarkPayload(seed, o.size);
   const qr = { symbolSize: o.qr?.symbolSize ?? TIERS[0].symbolSize, holdRefreshes60: o.qr?.holdRefreshes60 ?? TIERS[0].holdRefreshes60 };
@@ -72,6 +157,7 @@ export async function prepareBenchmarkStream(o: { size: number; tier: Tier; seed
     files: [{ path: benchmarkFileName(seed, o.size), mediaType: "application/octet-stream", size: o.size, data }],
     tier: o.tier,
     ...(o.tier === 0 ? { qr } : {}),
+    ...(o.apriltag === true ? { apriltag: true } : {}),
   });
   return { sender, seed, size: o.size, tier: o.tier, qr };
 }
@@ -107,6 +193,16 @@ export interface BenchmarkReport {
   decodeMsPerFrame: number | null;
   /** Which decoder handled camera frames: the native module (ADR-0023) or the JavaScript one. */
   decoder: "native" | "javascript" | null;
+  /** Phase 0 receive-path instrumentation from the grid receiver (absent on patch/learned runs). */
+  metrics?: ReceiveMetrics;
+  /** Phase 3a: Sealed frames seen by the grid receiver (framesDecoded/framesSeen = codeword success). */
+  framesSeen?: number;
+  /** Phase 3a: fraction of pushes that accepted at least one frame. */
+  lockRate?: number;
+  /** Phase 3a: fraction of seen Sealed frames whose RS codewords all decoded. */
+  codewordSuccess?: number;
+  /** Phase 3a: Phase 0 metrics aggregated over the run (null until a grid push measures). */
+  metricsSummary?: TimingMetricsSummary | null;
   verified: boolean | null;
   error: string | null;
   device?: string;
@@ -114,7 +210,7 @@ export interface BenchmarkReport {
 
 /** Records one receive. Feed it camera frames (`pushImage`) or a platform detector's reads (`pushCode`). */
 export class BenchmarkMeter {
-  private readonly receiver = new FacetReceiver();
+  private readonly receiver: FacetReceiver;
   private readonly patchReceiver = new PatchReceiver();
   private readonly learnedReceiver = new LearnedTransferReceiver();
   private inputs = 0;
@@ -130,26 +226,81 @@ export class BenchmarkMeter {
   private nativeMs: number[] = [];
   /** Meter-clock time the native decoder last returned a frame (null when it never has). */
   private lastNativeFrameAt: number | null = null;
+  /** Phase 3a aggregate of the Phase 0 metrics, accumulated in `track()` (see below). */
+  private readonly metricAgg = emptyMetricsAggregate();
 
-  constructor(private readonly now: () => number = () => (typeof performance !== "undefined" ? performance.now() : Date.now())) {}
+  constructor(opts: (() => number) | { now?: () => number; demod?: DemodKind; ldaMode?: LdaMode; apriltag?: boolean } = {}) {
+    const now = typeof opts === "function" ? opts : (opts.now ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now())));
+    this.now = now;
+    this.receiver = new FacetReceiver({
+      ...(typeof opts !== "function" && opts.demod ? { demod: opts.demod } : {}),
+      ...(typeof opts !== "function" && opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
+      ...(typeof opts !== "function" && opts.apriltag ? { apriltag: true } : {}),
+    });
+  }
+
+  private readonly now: () => number;
+
+  /** Cell classifier for grid tiers (Phase 1b); takes effect on the next frame, on both the JavaScript receiver and the attached native decoder (ABI 3). */
+  setDemod(kind: DemodKind, mode?: LdaMode): void {
+    this.receiver.setDemod(kind, mode);
+    this.native?.setDemod?.(kind);
+  }
+
+  /** AprilTag tracking experiment (Phase 4); takes effect on the next frame, on both the JavaScript receiver and the attached native decoder (ABI 4). */
+  setApriltag(enabled: boolean): void {
+    this.receiver.setApriltag(enabled);
+    this.native?.setApriltag?.(enabled);
+  }
+
+  /** Phase 3a: the run's aggregated Phase 0 metrics, or null until a grid push has measured. */
+  metricsSummary(): TimingMetricsSummary | null {
+    const a = this.metricAgg;
+    if (a.pushes === 0) return null;
+    // Decode time per frame is the active path's cost: the native decoder's push time when attached (the
+    // JavaScript receiver never decodes on that path), else the JavaScript receiver's mean.
+    const nativeDecodeMs =
+      this.native && this.nativeMs.length ? this.nativeMs.reduce((x, y) => x + y, 0) / this.nativeMs.length : null;
+    return {
+      pushes: a.pushes,
+      lockedPushes: a.lockedPushes,
+      twoCodePushes: a.twoCodePushes,
+      maxCodesPerPush: a.maxCodesPerPush,
+      detectMs: a.detectN ? a.detectSum / a.detectN : null,
+      sampleMs: a.sampleN ? a.sampleSum / a.sampleN : null,
+      rsDecodeMs: a.rsN ? a.rsSum / a.rsN : null,
+      raptorQMs: a.rqN ? a.rqSum / a.rqN : null,
+      cornerErrorPx: a.cornerN ? a.cornerSum / a.cornerN : null,
+      crcFailedTiles: a.crcFailedTiles,
+      maxZeroTileStreak: a.maxZeroTileStreak,
+      pixelsPerCell: a.ppcN ? a.ppcSum / a.ppcN : null,
+      decodeMsPerFrame: nativeDecodeMs ?? (a.decodeN ? a.decodeSum / a.decodeN : null),
+    };
+  }
 
   get complete(): boolean {
     return this.completeAt !== null || this.learnedReceiver.complete || this.patchReceiver.complete;
   }
 
   pushCode(content: string | Uint8Array): void {
+    this.inputs++;
     this.track(() => this.receiver.pushQrCode(content, this.now()));
   }
 
   pushImage(image: RgbaImage): void {
     const t0 = this.now();
+    const realT0 = realNow();
     if (this.startedAt === null) this.startedAt = t0;
 
     const native = this.native;
     if (native) {
       this.inputs++;
       const frames = native.push(image);
-      this.nativeMs.push(this.now() - t0);
+      // Decode time is wall time, never the meter clock: the loopback bench runs the meter on a simulated
+      // clock (one display frame per tick), so `this.now() - t0` would read 0 there and the Timing
+      // report's compute-bound goodput would read 0. The receiver's own stage timing already uses real
+      // time (receiver.ts `now()`); the native decoder's must too.
+      this.nativeMs.push(realNow() - realT0);
       if (this.nativeMs.length > 120) this.nativeMs.shift();
       if (frames.length > 0) this.lastNativeFrameAt = t0;
 
@@ -223,13 +374,15 @@ export class BenchmarkMeter {
   /** A raw camera buffer for the native decoder (no RGBA conversion); falls back to `pushImage` semantics without one. */
   pushRaw(data: Uint8Array, width: number, height: number, stride: number, format: NativePixelFormat): void {
     const t0 = this.now();
+    const realT0 = realNow();
     if (this.startedAt === null) this.startedAt = t0;
 
     const native = this.native;
     if (native) {
       this.inputs++;
       const frames = native.pushRaw(data, width, height, stride, format);
-      this.nativeMs.push(this.now() - t0);
+      // Wall time, never the meter clock — see pushImage.
+      this.nativeMs.push(realNow() - realT0);
       if (this.nativeMs.length > 120) this.nativeMs.shift();
       if (frames.length > 0) this.lastNativeFrameAt = t0;
 
@@ -333,12 +486,19 @@ export class BenchmarkMeter {
     }
   }
 
+  /**
+   * One counted grid receive. `inputs` is counted once per entry point (`pushCode`, `pushImage`,
+   * `pushRaw` increment before calling here) — this method must NOT increment it, or every image that
+   * reaches the grid receiver counts twice and the meter's inputs-per-second (and any goodput derived
+   * from the input count) reads 2×. (Found by the Phase 3a Timing bench: 9 sender ticks read as 16 inputs.)
+   */
   private track(push: () => { framesDecoded: number; complete: boolean }): void {
     const t = this.now();
     if (this.startedAt === null) this.startedAt = t;
-    this.inputs++;
     if (this.completeAt !== null) return;
+    const prevDecoded = this.receiver.progress.framesDecoded;
     const p = push();
+    this.accumulateMetrics(p.framesDecoded - prevDecoded);
     if (p.framesDecoded > this.lastValid) {
       this.lastValid = p.framesDecoded;
       if (this.firstValidAt === null) this.firstValidAt = t;
@@ -346,6 +506,60 @@ export class BenchmarkMeter {
     if (p.complete) {
       this.completeAt = t;
       this.finishing = this.verify();
+    }
+  }
+
+  /**
+   * Phase 3a: folds one grid push into the run's Phase 0 aggregate. Lock/two-code counts come from the
+   * frames-accepted delta, so they work on both the JavaScript and the native decoder paths; stage times,
+   * corner error and pixels-per-cell are sampled only when the push measured them (the native path never
+   * runs the JavaScript detector, so its stage means stay null). `crcFailedTiles` is the last frame's count
+   * on a multi-frame (dual) push, so a dual push undercounts it by at most one frame's worth.
+   */
+  private accumulateMetrics(framesAccepted: number): void {
+    const a = this.metricAgg;
+    const m = this.receiver.measure();
+    const mt = m.metrics;
+    a.pushes++;
+    if (framesAccepted >= 1) a.lockedPushes++;
+    if (framesAccepted >= 2) a.twoCodePushes++;
+    if (framesAccepted > a.maxCodesPerPush) a.maxCodesPerPush = framesAccepted;
+    const st = mt.stageTimes;
+    if (st) {
+      if (st.detectMs !== null) {
+        a.detectSum += st.detectMs;
+        a.detectN++;
+      }
+      if (st.sampleMs !== null) {
+        a.sampleSum += st.sampleMs;
+        a.sampleN++;
+      }
+      if (st.rsDecodeMs !== null) {
+        a.rsSum += st.rsDecodeMs;
+        a.rsN++;
+      }
+      if (st.raptorQMs !== null) {
+        a.rqSum += st.raptorQMs;
+        a.rqN++;
+      }
+    }
+    if (mt.cornerErrorPx !== null) {
+      a.cornerSum += mt.cornerErrorPx;
+      a.cornerN++;
+    }
+    if (mt.crcFailedTiles !== null) a.crcFailedTiles += mt.crcFailedTiles;
+    if (mt.zeroTileStreak > a.maxZeroTileStreak) a.maxZeroTileStreak = mt.zeroTileStreak;
+    // Pixels per cell is the active decoder's measurement: the native decoder's on the native path (the
+    // JavaScript receiver never measures it there), else the receiver's.
+    const nativePpc = this.native?.pixelsPerCell;
+    const ppc = nativePpc !== undefined && Number.isFinite(nativePpc) && nativePpc > 0 ? nativePpc : m.pixelsPerCell;
+    if (Number.isFinite(ppc)) {
+      a.ppcSum += ppc;
+      a.ppcN++;
+    }
+    if (Number.isFinite(m.decodeMsPerFrame)) {
+      a.decodeSum += m.decodeMsPerFrame;
+      a.decodeN++;
     }
   }
 
@@ -477,6 +691,7 @@ export class BenchmarkMeter {
                 ? "no-sealed-frames"
                 : "receiving";
     const m = this.receiver.measure();
+    const summary = this.metricsSummary();
     return {
       stage,
       verdict: verdictFor(stage, this.error),
@@ -496,6 +711,11 @@ export class BenchmarkMeter {
       recentLoss: p.recentLoss,
       decodeMsPerFrame: this.native ? (this.nativeMs.length ? Math.round(this.nativeMs.reduce((a, b) => a + b, 0) / this.nativeMs.length) : null) : m.decodeMsPerFrame > 0 ? Math.round(m.decodeMsPerFrame) : null,
       decoder: this.native ? "native" : m.decodeMsPerFrame > 0 ? "javascript" : null,
+      metrics: m.metrics,
+      framesSeen: p.framesSeen,
+      lockRate: summary && summary.pushes > 0 ? summary.lockedPushes / summary.pushes : 0,
+      codewordSuccess: p.framesSeen > 0 ? p.framesDecoded / p.framesSeen : 0,
+      metricsSummary: summary,
       verified: this.verified,
       error: this.error,
     };

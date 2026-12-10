@@ -116,6 +116,14 @@ function PixelCapture({ options, onProgress, onComplete, onError, overlay }: Cap
   const { feed, done, reportError, isLocked, streamInfo } = useDecoder(options, onProgress, onComplete, onError);
   const native = useMemo(() => createGridDecoder([1, 2, 3]), []);
   useEffect(() => () => native?.dispose(), [native]);
+  // Cell classifier (Phase 1b): the user's demod setting reaches the native decoder too.
+  useEffect(() => {
+    native?.setDemod?.(options.demod ?? "sealed");
+  }, [native, options.demod]);
+  // AprilTag tracking experiment (Phase 4): the flag reaches the native decoder too.
+  useEffect(() => {
+    native?.setApriltag?.(options.apriltag ?? false);
+  }, [native, options.apriltag]);
   const onImage = useCallback((image: RgbaImage, at: number) => feed((s) => s.push(image, at)), [feed]);
   const onRaw = useCallback(
     (f: RawFrame, at: number) => feed((s) => pushRawFrame(s, native, f, at)),

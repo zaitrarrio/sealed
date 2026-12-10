@@ -175,8 +175,18 @@ pub const TIERS: [TierSpec; 3] = [
 /// v1 frames, so these sizes stay accepted alongside the v2 ones.
 pub const V1_GRID: [usize; 3] = [112, 112, 144];
 
-/// Codec version of a grid frame from its size alone (v1: 112/144; v2: 120/152). `None` for other sizes.
-pub fn grid_version_for_size(n: usize) -> Option<u8> {
+/// Codec version of a grid frame from its size, with the header version nibble as the authority (Phase 4):
+/// v2 and v3 share the 120/152 sizes, so the size alone identifies v1 only. With a nibble, the two must agree
+/// (v1 <-> 112/144, v2/v3 <-> 120/152); without one, the legacy size-only inference (120/152 -> 2). `None`
+/// for other sizes or a nibble/size mismatch.
+pub fn grid_version_for_size(n: usize, header_version: Option<u8>) -> Option<u8> {
+    if let Some(v) = header_version {
+        return match v {
+            1 if V1_GRID.contains(&n) => Some(1),
+            2 | 3 if TIERS.iter().any(|t| t.grid == n) => Some(v),
+            _ => None,
+        };
+    }
     if V1_GRID.contains(&n) {
         Some(1)
     } else if TIERS.iter().any(|t| t.grid == n) {
@@ -186,7 +196,7 @@ pub fn grid_version_for_size(n: usize) -> Option<u8> {
     }
 }
 
-/// Grid size of a tier under a codec version (1 = v1 layout, 2 = current).
+/// Grid size of a tier under a codec version (1 = v1 layout, 2/3 = current sizes).
 pub fn grid_for(tier: GridTier, version: u8) -> usize {
     if version == 1 {
         V1_GRID[tier as usize - 1]
@@ -205,4 +215,44 @@ pub enum FrameType {
     Descriptor,
     Data,
     End,
+}
+
+/// Wall time per receive stage of the last processed frame, in milliseconds. A bucket is `None` when the
+/// stage did not run in that frame, or cannot be timed on that path — never a guessed number. (On wasm32
+/// there is no clock, so every bucket reads `None`.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReceiveStageTimes {
+    /// Anchor detection (detector scan + homography fit/refine).
+    pub detect_ms: Option<f64>,
+    /// Cell sampling + colour classification (plus the calibration fit on calibration frames).
+    pub sample_ms: Option<f64>,
+    /// Header + data Reed–Solomon decode.
+    pub rs_decode_ms: Option<f64>,
+    /// RaptorQ symbol ingest / block completion. Always `None` here: RaptorQ lives on the JavaScript side.
+    pub raptor_q_ms: Option<f64>,
+}
+
+/// Phase 0 receive-path instrumentation (sealed-tauri transmission port): what the last processed frame
+/// measured, so later phases compare decoders instead of guessing. A field is `None` when the metric is not
+/// measurable in the path that produced the frame. Mirrors `ReceiveMetrics` in
+/// `packages/core/src/facet/types.ts` (`track_source` is `trackSource`, and so on). `pixels_per_cell` and the
+/// capture rate are not duplicated here: the former is `GridDecoder::pixels_per_cell`, the latter is measured
+/// by the caller from push timestamps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReceiveMetrics {
+    /// What the receiver is tracking: 0 = sealed anchor lock, 1 = AprilTag full-frame lock, 2 = AprilTag
+    /// ROI lock, 5 = predicted holdover. `None` when the last frame achieved no lock. 3/4 are tauri-only.
+    pub track_source: Option<u8>,
+    /// RMS reprojection error (px) of the detected anchor centers through the fitted homography; `None` when
+    /// no homography was fitted on the last frame.
+    pub corner_error_px: Option<f64>,
+    /// Candidate frames in the last push whose header/payload CRC failed after RS decode; `None` when no
+    /// candidate was examined. Header strips that fail RS decode never become candidates and are not counted.
+    pub crc_failed_tiles: Option<u32>,
+    /// Cells suspected of glare in the last frame. `None`: the grid path has no saturation detector yet.
+    pub glare_suspect_tiles: Option<u32>,
+    /// Wall time per receive stage for the last processed frame; `None` before any frame is pushed.
+    pub stage_times: Option<ReceiveStageTimes>,
+    /// Consecutive image frames with zero usable grid cells (no observation sampled).
+    pub zero_tile_streak: u32,
 }

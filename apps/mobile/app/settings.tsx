@@ -6,7 +6,7 @@ import { env, validateRelayUrl } from "../src/lib/config";
 import { registerForPush } from "../src/lib/push";
 import { session, useSession } from "../src/lib/session";
 import { nativeAesGcm } from "../src/polyfills";
-import { Button, Field, H2, ListRow, Notice, P, ProtectionBadge, Row, Screen, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
+import { Button, Field, H2, ListRow, Notice, P, ProtectionBadge, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
 
 export default function Settings() {
   const s = useSession();
@@ -110,6 +110,20 @@ export default function Settings() {
           detail="Optical streams flash about 10 times a second. When on (or when the system's Reduce Motion is on), Sealed asks before starting one."
           value={s.settings.reduceMotion ?? false}
           onChange={(v) => void session.updateSettings({ reduceMotion: v })}
+        />
+      </Stack>
+
+      <Stack>
+        <H2>Colour demodulation</H2>
+        <P>How the camera reads the colour of each cell in a grid stream (T1–T3). Sealed is the built-in decoder; LDA learns the colours from frames it has already decoded, which can help under glare or colour cast. It never changes what is sent — only how this phone reads.</P>
+        <Segmented
+          label="Colour demodulation"
+          value={s.settings.demod ?? "sealed"}
+          onChange={(v) => void session.updateSettings({ demod: v })}
+          options={[
+            ["sealed", "Sealed"],
+            ["lda", "LDA"],
+          ]}
         />
       </Stack>
 

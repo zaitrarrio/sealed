@@ -32,7 +32,8 @@ use crate::layout::{
 };
 use crate::palette::srgb_to_linear_8;
 use crate::parallel::{par_rows, parts_for};
-use crate::types::{Homography, LumaPlane, RgbaImage, TIERS, V1_GRID, grid_version_for_size};
+use crate::header::APRILTAG_CODEC_VERSION;
+use crate::types::{Homography, LumaPlane, RgbaImage, TIERS, V1_GRID};
 
 /// A candidate set of the four anchor centers.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +46,22 @@ pub struct CornerSet {
     /// Image positions of the mid-edge lock anchors (top, right, bottom, left); `None` where not found.
     /// Present only on v2 frames; the homography is fitted to the corners plus every mid listed here.
     pub mids: [Option<[f64; 2]>; 4],
+    /// Codec version this set was built for (Phase 4): 0 = unknown (finder set — the version is derived
+    /// from the grid size / header nibble by the caller), 3 = AprilTag set from `corner_sets_from_tags`.
+    pub version: u8,
+    /// AprilTag code of the set (v3 only; 0 = A, 1 = B).
+    pub tag_code: u8,
+    /// Max tag-corner residual (px) of the tag pose fit (v3 only).
+    pub tag_corner_error_px: Option<f64>,
+}
+
+/// A mid-edge anchor cluster as the tag path consumes it: centre, fitted unit, hit weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorCluster {
+    pub x: f64,
+    pub y: f64,
+    pub unit: f64,
+    pub w: f64,
 }
 
 /// Anchor identity: 0–3 = corner (TL, TR, BR, BL), 4 = mid-edge lock anchor (ADR-0025).
@@ -618,6 +635,8 @@ pub struct GridDetector {
     line: LineScratch,
     /// Luma plane of the most recent `detect` call.
     pub luma: Option<LumaPlane>,
+    /// Mid-edge anchor clusters of the most recent `detect` call (the tag path's attachment pool).
+    mid_clusters: Vec<AnchorCluster>,
 }
 
 impl Default for GridDetector {
@@ -634,7 +653,13 @@ impl GridDetector {
             integral: Vec::new(),
             line: LineScratch::new(),
             luma: None,
+            mid_clusters: Vec::new(),
         }
+    }
+
+    /// Mid-edge anchor clusters of the most recent `detect` call (empty before any call).
+    pub fn mid_clusters(&self) -> &[AnchorCluster] {
+        &self.mid_clusters
     }
 
     /// Candidate corner sets of `img`, best first (at most three). Empty when the image is smaller than 32 × 32, its
@@ -791,6 +816,15 @@ impl GridDetector {
             }
             y += 1;
         }
+        self.mid_clusters = mid_clusters
+            .iter()
+            .map(|c| AnchorCluster {
+                x: c.sx / c.w,
+                y: c.sy / c.w,
+                unit: c.su / c.w,
+                w: c.w,
+            })
+            .collect();
         select_corner_sets(&clusters, &mid_clusters)
     }
 
@@ -1024,6 +1058,26 @@ fn attach_mids(
     })
 }
 
+/// Mid-edge anchor attachment over public [`AnchorCluster`]s (the tag path's view of the detector's mid
+/// clusters). Mirrors `attachMids` in `packages/core/src/facet/detect.ts`.
+pub fn attach_mids_from(
+    points: &[[f64; 2]; 4],
+    unit: f64,
+    mids: &[AnchorCluster],
+) -> [Option<[f64; 2]>; 4] {
+    let clusters: Vec<Cluster> = mids
+        .iter()
+        .map(|c| Cluster {
+            id: MID_ID,
+            sx: c.x * c.w,
+            sy: c.y * c.w,
+            su: c.unit * c.w,
+            w: c.w,
+        })
+        .collect();
+    attach_mids(points, unit, &clusters)
+}
+
 fn select_corner_sets(clusters: &[Cluster], mid_clusters: &[Cluster]) -> Vec<CornerSet> {
     let mut per: [Vec<Cluster>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for c in clusters {
@@ -1089,6 +1143,9 @@ fn select_corner_sets(clusters: &[Cluster], mid_clusters: &[Cluster]) -> Vec<Cor
                             unit: u,
                             score: cs.iter().map(|k| k.w).sum(),
                             mids: attach_mids(&pts, u, mid_clusters),
+                            version: 0,
+                            tag_code: 0,
+                            tag_corner_error_px: None,
                         });
                     }
                 }
@@ -1103,13 +1160,42 @@ fn select_corner_sets(clusters: &[Cluster], mid_clusters: &[Cluster]) -> Vec<Cor
             out.push(set);
         }
     }
+    // Rank squarest first, then by hit count (Phase 2 dual-code): a true code is a square up to perspective
+    // foreshortening, while a phantom cross-set borrows corners from two codes — one side spans ~2 code widths
+    // and another ~1, so its sides deviate ≥ ~0.4 from their mean. Score alone cannot separate them (a phantom
+    // reuses the true corners' clusters, so it scores the same), and with the list capped at 4 the second true
+    // code was crowded out by phantoms. The receiver's CRC-continue still rejects any phantom that survives.
     out.sort_by(|x, y| {
-        y.score
-            .partial_cmp(&x.score)
+        side_deviation(&x.points)
+            .partial_cmp(&side_deviation(&y.points))
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                y.score
+                    .partial_cmp(&x.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
     out.truncate(4);
     out
+}
+
+/// Largest relative deviation of a corner set's four sides from their mean (0 for a perfect square).
+fn side_deviation(points: &[[f64; 2]; 4]) -> f64 {
+    let mut sides = [0.0f64; 4];
+    for (i, s) in sides.iter_mut().enumerate() {
+        let p = points[i];
+        let q = points[(i + 1) % 4];
+        *s = js_hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let mean = sides.iter().sum::<f64>() / 4.0;
+    if mean > 0.0 {
+        sides
+            .iter()
+            .map(|&s| (s - mean).abs() / mean)
+            .fold(0.0f64, f64::max)
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// Corner sets derived from the four mid-edge lock anchors (ADR-0025). The mids sit at (N/2, 5), (N−5, N/2),
@@ -1245,6 +1331,9 @@ fn mid_only_sets_for_group(mid_clusters: &[Cluster]) -> Vec<CornerSet> {
             unit: u,
             score,
             mids: [Some(top), Some(right), Some(bottom), Some(left)],
+            version: 0,
+            tag_code: 0,
+            tag_corner_error_px: None,
         });
     }
     out
@@ -1277,13 +1366,14 @@ pub fn anchor_center_points(n: usize) -> [[f64; 2]; 4] {
 }
 
 /// Homography for an N-cell grid from a corner set, refined on the anchors' band edges. `None` if degenerate.
-/// On v2 frames the fit uses the four corners plus every attached mid-edge lock anchor (least squares over
+/// On v2/v3 frames the fit uses the four corners plus every attached mid-edge lock anchor (least squares over
 /// eight points), so each edge's position is measured directly; on v1 frames, or when no mid was found, it is
 /// the four-corner fit as before. Mid anchors are ignored for v1 grid sizes (a spurious mid match must never
-/// bend a v1 or patch-modem frame).
-pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane) -> Option<Homography> {
+/// bend a v1 or patch-modem frame). v3 skips the band-edge `refine_anchors` iterations: tag borders are not
+/// the concentric-anchor band pattern.
+pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane, version: u8) -> Option<Homography> {
     let centers = anchor_center_points(n);
-    let use_mids = grid_version_for_size(n) == Some(2) && set.mids.iter().any(|m| m.is_some());
+    let use_mids = version >= 2 && set.mids.iter().any(|m| m.is_some());
     let fit = |corner_pts: &[[f64; 2]; 4]| -> Option<Homography> {
         if !use_mids {
             return homography_from_4(&centers, corner_pts);
@@ -1300,6 +1390,9 @@ pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane) -> Option<Ho
         homography_from_points(&src, &dst)
     };
     let mut h = fit(&set.points)?;
+    if version == APRILTAG_CODEC_VERSION {
+        return Some(h);
+    }
     for _ in 0..2 {
         let Some(refined) = refine_anchors(&h, n, luma) else {
             break;
@@ -1310,6 +1403,35 @@ pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane) -> Option<Ho
         h = h2;
     }
     Some(h)
+}
+
+/// RMS reprojection error (px) of the detected anchor centers through a fitted homography: the four corners
+/// plus every attached mid-edge anchor on v2 frames (mirrors `grid_homography`'s point set, so a v2 frame's
+/// value is the eight-point fit residual). Measured against the *detected* centers, not the sub-cell-refined
+/// ones the fit passes through — so it also carries the anchor-refinement displacement, and a v1 frame (exact
+/// four-point fit) reads small-but-nonzero rather than zero. `None` when there are no points to check.
+/// Mirrors `homographyCornerError` in `packages/core/src/facet/detect.ts`.
+pub fn homography_corner_error(set: &CornerSet, n: usize, h: &Homography, version: u8) -> Option<f64> {
+    let mut src: Vec<[f64; 2]> = anchor_center_points(n).to_vec();
+    let mut dst: Vec<[f64; 2]> = set.points.to_vec();
+    if version >= 2 {
+        let mids = mid_center_points(n);
+        for (i, m) in set.mids.iter().enumerate() {
+            if let Some(m) = m {
+                src.push(mids[i]);
+                dst.push(*m);
+            }
+        }
+    }
+    if src.is_empty() {
+        return None;
+    }
+    let mut se = 0.0;
+    for (s, d) in src.iter().zip(dst.iter()) {
+        let [u, v] = project(h, s[0], s[1]);
+        se += (u - d[0]).powi(2) + (v - d[1]).powi(2);
+    }
+    Some((se / src.len() as f64).sqrt())
 }
 
 fn mean_luma(h: &Homography, luma: &LumaPlane, cx: f64, cy: f64, r: f64) -> f64 {

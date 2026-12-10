@@ -21,7 +21,11 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const options = useMemo<DecodeSessionOptions>(() => (sink ? { mode: "broadcast", sink } : { mode: "broadcast" }), [sink]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options = useMemo<DecodeSessionOptions>(
+    () => ({ mode: "broadcast", ...(sink ? { sink } : {}), ...(s.settings.demod ? { demod: s.settings.demod } : {}) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sink, s.settings.demod],
+  );
 
   useEffect(() => {
     if (autoStart) setCapturing(true);

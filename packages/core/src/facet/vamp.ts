@@ -230,6 +230,12 @@ export interface VampProblem {
   readonly centroids: Float32Array;
   /** Noise variance per feature component. */
   readonly noiseVariance: number;
+  /**
+   * Optional per-cell LDA colour log-priors ([cell-in-`cells` × K], log p): the denoiser's symbol
+   * costs gain −log p(colour), i.e. the discrete posterior is multiplied by the LDA colour prior.
+   * Shape is decided by LDA; colour only — the joint detector still owns shape.
+   */
+  readonly ldaLogPrior?: Float32Array;
 }
 
 export interface VampOptions {
@@ -385,7 +391,9 @@ export function vampDetect(problem: VampProblem, opts: VampOptions = DEFAULT_VAM
         let dot = 0;
         const xo = sy * 12;
         for (let i = 0; i < 12; i++) dot += (X[xo + i] as number) * (rr[i] as number);
-        const v = 0.5 * g2 * ((xx[sy] as number) - 2 * dot);
+        let v = 0.5 * g2 * ((xx[sy] as number) - 2 * dot);
+        // LDA colour prior (when present): a likely colour lowers the symbol's cost.
+        if (problem.ldaLogPrior) v -= problem.ldaLogPrior[j * K + (sy >> 4)] as number;
         scores[sy] = v;
         if (v < best) {
           second = best;

@@ -3,6 +3,8 @@
  * depend only on these types; the implementation lives alongside in this folder.
  */
 
+import type { TrackSource } from "./tracking";
+
 export type Tier = 0 | 1 | 2 | 3 | 4 | 5;
 
 /** An RGBA image, 4 bytes per pixel, row-major, as produced by canvas getImageData or a camera frame. */
@@ -35,6 +37,12 @@ export interface FrameSender {
   readonly tier: Tier;
   readonly finished: boolean;
   next(): FacetFrame;
+  /**
+   * Two frames of the same stream in one tick (Phase 2 dual-code), when the sender supports it. Each call
+   * advances the symbol schedule, so data frames carry disjoint symbols; calibration/descriptor frames are
+   * identical in both copies. Absent for senders that only emit one code per tick.
+   */
+  nextDual?: () => [FacetFrame, FacetFrame];
   render(frame: FacetFrame, sizePx: number): RgbaImage;
   qrModules(frame: FacetFrame): { size: number; modules: Uint8Array } | null;
   qrText(frame: FacetFrame): string | null;
@@ -91,5 +99,61 @@ export interface CapabilityMeasurement {
   captureFps: number;
   /** Code width in sensor pixels divided by grid cells, measured from detected anchors. */
   pixelsPerCell: number;
+  /**
+   * Pixels per cell of each code decoded in the last push (Phase 2 dual-code): one entry per set that decoded.
+   * Empty when the last push decoded nothing. `pixelsPerCell` above is the best (largest) entry, which is the
+   * code the tier choice should be made against.
+   */
+  pixelsPerCellList?: number[];
   decodeMsPerFrame: number;
+  /** Phase 0 receive-path instrumentation (sealed-tauri transmission port); see `ReceiveMetrics`. */
+  metrics: ReceiveMetrics;
+}
+
+/**
+ * Wall time per receive stage of the last processed frame, in milliseconds. A bucket is null when the stage
+ * did not run in that frame, or cannot be timed on that path — never a guessed number.
+ */
+export interface ReceiveStageTimes {
+  /** Anchor detection (detector scan + homography fit/refine). */
+  detectMs: number | null;
+  /** Cell sampling + colour classification (plus the calibration fit on calibration frames). */
+  sampleMs: number | null;
+  /** Header + data Reed–Solomon decode. */
+  rsDecodeMs: number | null;
+  /** RaptorQ symbol ingest / block completion. */
+  raptorQMs: number | null;
+}
+
+/**
+ * Phase 0 receive-path instrumentation (sealed-tauri transmission port): what the last processed frame
+ * measured, so later phases compare decoders instead of guessing. A field is null when the metric is not
+ * measurable in the path that produced the frame. `pixelsPerCell` and `captureFps` live on
+ * `CapabilityMeasurement` itself.
+ */
+export interface ReceiveMetrics {
+  /**
+   * What the receiver is tracking (Phase 4 `TrackSource`): 0 = sealed anchor lock, 1 = AprilTag full-frame
+   * lock, 2 = AprilTag ROI lock, 5 = predicted holdover (no lock this frame). Null when the last frame
+   * achieved no lock. 3/4 are tauri-only (finder track / finder full search).
+   */
+  trackSource: TrackSource | null;
+  /**
+   * RMS reprojection error (px) of the detected anchor centers through the fitted homography — the four
+   * corners plus every attached mid-edge anchor on v2 frames. Null when no homography was fitted on the last
+   * frame. (With four points the fit is exact through the refined anchors, so a v1 frame reads the sub-cell
+   * anchor-refinement displacement, not zero.)
+   */
+  cornerErrorPx: number | null;
+  /**
+   * Candidate frames in the last push whose header/payload CRC failed after RS decode; null when no candidate
+   * was examined. Header strips that fail RS decode never become candidates and are not counted.
+   */
+  crcFailedTiles: number | null;
+  /** Cells suspected of glare in the last frame. Null: the grid path has no saturation detector yet. */
+  glareSuspectTiles: number | null;
+  /** Wall time per receive stage for the last processed frame; null before any frame is pushed. */
+  stageTimes: ReceiveStageTimes | null;
+  /** Consecutive image frames with zero usable grid cells (no observation sampled). Code and frame-bytes pushes leave it unchanged. */
+  zeroTileStreak: number;
 }

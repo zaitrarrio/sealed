@@ -21,10 +21,15 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "fixtures:grid": "esbuild bench/grid-fixtures.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/grid-fixtures.mjs --log-level=warning && node dist/bench/grid-fixtures.mjs",
+    "fixtures:dual": "esbuild bench/dual-fixture.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/dual-fixture.mjs --log-level=warning && node dist/bench/dual-fixture.mjs",
     "bench:profile": "esbuild bench/profile-grid.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/profile-grid.mjs --log-level=warning && node dist/bench/profile-grid.mjs",
     "bench": "esbuild bench/optical.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/optical.mjs --log-level=warning && node dist/bench/optical.mjs",
     "bench:sweep": "esbuild bench/optical-sweep.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/optical-sweep.mjs --log-level=warning && node dist/bench/optical-sweep.mjs",
-    "bench:learned": "esbuild bench/learned.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/learned.mjs --log-level=warning && node dist/bench/learned.mjs"
+    "bench:learned": "esbuild bench/learned.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/learned.mjs --log-level=warning && node dist/bench/learned.mjs",
+    "bench:demod-lda": "esbuild bench/demod-lda-ab.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/demod-lda-ab.mjs --log-level=warning && node dist/bench/demod-lda-ab.mjs",
+    "bench:timing": "esbuild bench/timing-bench.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/timing-bench.mjs --log-level=warning && node dist/bench/timing-bench.mjs",
+    "bench:record-decode": "esbuild bench/record-decode-probe.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/record-decode-probe.mjs --log-level=warning && node dist/bench/record-decode-probe.mjs",
+    "bench:frame-convert": "esbuild bench/frame-convert-probe.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/frame-convert-probe.mjs --log-level=warning && node dist/bench/frame-convert-probe.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

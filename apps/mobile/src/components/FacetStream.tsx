@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, PixelRatio, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSharedValue, type SharedValue } from "react-native-reanimated";
 import { useAppActive } from "../lib/app-state";
-import { FrameScheduler, layoutCodes, streamSizePx, type CodeSlot } from "../lib/frame-scheduler";
+import { FrameScheduler, dualGridSlots, layoutCodes, streamSizePx, type CodeSlot } from "../lib/frame-scheduler";
 import { Button, Card, H2, P, Row, fonts } from "../ui/kit";
 
 /**
@@ -72,6 +72,7 @@ export function FacetStream({
   caption,
   reduceMotion,
   codesPerScreen = 1,
+  dualCode = false,
 }: {
   sender: FrameSender;
   onStop: () => void;
@@ -79,6 +80,11 @@ export function FacetStream({
   reduceMotion?: boolean;
   /** QR streams only: codes drawn side by side, each a different frame (1, 2 or 4). */
   codesPerScreen?: number;
+  /**
+   * Grid streams only (Phase 2 dual-code): show two frames of the same stream side by side. Only engages
+   * when the sender supports `nextDual` and the display passes the dual-placement gate; otherwise one code.
+   */
+  dualCode?: boolean;
 }) {
   const [confirmed, setConfirmed] = useState<boolean | null>(reduceMotion ? false : null);
   useEffect(() => {
@@ -103,7 +109,7 @@ export function FacetStream({
     );
   }
   const codes = sender.tier === 0 ? Math.max(1, Math.min(MAX_CODES_PER_SCREEN, Math.floor(codesPerScreen))) : 1;
-  return <Stage sender={sender} onStop={onStop} codes={codes} {...(caption ? { caption } : {})} />;
+  return <Stage sender={sender} onStop={onStop} codes={codes} dualCode={dualCode} {...(caption ? { caption } : {})} />;
 }
 
 interface Stats {
@@ -115,7 +121,7 @@ interface Stats {
   finished: boolean;
 }
 
-function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop: () => void; caption?: string; codes: number }) {
+function Stage({ sender, onStop, caption, codes, dualCode }: { sender: FrameSender; onStop: () => void; caption?: string; codes: number; dualCode: boolean }) {
   useKeepAwake("sealed-facet-stream");
   const { width, height } = useWindowDimensions();
   const active = useAppActive();
@@ -126,10 +132,25 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
   // Area for the codes: full width, most of the height (the HUD sits below).
   const areaW = Math.floor(width - 16);
   const areaH = Math.floor(height * 0.72);
-  const slots = useMemo(() => (vector ? layoutCodes(codes, areaW, areaH, 8) : [{ x: 0, y: 0, side: streamSizePx(width, height * 0.8, 1, 8) }]), [vector, codes, areaW, areaH, width, height]);
-  const canvasW = vector ? areaW : (slots[0]?.side ?? 0);
-  const canvasH = vector ? Math.max(...slots.map((s) => s.y + s.side), 0) : (slots[0]?.side ?? 0);
-  const renderPx = Math.min(MAX_RENDER_PX, streamSizePx(width, height * 0.8, dpr, 8));
+  // Dual-code grid (Phase 2): two slots sized by the placement gate, or null when two codes do not fit —
+  // the stream then falls back to one code. QR streams never take this path (they use layoutCodes above).
+  const dualSlots = useMemo(
+    () =>
+      !vector && dualCode && sender.nextDual && (sender.tier === 1 || sender.tier === 2 || sender.tier === 3)
+        ? dualGridSlots(sender.tier, areaW, areaH, dpr)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vector, dualCode, sender, areaW, areaH, dpr],
+  );
+  const slots = useMemo(
+    () => (dualSlots ?? (vector ? layoutCodes(codes, areaW, areaH, 8) : [{ x: 0, y: 0, side: streamSizePx(width, height * 0.8, 1, 8) }])),
+    [dualSlots, vector, codes, areaW, areaH, width, height],
+  );
+  const canvasW = vector ? areaW : Math.max(...slots.map((s) => s.x + s.side), 0);
+  const canvasH = vector ? Math.max(...slots.map((s) => s.y + s.side), 0) : Math.max(...slots.map((s) => s.y + s.side), 0);
+  // Dual codes render at exactly their placement scale (slot side in device pixels); a single code keeps the
+  // 1024 px cap. Capping a dual code would drop it below the scale the gate validated.
+  const renderPx = dualSlots ? Math.round((slots[0]?.side ?? 0) * dpr) : Math.min(MAX_RENDER_PX, streamSizePx(width, height * 0.8, dpr, 8));
 
   // Fixed number of hooks: one path per possible code, plus the grid image.
   const empty = useMemo(() => Skia.Path.Make(), []);
@@ -139,6 +160,8 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
   const p3 = useSharedValue<SkPath>(empty);
   const paths: SharedValue<SkPath>[] = [p0, p1, p2, p3];
   const image = useSharedValue<SkImage | null>(null);
+  /** Second code of a dual-code pair (Phase 2); null for single-code streams. */
+  const image2 = useSharedValue<SkImage | null>(null);
   // Recently shown images: the UI thread may still be drawing the previous one, so an image is disposed only
   // after two newer frames have replaced it.
   const recent = useRef<SkImage[]>([]);
@@ -169,15 +192,21 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
     let shownAtStats = 0;
     let drawMs = 0;
 
-    /** Encodes the next batch: one frame per slot, all with the first frame's hold. */
-    const prepare = (): { hold: number; paths: SkPath[]; image: SkImage | null } | null => {
+    /** Encodes the next batch: one frame per slot, all with the first frame's hold. Dual-code grid streams take one `nextDual` pair instead of two `next` calls — the pair advances the same schedule, so the two codes carry disjoint symbols. */
+    const prepare = (): { hold: number; paths: SkPath[]; image: SkImage | null; image2: SkImage | null } | null => {
       if (sender.finished) return null;
       const t0 = performance.now();
-      const frames: FacetFrame[] = [];
-      for (let i = 0; i < slots.length && !sender.finished; i++) frames.push(sender.next());
+      let frames: FacetFrame[];
+      if (!vector && dualSlots && sender.nextDual) {
+        const pair = sender.nextDual();
+        frames = [pair[0], pair[1]];
+      } else {
+        frames = [];
+        for (let i = 0; i < slots.length && !sender.finished; i++) frames.push(sender.next());
+      }
       const first = frames[0];
       if (!first) return null;
-      let batch: { hold: number; paths: SkPath[]; image: SkImage | null };
+      let batch: { hold: number; paths: SkPath[]; image: SkImage | null; image2: SkImage | null };
       if (vector) {
         const ps: SkPath[] = [];
         frames.forEach((f, i) => {
@@ -185,15 +214,18 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
           const slot = slots[i];
           if (m && slot) ps.push(qrPath(m, slot, dpr));
         });
-        batch = { hold: first.holdRefreshes, paths: ps, image: null };
+        batch = { hold: first.holdRefreshes, paths: ps, image: null, image2: null };
+      } else if (dualSlots && frames.length === 2) {
+        const second = frames[1] as FacetFrame;
+        batch = { hold: first.holdRefreshes, paths: [], image: toSkImage(sender.render(first, renderPx)), image2: toSkImage(sender.render(second, renderPx)) };
       } else {
-        batch = { hold: first.holdRefreshes, paths: [], image: toSkImage(sender.render(first, renderPx)) };
+        batch = { hold: first.holdRefreshes, paths: [], image: toSkImage(sender.render(first, renderPx)), image2: null };
       }
       drawMs = drawMs * 0.8 + (performance.now() - t0) * 0.2;
       return batch;
     };
 
-    const show = (b: { paths: SkPath[]; image: SkImage | null }) => {
+    const show = (b: { paths: SkPath[]; image: SkImage | null; image2: SkImage | null }) => {
       if (vector) {
         paths.forEach((sv, i) => {
           sv.value = b.paths[i] ?? empty;
@@ -201,6 +233,8 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
       } else {
         image.value = b.image;
         if (b.image) recent.current.push(b.image);
+        image2.value = b.image2;
+        if (b.image2) recent.current.push(b.image2);
         while (recent.current.length > 3) recent.current.shift()?.dispose();
       }
     };
@@ -234,6 +268,7 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
   useEffect(
     () => () => {
       image.value = null;
+      image2.value = null;
       for (const sv of paths) sv.value = empty;
       // Leave the last frames to the garbage collector: the canvas may still reference them while unmounting.
       recent.current = [];
@@ -251,6 +286,11 @@ function Stage({ sender, onStop, caption, codes }: { sender: FrameSender; onStop
           slots.map((slot, i) => (
             <Rect key={`bg-${i}`} x={slot.x} y={slot.y} width={slot.side} height={slot.side} color="#FFFFFF" />
           ))
+        ) : dualSlots ? (
+          <>
+            <Image image={image} x={slots[0]?.x ?? 0} y={slots[0]?.y ?? 0} width={slots[0]?.side ?? 0} height={slots[0]?.side ?? 0} fit="fill" sampling={{ filter: FilterMode.Nearest, mipmap: MipmapMode.None }} />
+            <Image image={image2} x={slots[1]?.x ?? 0} y={slots[1]?.y ?? 0} width={slots[1]?.side ?? 0} height={slots[1]?.side ?? 0} fit="fill" sampling={{ filter: FilterMode.Nearest, mipmap: MipmapMode.None }} />
+          </>
         ) : (
           <Image image={image} x={0} y={0} width={canvasW} height={canvasH} fit="fill" sampling={{ filter: FilterMode.Nearest, mipmap: MipmapMode.None }} />
         )}

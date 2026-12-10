@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use crate::header::{CRC_PAYLOAD_BYTES, HEADER_BITS, frame_type_index, header_strip_bits, js_cmp};
 use crate::layout::{
-    CellKind, GridLayout, calibration_layout_version, cells_to_stream, stream_to_cells,
+    CellKind, GridLayout, calibration_layout_tagged, cells_to_stream, stream_to_cells,
 };
 use crate::parallel::{par_rows, parts_for, worker_count};
 use crate::random::{SeedPart, Xorshift32, seed_from};
@@ -205,7 +205,7 @@ pub fn data_picture(
 /// The cell picture of a calibration frame: palette × shape tiling plus gray ramps.
 pub fn calibration_picture(layout: &GridLayout, header: &[u8]) -> Option<Vec<i16>> {
     let mut pic = frame(layout, header)?;
-    let cal = calibration_layout_version(layout.tier, layout.version);
+    let cal = calibration_layout_tagged(layout.tier, layout.version, layout.tag_code);
     for (i, p) in pic.iter_mut().enumerate() {
         let s = cal.symbols[i];
         let r = cal.ramp[i];

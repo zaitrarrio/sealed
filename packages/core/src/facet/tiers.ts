@@ -4,8 +4,9 @@
  * Every number here is part of the wire contract for codec version 2: grid size, bits per cell, symbol size T
  * and the RS(255,207) codeword count per frame must agree between sender and receiver. Codec v1 grids were
  * 112/112/144 cells with corner anchors only; v2 grids are 120/120/152 cells with corner anchors plus a 6 × 6
- * mid-edge anchor on each edge (ADR-0025). The grid size alone identifies the codec version, so a v1 frame is
- * never mistaken for a v2 frame (see `V1_GRID` / `gridVersionForSize`).
+ * mid-edge anchor on each edge (ADR-0025). The grid size alone identifies v1 (112/144) but not v2 vs v3: v3
+ * (Phase 4 experiment) reuses the v2 sizes with AprilTag corners, so the header version nibble is the
+ * authority for 120/152 (see `gridVersionForSize`).
  */
 import { planOti, type Oti } from "../fec/index";
 import type { CapabilityMeasurement, Tier } from "./types";
@@ -51,8 +52,19 @@ export type GridTier = 1 | 2 | 3;
 /** Codec v1 grid sizes (ADR-0025): v1 frames have corner anchors only and no mid-edge anchors. */
 export const V1_GRID: Record<GridTier, number> = { 1: 112, 2: 112, 3: 144 };
 
-/** Codec version of a grid frame from its size alone (v1: 112/144; v2: 120/152). Null for other sizes. */
-export function gridVersionForSize(n: number): 1 | 2 | null {
+/**
+ * Codec version of a grid frame. The header version nibble is the authority: pass the decoded header's
+ * version and the size only checks compatibility (v1 with 112/144, v2 or v3 with 120/152 — the size alone
+ * cannot tell v2 from v3). Without a nibble this is the pre-header inference the detector uses (120/152 → 2,
+ * 112/144 → 1); callers that already hold a header must pass its version. Null for an incompatible pair or
+ * an unknown size.
+ */
+export function gridVersionForSize(n: number, headerVersion?: number): 1 | 2 | 3 | null {
+  if (headerVersion !== undefined) {
+    if (headerVersion === 1) return n === V1_GRID[1] || n === V1_GRID[3] ? 1 : null;
+    if (headerVersion === 2 || headerVersion === 3) return n === TIERS[1].grid || n === TIERS[3].grid ? (headerVersion as 2 | 3) : null;
+    return null;
+  }
   if (n === V1_GRID[1] || n === V1_GRID[3]) return 1;
   if (n === TIERS[1].grid || n === TIERS[3].grid) return 2;
   return null;

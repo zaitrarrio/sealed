@@ -2,9 +2,50 @@
  * Facet optical codec (spec §7) and the optical transfer flows (spec §6.5–6.6).
  */
 export * from "./types";
-export { DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type TierSpec, type TierRequirement } from "./tiers";
+export { DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, gridVersionForSize, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type TierSpec, type TierRequirement } from "./tiers";
+export { APRILTAG_CODEC_VERSION, CODEC_VERSION } from "./header";
+export {
+  ALL_IDS,
+  BIT_X,
+  BIT_Y,
+  CODEWORDS,
+  CODE_A_IDS,
+  CODE_B_IDS,
+  MAX_HAMMING,
+  TAG_SIZE,
+  codeForId,
+  codewordFor,
+  cornerForId,
+  cornerSetsFromTags,
+  detectTags,
+  detectTagsSeeded,
+  detectTagsUpscaled,
+  tagDark,
+  tagIdFor,
+  type Roi,
+  type TagDetection,
+} from "./apriltag";
+export {
+  LOCK_HOLD_FRAMES,
+  PosePredictor,
+  SETTLE_FRAMES,
+  SETTLE_TOL_MODULES,
+  TrackSource,
+  TrackingState,
+  VELOCITY_CLAMP,
+  VELOCITY_EMA,
+  VELOCITY_HISTORY,
+  ZERO_TILE_LIMIT,
+  fitTagPose,
+  isTagSource,
+  roiForPose,
+  tagsInRoi,
+  trackSourceFromCode,
+} from "./tracking";
 export { FacetSender, type FacetSenderOptions } from "./sender";
 export { FacetReceiver, type FacetReceiverOptions } from "./receiver";
+export { LdaDemod, cellCentres, cellNeighbours, ldaColourLogPrior, ldaIdeal, ldaRefs, parseDemodKind, parseLdaMode, type DemodKind, type LdaClassification, type LdaMode } from "./demod-lda";
+export { type DemodOptions } from "./decode";
 export {
   createReverseKeyOffer,
   prepareAirgapStream,
@@ -31,9 +72,101 @@ export {
   type BenchmarkReport,
   type BenchmarkStage,
   type BenchmarkStream,
+  type TimingMetricsSummary,
 } from "./bench";
+export {
+  FrameRecorder,
+  RECORD_CAP_BYTES_NATIVE,
+  RECORD_CAP_BYTES_WEB,
+  decodeRecording,
+  formatRecordingStats,
+  recordCapBytes,
+  type RecordDecodeOptions,
+  type RecordDecodeResult,
+  type RecordedFrame,
+  type RecorderStats,
+} from "./record-decode";
+export {
+  DWELL_COPIES,
+  MIN_DWELL_FRAMES,
+  TIMING_CHANNELS,
+  TIMING_CHANNEL_LABELS,
+  TIMING_CONFIGS,
+  TIMING_DISPLAY_RATES,
+  TIMING_PAYLOADS,
+  TIMING_TIERS,
+  dwellFrames,
+  emptyTimingMetricsSummary,
+  formatTimingReport,
+  formatTimingRun,
+  goodputBps,
+  measureElapsed,
+  summarizeTimingRun,
+  timingReportFromBenchmark,
+  type TimingChannelId,
+  type TimingConfig,
+  type TimingRunInput,
+  type TimingRunResult,
+  type TimingTier,
+} from "./timing-bench";
 export { BrightnessGate, LossEstimator, RATE_LADDER, ReceiverRateController, TORCH_DONE_MS, TORCH_GAP_MS, TORCH_PULSE_MS, TorchDecoder, TorchPlayer, adaptQrRate, rateIndex, torchSchedule, type QrRate, type TorchMessage, type TorchStep } from "./backchannel";
+export {
+  MONITOR_AUDIT_CAPACITY,
+  MONITOR_CONTROL_PER_MINUTE,
+  MONITOR_MAX_AGE_SECONDS,
+  MONITOR_MAX_BODY_CHARS,
+  MONITOR_MAX_ENVELOPE_BYTES,
+  MONITOR_PATCH_KEYS,
+  MONITOR_PRESETS,
+  MONITOR_PROTOCOL_VERSION,
+  MONITOR_TELEMETRY_PER_SECOND,
+  MonitorAuditLog,
+  MonitorRateLimiter,
+  MonitorSession,
+  decodeMonitorEnvelope,
+  encodeMonitorEnvelope,
+  isMonitorEnvelope,
+  isSessionId,
+  monitorModeForTier,
+  monitorPreset,
+  parseMonitorBody,
+  parseMonitorMessage,
+  telemetryFromBenchmarkReport,
+  timingSummaryFromBenchmarkReport,
+  validateMonitorPatch,
+  type MonitorAuditEntry,
+  type MonitorAuditKind,
+  type MonitorCommandKind,
+  type MonitorConfigPatch,
+  type MonitorDecoder,
+  type MonitorEnvelope,
+  type MonitorInboundOutcome,
+  type MonitorMessage,
+  type MonitorMode,
+  type MonitorPatchResult,
+  type MonitorPeerIdentity,
+  type MonitorPreset,
+  type MonitorRole,
+  type MonitorSessionOptions,
+  type MonitorTelemetry,
+  type MonitorTimingSummary,
+} from "./monitor";
 export { BACKGROUND as FACET_BACKGROUND, PALETTE_8 as FACET_PALETTE } from "./palette";
+export {
+  MIN_PX_PER_MODULE,
+  integerScale,
+  dualPlacement,
+  dualSideModules,
+  dualPlacementForTier,
+  dualReceiverPxPerCell,
+  dualReceiverFeasible,
+  dualFeasible,
+  dualBlockedReason,
+  composeDual,
+  DUAL_CAPTURE_LONG_SIDE,
+  type DualPlacement,
+  type DualDecoderPath,
+} from "./dual";
 export { NATIVE_ABI_VERSION, NativeGridDecoder, loadNativeDecoder, type GridFrameDecoder, type NativeDecoderFactory, type NativeExports, type NativePixelFormat } from "./native";
 export {
   PATCH_GRID_N,
@@ -74,7 +207,12 @@ export {
   type RateLedgerResult,
 } from "./identifiability";
 export {
+  OPTICAL_CHANNEL_PRESETS,
+  OPTICAL_CHANNEL_PRESET_LABELS,
   OpticalChannelSimulator,
+  resolveOpticalChannelPreset,
+  type OpticalChannelPreset,
+  type OpticalChannelPresetId,
   type OpticalSimulatorOptions,
   type SimulatedCapture,
 } from "./optical-channel-sim";

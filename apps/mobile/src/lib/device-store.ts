@@ -31,6 +31,38 @@ export interface Settings {
   opticalMeasurement?: { captureFps: number; decodeMsPerFrame: number; at: number };
   /** How this phone draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
+  /**
+   * Dual-code grid sending (Phase 2): show two frames of one stream side by side in the Benchmark's grid
+   * streams. Persisted, default off; only engages when the display passes the dual-placement gate.
+   */
+  dualCode?: boolean;
+  /**
+   * Colour demodulator for grid tiers T1–T3 (Phase 1b): `sealed` is the built-in VAMP-only
+   * decoder; `lda` is the ported tauri LDA colour demodulator, which learns from decoded frames.
+   * Absent means `sealed`. Defaults to `sealed` unless bench numbers justify `lda` for T1/T2.
+   */
+  demod?: "sealed" | "lda";
+  /**
+   * Timing bench mode (Phase 3a, the acceptance gate): when on, the Benchmark screen offers the fixed
+   * Timing configs (grid tiers T1–T3 at 1 MB and 10 MB) and the filming phone's report shows the timing
+   * numbers — lock rate, codeword success, efficiency, wall time, goodput and projected goodput at
+   * 10/15/20/30 fps. Persisted, default off.
+   */
+  timingBench?: boolean;
+  /**
+   * Record-then-decode diagnostic (Phase 3c): when on, the Benchmark's grid filming records raw camera
+   * frames into a byte-capped ring buffer (300 MB on this phone) for offline re-decode. Persisted,
+   * default off; recordings are local-only and never uploaded.
+   */
+  recordDecode?: boolean;
+  /**
+   * AprilTag tracking experiment (Phase 4, opt-in, default off): when on, grid senders paint tag36h11
+   * corners (v3) and the receiver locks them with the ported tauri AprilTag tracker (pose prediction,
+   * ROI, 5-frame holdover). The sealed tracker stays the default; this only engages when the other side
+   * advertised v3 too. Exposed ONLY on the Benchmark (developer/Test-Mode) screen, never main settings.
+   * Persisted, default off.
+   */
+  experimentalApriltagTracking?: boolean;
 }
 
 export function defaultDeviceLabel(): string {

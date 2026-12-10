@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define SEALED_FACET_ABI_VERSION 2u
+#define SEALED_FACET_ABI_VERSION 4u
 
 /* Pixel layouts for facet_decoder_push_format. */
 #define SEALED_FACET_RGBA8 0u
@@ -42,6 +42,10 @@ uint32_t facet_decoder_frame_len(const facet_decoder *dec, uint32_t i);
 /* Copies frame i (header ∥ payload) into out, at most cap bytes; returns the bytes copied. */
 uint32_t facet_decoder_frame_copy(const facet_decoder *dec, uint32_t i, uint8_t *out, uint32_t cap);
 float facet_decoder_pixels_per_cell(const facet_decoder *dec);
+/* Cell classifier for grid tiers (ABI 3): 0 sealed (VAMP only), 1 LDA colour demod. */
+void facet_decoder_set_demod(facet_decoder *dec, uint32_t kind);
+/* AprilTag tracking experiment (ABI 4, opt-in, default off): 0 off, nonzero on. */
+void facet_decoder_set_apriltag(facet_decoder *dec, uint32_t enabled);
 
 #ifdef __cplusplus
 }

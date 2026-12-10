@@ -46,7 +46,10 @@ export default function ReceiveOffline() {
   // One offer per tier choice: the nonce shown in the code must be the one kept for the safety code.
   useEffect(() => {
     if (!s.keys || capturing) return;
-    const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier);
+    const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
+      // Phase 4: advertise v3 only when the experiment is on (and only for grid tiers).
+      apriltag: (s.settings.experimentalApriltagTracking ?? false) && tier !== 0,
+    });
     setOffer({ ...o, tier });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.keys, tier]);
@@ -54,7 +57,7 @@ export default function ReceiveOffline() {
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, capturing]); // eslint-disable-line react-hooks/exhaustive-deps
-  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys && sink ? { mode: "airgap", airgap: { device: s.keys, nonce: offer.nonce }, sink } : null), [offer, s.keys, sink]);
+  const options = useMemo<DecodeSessionOptions | null>(() => (offer && s.keys && sink ? { mode: "airgap", airgap: { device: s.keys, nonce: offer.nonce }, sink, apriltag: s.settings.experimentalApriltagTracking ?? false } : null), [offer, s.keys, sink]);
 
   const rememberPixelSpeed = () => {
     const m = lastUpdate.current?.measurement;

@@ -13,8 +13,10 @@
 #![deny(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
 
+pub mod apriltag;
 pub mod calibrate;
 pub mod decode;
+pub mod demod_lda;
 pub mod detect;
 pub mod equalize;
 pub mod ffi;
@@ -25,6 +27,7 @@ pub mod header;
 pub mod homography;
 pub mod layout;
 pub mod model;
+pub mod monitor;
 pub mod palette;
 mod parallel;
 pub mod learned_modem;
@@ -34,5 +37,6 @@ pub mod receiver;
 pub mod refine;
 pub mod rs;
 pub mod sample;
+pub mod tracking;
 pub mod types;
 pub mod vamp;

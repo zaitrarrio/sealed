@@ -19,6 +19,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::calibrate::{ChannelCalibration, WHITE_EXCESS, correct_features, set_source};
+use crate::demod_lda::{LdaDemod, cell_centres, lda_colour_log_prior, lda_ideal};
 use crate::equalize::detect_from_stats;
 use crate::glyphs::mean_fill;
 use crate::grid::{
@@ -34,6 +35,7 @@ use crate::model::{
     EDGE_CLASSES, ResponseModel, SourceGrid, edge_class, new_source_grid, predict_features,
     predict_features_into, response_model, spread_grams,
 };
+use crate::palette::palette_excess;
 use crate::sample::sample_cells;
 use crate::types::{GridTier, Homography, RgbaImage};
 use crate::vamp::{VampOptions, VampProblem, vamp_detect};
@@ -376,12 +378,57 @@ fn cell_from_decoded_codewords(p: usize, layout: &GridLayout, ok: &[u8]) -> bool
     (first..=last).all(|j| ok[j % c_n] != 0)
 }
 
+/// Which cell classifier the receiver uses (Phase 1b). `Sealed` is the existing VAMP-only path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum DemodKind {
+    #[default]
+    Sealed = 0,
+    Lda = 1,
+}
+
+impl DemodKind {
+    pub fn from_u8(id: u8) -> Self {
+        match id {
+            1 => Self::Lda,
+            _ => Self::Sealed,
+        }
+    }
+}
+
+/// How LDA feeds the joint detector: colour log-priors on VAMP's denoiser (`Priors`, default)
+/// or LDA-corrected residual features (`Features`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LdaMode {
+    #[default]
+    Priors,
+    Features,
+}
+
+/// Stateful LDA demodulation for one decode call: the receiver owns one `LdaDemod` per tier
+/// so decision-directed learning accumulates across frames.
+pub struct DemodConfig<'a> {
+    pub kind: DemodKind,
+    pub mode: LdaMode,
+    pub lda: &'a mut LdaDemod,
+}
+
 /// Decodes the data region of a frame (data, descriptor or end) under `candidate.header`. `prior` holds
 /// fusion statistics from earlier failed captures of the same frame.
 pub fn decode_data(
     obs: &Observation,
     candidate: &HeaderCandidate,
     prior: Option<&FusionStats>,
+) -> DataDecodeResult {
+    decode_data_demod(obs, candidate, prior, None)
+}
+
+/// `decode_data` with an optional LDA demodulator (Phase 1b).
+pub fn decode_data_demod(
+    obs: &Observation,
+    candidate: &HeaderCandidate,
+    prior: Option<&FusionStats>,
+    mut demod: Option<&mut DemodConfig<'_>>,
 ) -> DataDecodeResult {
     let layout = obs.layout;
     let n = layout.n;
@@ -448,6 +495,27 @@ pub fn decode_data(
     // payload matches the header it was decoded under.
     let crc_check = |p: &[u8]| header_crc_matches(&candidate.bytes, p);
 
+    // LDA colour classification is static per frame (it reads the observation, not the turbo state):
+    // classify once, then feed it into every round as priors or feature corrections.
+    let lda_mode = demod.as_ref().map_or(LdaMode::Priors, |d| d.mode);
+    let lda_active = demod.as_ref().is_some_and(|d| d.kind == DemodKind::Lda);
+    let centres = if lda_active {
+        Some(cell_centres(&obs.feat, n))
+    } else {
+        None
+    };
+    let ideal = if lda_active {
+        Some(lda_ideal(&palette_excess(h.tier)))
+    } else {
+        None
+    };
+    let lda_class = match (&centres, &ideal, demod.as_ref()) {
+        (Some(centres), Some(ideal), Some(d)) if d.kind == DemodKind::Lda => {
+            Some(d.lda.classify(centres, n, &obs.centroids, ideal))
+        }
+        _ => None,
+    };
+
     for round in 0..=TURBO_ROUNDS {
         let positions: Vec<usize> = (0..used).filter(|&p| known[p] == 0).collect();
         let cells: Vec<u32> = positions.iter().map(|&p| order[p]).collect();
@@ -457,6 +525,41 @@ pub fn decode_data(
         for ((yv, &f), &p) in y.iter_mut().zip(&obs.feat).zip(&pred) {
             let v = f - p;
             *yv = if v.is_nan() { 0.0 } else { v };
+        }
+        if let Some(cls) = &lda_class
+            && lda_mode == LdaMode::Features
+        {
+            // LDA-corrected features: force each unknown cell's residual mean to agree with LDA's
+            // equalised colour estimate — expected residual mean = equalised source mean − predicted
+            // known contribution. The shift is common-mode across quadrants, so shape information
+            // in the residual's quadrant structure is untouched.
+            for &cell in cells.iter() {
+                let cell = cell as usize;
+                for ch in 0..3 {
+                    let mut y_mean = 0f32;
+                    let mut pred_mean = 0f32;
+                    for q in 0..4 {
+                        y_mean += y[cell * 12 + q * 3 + ch] / 4.0;
+                        pred_mean += pred[cell * 12 + q * 3 + ch] / 4.0;
+                    }
+                    let delta = cls.equalised[cell][ch] - pred_mean - y_mean;
+                    for q in 0..4 {
+                        y[cell * 12 + q * 3 + ch] += delta;
+                    }
+                }
+            }
+        }
+        // LDA colour priors for this round's unknown cells (positions shrink across turbo rounds).
+        let mut lda_log_prior: Vec<f32> = Vec::new();
+        if let Some(cls) = &lda_class
+            && lda_mode == LdaMode::Priors
+        {
+            let k = obs.centroids.len() / 3;
+            lda_log_prior.reserve(cells.len() * k);
+            for &cell in cells.iter() {
+                let cell = cell as usize;
+                lda_log_prior.extend(lda_colour_log_prior(cls.colour[cell] as usize, cls.reliability[cell], k));
+            }
         }
         let mut res: Option<StreamDecodeResult> = None;
         {
@@ -503,6 +606,11 @@ pub fn decode_data(
                     cells: &cells,
                     centroids: &obs.centroids,
                     noise_variance: s2,
+                    lda_log_prior: if lda_log_prior.is_empty() {
+                        None
+                    } else {
+                        Some(&lda_log_prior)
+                    },
                 },
                 &VampOptions {
                     iterations: VAMP_ITERATIONS,
@@ -524,6 +632,22 @@ pub fn decode_data(
             result.ok.iter().map(|&v| v as u32).sum::<u32>() as f64 / layout.codewords as f64;
         if let Some(p) = result.payload {
             deep_recovered = result.deep_recovered;
+            if let (Some(centres), Some(ideal)) = (&centres, &ideal) {
+                // Decision-directed learning from RS-passing codewords only: a cell's colour label is
+                // trusted when every codeword its bits come from decoded.
+                if let Some(d) = demod.as_deref_mut()
+                    && d.kind == DemodKind::Lda
+                {
+                    let mut labels = vec![255u8; n * n];
+                    for p in 0..used {
+                        if !cell_from_decoded_codewords(p, layout, &result.ok) {
+                            continue;
+                        }
+                        labels[order[p] as usize] = sym[p] >> 4;
+                    }
+                    d.lda.learn(centres, n, &labels, &obs.centroids, ideal);
+                }
+            }
             payload = Some(p);
             break;
         }

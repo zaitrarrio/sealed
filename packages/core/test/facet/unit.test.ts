@@ -54,10 +54,11 @@ describe("Facet symbol alphabet and layout", () => {
   });
 
   it("chooses tiers from measured capability (spec §7.7)", () => {
-    expect(chooseTier({ captureFps: 120, pixelsPerCell: 6, decodeMsPerFrame: 30 })).toBe(3);
-    expect(chooseTier({ captureFps: 60, pixelsPerCell: 5, decodeMsPerFrame: 50 })).toBe(2);
-    expect(chooseTier({ captureFps: 30, pixelsPerCell: 4.2, decodeMsPerFrame: 80 })).toBe(1);
-    expect(chooseTier({ captureFps: 15, pixelsPerCell: 3, decodeMsPerFrame: 200 })).toBe(0);
+    const noMetrics = { trackSource: null, cornerErrorPx: null, crcFailedTiles: null, glareSuspectTiles: null, stageTimes: null, zeroTileStreak: 0 } as const;
+    expect(chooseTier({ captureFps: 120, pixelsPerCell: 6, decodeMsPerFrame: 30, metrics: noMetrics })).toBe(3);
+    expect(chooseTier({ captureFps: 60, pixelsPerCell: 5, decodeMsPerFrame: 50, metrics: noMetrics })).toBe(2);
+    expect(chooseTier({ captureFps: 30, pixelsPerCell: 4.2, decodeMsPerFrame: 80, metrics: noMetrics })).toBe(1);
+    expect(chooseTier({ captureFps: 15, pixelsPerCell: 3, decodeMsPerFrame: 200, metrics: noMetrics })).toBe(0);
   });
 
   it("schedules calibration, descriptors and unlimited repair symbols", () => {

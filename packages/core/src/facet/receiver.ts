@@ -12,19 +12,22 @@
  */
 import { RaptorQDecoder, decodeOti } from "../fec/index";
 import { ctEqual } from "../bytes";
-import type { CapabilityMeasurement, ReceiveProgress, RgbaImage, StreamDescriptor, Tier } from "./types";
+import type { CapabilityMeasurement, ReceiveMetrics, ReceiveProgress, ReceiveStageTimes, RgbaImage, StreamDescriptor, Tier } from "./types";
 import { TIERS, gridVersionForSize, isT0SymbolSize, type GridTier } from "./tiers";
 import { LossEstimator } from "./backchannel";
-import { GridDetector, gridHomography, gridSizesFor, pixelsPerCell, type LumaPlane } from "./detect";
+import { GridDetector, gridHomography, gridSizesFor, homographyCornerError, pixelsPerCell, type CornerSet, type LumaPlane } from "./detect";
 import { anchorPoints, refineHomography } from "./refine";
 import { gridLayout, gridTierForSize } from "./layout";
 import { calibrationPicture } from "./grid";
 import { anchorCalibration, defaultCalibration, fitChannel, DEFAULT_SIGMA, type ChannelCalibration } from "./calibrate";
 import { decodeData, decodeHeaders, observe, type FusionStats, type HeaderCandidate } from "./decode";
 import { decodeDescriptorPayload } from "./descriptor";
-import { HEADER_BYTES, headerCrcMatches, parseFrameHeader, type FrameHeader } from "./header";
+import { HEADER_BYTES, APRILTAG_CODEC_VERSION, headerCrcMatches, parseFrameHeader, type FrameHeader } from "./header";
 import { qrFrameBytes, readQr } from "./qr";
 import { paletteExcess } from "./palette";
+import { LdaDemod, type DemodKind, type LdaMode } from "./demod-lda";
+import { cornerSetsFromTags, detectTags, detectTagsSeeded, detectTagsUpscaled, type TagDetection } from "./apriltag";
+import { TrackingState, TrackSource, ZERO_TILE_LIMIT } from "./tracking";
 import type { Homography } from "./homography";
 
 export interface FacetReceiverOptions {
@@ -36,6 +39,21 @@ export interface FacetReceiverOptions {
    * grid frames and feeds them through `pushFrameBytes`, so images are only searched for QR codes.
    */
   gridFromImages?: boolean;
+  /**
+   * Cell classifier for grid tiers (Phase 1b): `sealed` (default) is the VAMP-only path; `lda` classifies
+   * colour with the ported tauri LDA demodulator and feeds it into VAMP (see `ldaMode`). The LDA state is
+   * per tier and learns decision-directed from RS-passing codewords.
+   */
+  demod?: DemodKind;
+  /** How LDA feeds VAMP: `priors` (default, colour log-priors) or `features` (LDA-corrected residuals). */
+  ldaMode?: LdaMode;
+  /**
+   * AprilTag tracking experiment (Phase 4, default false): when on, grid frames are acquired from
+   * tag36h11 corner tags (codec v3) with pose prediction, ROI re-detection and holdover; the sealed
+   * anchor detector stays the fallback. When off, the receiver is bit-identical to the pre-Phase-4 path
+   * (no tag detection runs at all) and v3 frames are rejected cleanly via the version nibble.
+   */
+  apriltag?: boolean;
 }
 
 interface TierState {
@@ -81,6 +99,40 @@ function emptyProgress(): ReceiveProgress {
   };
 }
 
+function emptyMetrics(): ReceiveMetrics {
+  return {
+    trackSource: null,
+    cornerErrorPx: null,
+    crcFailedTiles: null,
+    glareSuspectTiles: null,
+    stageTimes: null,
+    zeroTileStreak: 0,
+  };
+}
+
+/** Per-push instrumentation accumulator (Phase 0); reset by `beginFrame`, frozen by `finishFrame`. */
+interface FrameAcc {
+  trackSource: TrackSource | null;
+  cornerErrorPx: number | null;
+  crcFailedTiles: number | null;
+  stageTimes: ReceiveStageTimes;
+  /** True once an observation was sampled (grid cells usable) in this push. */
+  observed: boolean;
+  /** True once the grid path ran in this push. */
+  gridRan: boolean;
+}
+
+function freshAcc(): FrameAcc {
+  return {
+    trackSource: null,
+    cornerErrorPx: null,
+    crcFailedTiles: null,
+    stageTimes: { detectMs: null, sampleMs: null, rsDecodeMs: null, raptorQMs: null },
+    observed: false,
+    gridRan: false,
+  };
+}
+
 export class FacetReceiver {
   private streamId: Uint8Array | null;
   private readonly allowed: Set<Tier>;
@@ -95,21 +147,72 @@ export class FacetReceiver {
   private timestamps: number[] = [];
   private decodeMs: number[] = [];
   private lastPixelsPerCell = NaN;
+  /** Pixels per cell of each code decoded in the last push (Phase 2 dual-code); reset by `beginFrame`. */
+  private lastPixelsPerCellList: number[] = [];
   private lastTier: Tier | null = null;
   private gridFromImages: boolean;
+  private demodKind: DemodKind;
+  private ldaMode: LdaMode;
+  /** Per-tier LDA state (created lazily; survives across frames so learning accumulates). */
+  private readonly lda = new Map<GridTier, LdaDemod>();
+  /** AprilTag experiment flag (Phase 4); see `FacetReceiverOptions.apriltag`. */
+  private apriltagEnabled: boolean;
+  /** Tag-tracker state (pose predictor, settle, holdover); only used when the experiment is on. */
+  private readonly tracking = new TrackingState();
   private _progress: ReceiveProgress = emptyProgress();
   private readonly lossEstimator = new LossEstimator();
+  /** Instrumentation of the last processed frame (Phase 0); see `ReceiveMetrics`. */
+  private lastMetrics: ReceiveMetrics = emptyMetrics();
+  private zeroTileStreak = 0;
+  private acc: FrameAcc = freshAcc();
 
   constructor(opts: FacetReceiverOptions = {}) {
     if (opts.expectedStreamId && opts.expectedStreamId.length !== 4) throw new RangeError("expectedStreamId must be 4 bytes");
     this.streamId = opts.expectedStreamId ? opts.expectedStreamId.slice() : null;
     this.allowed = new Set(opts.tiers ?? [0, 1, 2, 3]);
     this.gridFromImages = opts.gridFromImages ?? true;
+    this.demodKind = opts.demod ?? "sealed";
+    this.ldaMode = opts.ldaMode ?? "priors";
+    this.apriltagEnabled = opts.apriltag ?? false;
   }
 
   /** See `FacetReceiverOptions.gridFromImages`; may be changed once a native decoder has loaded. */
   setGridFromImages(enabled: boolean): void {
     this.gridFromImages = enabled;
+  }
+
+  /** Cell classifier in use (Phase 1b); takes effect on the next frame. */
+  setDemod(kind: DemodKind, mode?: LdaMode): void {
+    this.demodKind = kind;
+    if (mode) this.ldaMode = mode;
+  }
+
+  /** AprilTag tracking experiment (Phase 4); takes effect on the next frame. */
+  setApriltag(enabled: boolean): void {
+    this.apriltagEnabled = enabled;
+    if (!enabled) this.tracking.reset();
+  }
+
+  get apriltag(): boolean {
+    return this.apriltagEnabled;
+  }
+
+  get demod(): DemodKind {
+    return this.demodKind;
+  }
+
+  /** LDA state for a tier (undefined until the tier first decodes with `demod: "lda"`). */
+  ldaState(tier: GridTier): LdaDemod | undefined {
+    return this.lda.get(tier);
+  }
+
+  private ldaFor(tier: GridTier): LdaDemod {
+    let s = this.lda.get(tier);
+    if (!s) {
+      s = new LdaDemod();
+      this.lda.set(tier, s);
+    }
+    return s;
   }
 
   get progress(): ReceiveProgress {
@@ -155,7 +258,53 @@ export class FacetReceiver {
       }
     }
     const ms = this.decodeMs.length ? this.decodeMs.reduce((a, b) => a + b, 0) / this.decodeMs.length : NaN;
-    return { captureFps: fps, pixelsPerCell: this.lastPixelsPerCell, decodeMsPerFrame: ms };
+    // Phase 2 dual-code: decodeMsPerFrame already covers the whole push (push() times tryGrid end to end), so
+    // a two-code push correctly reads as roughly twice a single-code push against the tier budgets. The best
+    // (largest) pixels-per-cell is the code the tier choice is made against.
+    const ppcList = [...this.lastPixelsPerCellList];
+    return {
+      captureFps: fps,
+      pixelsPerCell: ppcList.length ? Math.max(...ppcList) : this.lastPixelsPerCell,
+      pixelsPerCellList: ppcList,
+      decodeMsPerFrame: ms,
+      metrics: this.lastMetrics,
+    };
+  }
+
+  /** Resets the per-push instrumentation accumulator. */
+  private beginFrame(): void {
+    this.acc = freshAcc();
+    this.lastPixelsPerCellList = [];
+  }
+
+  /** Adds `ms` to one stage bucket of the current push (a bucket stays null until its stage runs). */
+  private addStage(bucket: keyof ReceiveStageTimes, ms: number): void {
+    const st = this.acc.stageTimes;
+    st[bucket] = (st[bucket] ?? 0) + ms;
+  }
+
+  /** Records that a candidate frame was examined for CRC in this push (baseline 0 before any failure). */
+  private noteCandidate(): void {
+    if (this.acc.crcFailedTiles === null) this.acc.crcFailedTiles = 0;
+  }
+
+  /** Freezes the current push's instrumentation into `lastMetrics`. */
+  private finishFrame(): void {
+    const acc = this.acc;
+    if (acc.gridRan) {
+      this.zeroTileStreak = acc.observed ? 0 : this.zeroTileStreak + 1;
+      // Phase 4 zero-tile watchdog: three consecutive zero-tile frames drop the tracked AprilTag pose
+      // so the next frame re-acquires from scratch instead of chasing a stale prediction.
+      if (this.apriltagEnabled && this.zeroTileStreak >= ZERO_TILE_LIMIT) this.tracking.reset();
+    }
+    this.lastMetrics = {
+      trackSource: acc.trackSource,
+      cornerErrorPx: acc.cornerErrorPx,
+      crcFailedTiles: acc.crcFailedTiles,
+      glareSuspectTiles: null,
+      stageTimes: acc.stageTimes,
+      zeroTileStreak: this.zeroTileStreak,
+    };
   }
 
   push(image: RgbaImage, timestampMs?: number): ReceiveProgress {
@@ -165,6 +314,7 @@ export class FacetReceiver {
       if (this.timestamps.length > 120) this.timestamps.shift();
     }
     if (this.resultBytes) return this.updateProgress();
+    this.beginFrame();
     try {
       if (isImage(image)) {
         let handled = false;
@@ -181,6 +331,7 @@ export class FacetReceiver {
     } catch {
       // Malformed or adversarial frames must never break the capture loop.
     }
+    this.finishFrame();
     return this.updateProgress();
   }
 
@@ -197,12 +348,14 @@ export class FacetReceiver {
       if (this.timestamps.length > 120) this.timestamps.shift();
     }
     if (this.resultBytes || !this.allowed.has(0)) return this.updateProgress();
+    this.beginFrame();
     try {
       const bytes = qrFrameBytes(content);
       if (bytes) this.acceptT0(bytes);
     } catch {
       // Malformed or adversarial codes must never break the capture loop.
     }
+    this.finishFrame();
     return this.updateProgress();
   }
 
@@ -219,27 +372,36 @@ export class FacetReceiver {
       if (this.timestamps.length > 120) this.timestamps.shift();
     }
     if (this.resultBytes) return this.updateProgress();
+    this.beginFrame();
     try {
       if (bytes.length >= HEADER_BYTES) {
         const header = bytes.subarray(0, HEADER_BYTES);
         const payload = bytes.subarray(HEADER_BYTES);
         const h = parseFrameHeader(header);
-        if (h && this.allowed.has(h.tier) && headerCrcMatches(header, payload)) {
-          const sizeOk = h.tier === 0 ? isT0SymbolSize(payload.length) : payload.length === TIERS[h.tier].symbolSize || (h.type === "calibration" && payload.length === 0);
-          if (sizeOk) {
-            this.lastTier = h.tier;
-            if (h.type === "calibration") {
-              if (this.streamMatches(h)) {
-                this.lockStream(h.streamId);
-                this.framesDecoded++;
-              }
-            } else this.accept(h, payload);
+        // A v3 frame is only accepted when the AprilTag experiment is on; a v1/v2 receiver rejects it
+        // cleanly via the version nibble (no CRC count, no state change, never silently misdecoded).
+        if (h && this.allowed.has(h.tier) && (h.version !== APRILTAG_CODEC_VERSION || this.apriltagEnabled)) {
+          this.noteCandidate();
+          if (!headerCrcMatches(header, payload)) {
+            this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
+          } else {
+            const sizeOk = h.tier === 0 ? isT0SymbolSize(payload.length) : payload.length === TIERS[h.tier].symbolSize || (h.type === "calibration" && payload.length === 0);
+            if (sizeOk) {
+              this.lastTier = h.tier;
+              if (h.type === "calibration") {
+                if (this.streamMatches(h)) {
+                  this.lockStream(h.streamId);
+                  this.framesDecoded++;
+                }
+              } else this.accept(h, payload);
+            }
           }
         }
       }
     } catch {
       // Malformed or adversarial frames must never break the capture loop.
     }
+    this.finishFrame();
     return this.updateProgress();
   }
 
@@ -256,74 +418,228 @@ export class FacetReceiver {
     const payload = bytes.subarray(HEADER_BYTES);
     const h = parseFrameHeader(header);
     if (!h || h.tier !== 0 || !isT0SymbolSize(payload.length)) return false;
-    if (!headerCrcMatches(header, payload)) return false;
+    this.noteCandidate();
+    if (!headerCrcMatches(header, payload)) {
+      this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
+      return false;
+    }
     return this.accept(h, payload);
   }
 
   // ---------------------------------------------------------------- grid
 
+  /**
+   * Grid decode for one camera frame. Phase 4: with the experiment on, AprilTag locks are tried first and
+   * the sealed finder sets run only when no tag lock decodes; with it off, this is exactly the pre-Phase-4
+   * path (finder sets only). Returns true when at least one frame was accepted from this push.
+   */
   private tryGrid(image: RgbaImage): boolean {
+    this.acc.gridRan = true;
+    const tDetect = now();
     const sets = this.detector.detect(image);
+    this.addStage("detectMs", now() - tDetect);
     const luma = this.detector.luma;
     if (!luma) return false;
+    let decoded = 0;
+    // Phase 4: tag locks first (experiment only); the sealed finder sets are the fallback when no tag
+    // lock decodes. With the experiment off this is exactly the pre-Phase-4 path.
+    if (this.apriltagEnabled) decoded += this.tryTags(image, luma, sets);
+    if (decoded === 0) decoded += this.tryFinderSets(image, luma, sets);
+    if (this.apriltagEnabled && decoded === 0 && this.tracking.holdoverActive()) {
+      // No lock from either path: report the motion-model prediction (it decodes nothing).
+      this.acc.trackSource = TrackSource.Predicted;
+    }
+    return decoded > 0;
+  }
+
+  /**
+   * Phase 4 AprilTag acquisition (experiment only). Seeded first: each finder corner set's homography
+   * samples the four tag zones (`detectTagsSeeded`) — sealed's near-black field percolates the strict-dark
+   * mask, so blind contour detection cannot isolate tags on a rendered grid (see `apriltag.ts`), and the
+   * finder is what proposes the geometry. The tag IDs canonicalize the set's rotation (v3 finder sets
+   * arrive in all four rotations) and identify the code, so two codes side by side lock as two poses.
+   * Blind contour detection (`detectTags`, then 2x upscaled when tags were seen but no code reached two)
+   * runs only when the finder found no set at all to seed from. A tag set counts as a lock only when
+   * `decodeGrid` accepts at least one frame from it — header RS + CRC and at least one codeword RS
+   * decode — so a biased tag quad can only miss, never lock. Returns frames accepted.
+   */
+  private tryTags(image: RgbaImage, luma: LumaPlane, finderSets: readonly CornerSet[]): number {
+    let tags: TagDetection[] = [];
+    let roiUsed = false;
+    // Seeded acquisition over the finder sets (rotations of one geometry deduped; tags union across sets
+    // so two codes side by side both lock).
+    const seenSets = new Set<string>();
+    for (const fset of finderSets) {
+      const key = fset.points
+        .map((p) => `${Math.round(p[0])},${Math.round(p[1])}`)
+        .sort()
+        .join("|");
+      if (seenSets.has(key)) continue;
+      seenSets.add(key);
+      for (const n of gridSizesFor(fset)) {
+        const h0 = gridHomography(fset, n, luma, APRILTAG_CODEC_VERSION);
+        if (!h0) continue;
+        const found = detectTagsSeeded(luma, fset, n, h0);
+        if (found.length > 0) {
+          tags.push(...found);
+          break;
+        }
+      }
+    }
+    if (tags.length === 0 && finderSets.length === 0) {
+      // Blind contour fallback: ROI tags first, then the full frame, then 2x upscaled when tags were
+      // seen but no code reached the 2-tag minimum.
+      const t0 = now();
+      const roi = this.tracking.predictedRoi(luma.width, luma.height);
+      tags = roi ? detectTags(luma, roi) : [];
+      roiUsed = roi !== null;
+      if (tags.length === 0) {
+        tags = detectTags(luma);
+        roiUsed = false;
+      }
+      this.addStage("detectMs", now() - t0);
+      if (tags.length >= 1 && cornerSetsFromTags(tags, this.detector.midClusters).length === 0) {
+        const up = detectTagsUpscaled(luma, roiUsed ? roi : null);
+        if (cornerSetsFromTags(up, this.detector.midClusters).length > 0) tags = up;
+      }
+    }
+    const sets = cornerSetsFromTags(tags, this.detector.midClusters);
+    if (sets.length === 0) {
+      this.tracking.noteMiss();
+      return 0;
+    }
+    let decoded = 0;
+    for (const set of sets) {
+      const tagCode = set.tagCode ?? 0;
+      for (const n of gridSizesFor(set)) {
+        const tiers = gridTierForSize(n).filter((t) => this.allowed.has(t));
+        if (tiers.length === 0) continue;
+        const t1 = now();
+        const coarse = gridHomography(set, n, luma, APRILTAG_CODEC_VERSION);
+        if (!coarse) continue;
+        const h = this.refine(luma, coarse, tiers, APRILTAG_CODEC_VERSION, tagCode);
+        this.addStage("detectMs", now() - t1);
+        const count = this.decodeGrid(image, h, n, tiers, APRILTAG_CODEC_VERSION, tagCode);
+        if (count > 0) {
+          const ppc = pixelsPerCell(h, n);
+          this.lastPixelsPerCell = Number.isNaN(this.lastPixelsPerCell) ? ppc : Math.max(this.lastPixelsPerCell, ppc);
+          this.lastPixelsPerCellList.push(ppc);
+          const errPx = homographyCornerError(set, n, h, APRILTAG_CODEC_VERSION);
+          this.acc.trackSource = roiUsed ? TrackSource.ApriltagRoi : TrackSource.Apriltag;
+          this.acc.cornerErrorPx = errPx;
+          this.tracking.noteLock(
+            set.points,
+            roiUsed ? TrackSource.ApriltagRoi : TrackSource.Apriltag,
+            errPx ?? 0,
+            tags.filter((t) => t.code === tagCode).length,
+            ppc,
+            n,
+          );
+          decoded += count;
+        }
+      }
+    }
+    if (decoded === 0) this.tracking.noteMiss();
+    return decoded;
+  }
+
+  /**
+   * The sealed finder path (pre-Phase-4 `tryGrid` body, unchanged): every detected corner set is
+   * processed — the old first-success-wins early-out is gone, so two codes of one stream in the same frame
+   * both decode in this push.
+   *
+   * Phantom cross-sets (corners borrowed from both codes) can pass the detector's geometry gates and outrank
+   * a true set; they are rejected downstream by the header CRC and the loop continues to the next set — the
+   * CRC-continue behaviour is what makes multi-code scanning safe. The detector already groups corner
+   * clusters by fitted unit before combining them (selectCornerSets), which keeps most cross-code mixes out;
+   * no extra proximity partitioning is applied here because the two true codes sit about one code-width apart
+   * and a distance cut cannot separate a phantom centred between them from a true neighbour.
+   */
+  private tryFinderSets(image: RgbaImage, luma: LumaPlane, sets: ReturnType<GridDetector["detect"]>): number {
+    let decoded = 0;
     for (const set of sets) {
       for (const n of gridSizesFor(set)) {
-        // The grid size identifies the codec version (v1: 112/144, v2: 120/152); every layout used for this
-        // attempt must be that version's, or a v1 frame would be sampled with the v2 layout and vice versa.
+        // The grid size identifies the codec version for v1 (112/144) and v2 (120/152); v3 shares the v2
+        // sizes, so a v3 frame found here is rejected downstream by the header-nibble filter in
+        // `decodeGrid` (nibble 3 != attempt version 2) and never misdecoded.
         const version = gridVersionForSize(n);
         if (!version) continue;
         const tiers = gridTierForSize(n).filter((t) => this.allowed.has(t));
         if (tiers.length === 0) continue;
+        const t0 = now();
         const coarse = gridHomography(set, n, luma);
         if (!coarse) continue;
         const h = this.refine(luma, coarse, tiers, version);
-        if (this.decodeGrid(image, h, n, tiers, version)) {
-          this.lastPixelsPerCell = pixelsPerCell(h, n);
-          return true;
+        this.addStage("detectMs", now() - t0);
+        this.acc.trackSource = 0;
+        this.acc.cornerErrorPx = homographyCornerError(set, n, h);
+        const count = this.decodeGrid(image, h, n, tiers, version);
+        if (count > 0) {
+          const ppc = pixelsPerCell(h, n);
+          this.lastPixelsPerCell = Number.isNaN(this.lastPixelsPerCell) ? ppc : Math.max(this.lastPixelsPerCell, ppc);
+          this.lastPixelsPerCellList.push(ppc);
+          decoded += count;
         }
       }
     }
-    return false;
+    return decoded;
   }
 
   /**
    * Sub-cell registration: aligns the anchors' known structure to the luma with the current blur estimate. The
    * detector's anchor centers are good to ≈ 0.1–0.2 cell; glyph quadrants need a few hundredths.
    */
-  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[], version: 1 | 2): Homography {
+  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[], version: 1 | 2 | 3, tagCode: 0 | 1 = 0): Homography {
     const tier = tiers.find((t) => this.calibration.has(t)) ?? (tiers[0] as GridTier);
     const sigma = this.calibration.get(tier)?.channel.sigma ?? DEFAULT_SIGMA;
-    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier, version), sigma));
+    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier, version, tagCode), sigma));
     return r && r.rms < MAX_REFINE_RMS ? r.h : coarse;
   }
 
-  private calibFor(tier: GridTier, image: RgbaImage, h: Homography, version: 1 | 2): Calib | null {
+  private calibFor(tier: GridTier, image: RgbaImage, h: Homography, version: 1 | 2 | 3, tagCode: 0 | 1 = 0): Calib | null {
     const c = this.calibration.get(tier);
     if (c) return c;
-    const layout = gridLayout(tier, version);
+    const layout = gridLayout(tier, version, tagCode);
     const fallback = anchorCalibration(image, h, layout, defaultCalibration());
     if (!fallback) return null;
     return { channel: fallback, centroids: paletteExcess(tier) };
   }
 
-  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[], version: 1 | 2): boolean {
+  /**
+   * Decodes every header candidate of one corner set. Returns the number of frames accepted. Phase 2
+   * dual-code decisions, documented because the old code stopped the scan here:
+   * - calibration success CONTINUES: the second code's calibration frame is the same stream/tier, so it
+   *   refits the same channel — harmless, and stopping would drop the second code's data candidates.
+   * - already-have duplicates CONTINUE: the copy in hand may be a duplicate while the other code holds a new
+   *   symbol of the same stream; stopping on a duplicate would lose it. (The duplicate itself is still
+   *   counted as a decoded frame, as before.)
+   * - CRC failure CONTINUES (unchanged): a phantom cross-set fails the header CRC and the next set is tried.
+   */
+  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[], version: 1 | 2 | 3, tagCode: 0 | 1 = 0): number {
     // Header strips are identical for all tiers of the same grid size; decode them with the first tier's layout.
     const probeTier = this.lastTier !== null && tiers.includes(this.lastTier as GridTier) ? (this.lastTier as GridTier) : (tiers[0] as GridTier);
-    const probeCal = this.calibFor(probeTier, image, h, version);
-    if (!probeCal) return false;
-    const probe = observe(image, h, gridLayout(probeTier, version), probeCal.channel, probeCal.centroids);
-    if (!probe) return false;
-    // The header's codec version must agree with the grid size it was decoded under; a v1 header in a v2-sized
-    // grid (or vice versa) is a torn/misaligned read, not a frame.
+    const probeCal = this.calibFor(probeTier, image, h, version, tagCode);
+    if (!probeCal) return 0;
+    const tSample = now();
+    const probe = observe(image, h, gridLayout(probeTier, version, tagCode), probeCal.channel, probeCal.centroids);
+    this.addStage("sampleMs", now() - tSample);
+    if (!probe) return 0;
+    this.acc.observed = true;
+    const tRs = now();
+    // The header's codec version nibble is the authority: a candidate counts only when the nibble and the
+    // grid size agree on this attempt's version. A v3 header in a v2 attempt (finder set on a v3 frame) or
+    // a v1 nibble in a 120/152 grid is a torn/misaligned read, not a frame.
     const candidates = decodeHeaders(probe).filter(
-      (c) => c.header.version === version && tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header),
+      (c) => gridVersionForSize(n, c.header.version) === version && tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header),
     );
+    this.addStage("rsDecodeMs", now() - tRs);
+    let accepted = 0;
     for (const cand of candidates) {
       const tier = cand.header.tier as GridTier;
-      const layout = gridLayout(tier, version);
+      const layout = gridLayout(tier, version, tagCode);
       if (layout.n !== n) continue;
       if (cand.header.type === "calibration") {
-        if (this.calibrate(image, h, tier, cand, version)) return true;
+        if (this.calibrate(image, h, tier, cand, version, tagCode)) accepted++;
         continue;
       }
       // Skip the expensive data decode when its result would be discarded: a data symbol already held, a block
@@ -332,20 +648,34 @@ export class FacetReceiver {
       if (st && this.alreadyHave(st, cand.header)) {
         this.lastTier = tier;
         this.framesDecoded++;
-        return true;
+        accepted++;
+        continue;
       }
-      const cal = this.calibFor(tier, image, h, version);
+      const cal = this.calibFor(tier, image, h, version, tagCode);
       if (!cal) continue;
+      const tObs = now();
       const obs = tier === probeTier && cal === probeCal ? probe : observe(image, h, layout, cal.channel, cal.centroids);
+      if (tier !== probeTier || cal !== probeCal) this.addStage("sampleMs", now() - tObs);
       if (!obs) continue;
+      this.acc.observed = true;
       const key = fusionKey(cand.header);
       const prior = this.fusion.get(key) ?? null;
-      const res = decodeData(obs, cand, prior);
-      if (res.payload && headerCrcMatches(cand.bytes, res.payload)) {
-        this.fusion.delete(key);
-        this.lastTier = tier;
-        if (this.accept(cand.header, res.payload)) return true;
-        continue;
+      const tData = now();
+      const res = decodeData(obs, cand, prior, {
+        kind: this.demodKind,
+        ldaMode: this.ldaMode,
+        ...(this.demodKind === "lda" ? { lda: this.ldaFor(tier) } : {}),
+      });
+      this.addStage("rsDecodeMs", now() - tData);
+      if (res.payload) {
+        this.noteCandidate();
+        if (headerCrcMatches(cand.bytes, res.payload)) {
+          this.fusion.delete(key);
+          this.lastTier = tier;
+          if (this.accept(cand.header, res.payload)) accepted++;
+          continue;
+        }
+        this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
       }
       if (res.stats) {
         // decodeData already folded `prior` into res.stats.
@@ -357,7 +687,7 @@ export class FacetReceiver {
         }
       }
     }
-    return false;
+    return accepted;
   }
 
   /** True when decoding the data region of a frame with this header cannot add anything. */
@@ -369,13 +699,19 @@ export class FacetReceiver {
     return dec !== null && h.sbn < dec.blockCount && dec.isBlockComplete(h.sbn);
   }
 
-  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate, version: 1 | 2): boolean {
+  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate, version: 1 | 2 | 3, tagCode: 0 | 1 = 0): boolean {
     // The calibration frame's header CRC covers an empty payload; the header RS decode already verified it.
-    if (!headerCrcMatches(cand.bytes, new Uint8Array(0))) return false;
-    const layout = gridLayout(tier, version);
+    this.noteCandidate();
+    if (!headerCrcMatches(cand.bytes, new Uint8Array(0))) {
+      this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
+      return false;
+    }
+    const layout = gridLayout(tier, version, tagCode);
     const prev = this.calibration.get(tier);
     const pic = calibrationPicture(layout, cand.bytes);
+    const tFit = now();
     const fit = fitChannel(image, h, layout, pic, prev?.channel ?? defaultCalibration(), prev?.centroids ?? paletteExcess(tier), true);
+    this.addStage("sampleMs", now() - tFit);
     if (!fit || !(fit.channel.rms < MAX_CAL_RMS)) return false;
     this.calibration.set(tier, { channel: fit.channel, centroids: fit.centroids });
     this.lockStream(cand.header.streamId);
@@ -403,8 +739,17 @@ export class FacetReceiver {
     return st;
   }
 
-  /** Accepts a CRC-verified frame payload. */
+  /** Accepts a CRC-verified frame payload; its RaptorQ work is timed into the current push. */
   private accept(h: FrameHeader, payload: Uint8Array): boolean {
+    const t0 = now();
+    try {
+      return this.acceptInner(h, payload);
+    } finally {
+      this.addStage("raptorQMs", now() - t0);
+    }
+  }
+
+  private acceptInner(h: FrameHeader, payload: Uint8Array): boolean {
     if (!this.streamMatches(h)) return false;
     if (h.type === "calibration") return false;
     this.lockStream(h.streamId);

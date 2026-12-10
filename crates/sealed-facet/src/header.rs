@@ -3,7 +3,8 @@
 //!
 //! ```text
 //!   byte 0      magic 0xF (high nibble) ∥ codec version (low nibble: 1 = corner anchors only,
-//!               2 = corner anchors + mid-edge lock anchors, ADR-0025; T0 QR frames stay at 1)
+//!               2 = corner anchors + mid-edge lock anchors, ADR-0025; 3 = v2 layout with tag36h11
+//!               corner tags, Phase 4; T0 QR frames stay at 1)
 //!   byte 1      tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop flag (bit 1) ∥ signed flag (bit 0)
 //!   bytes 2–5   stream_id
 //!   byte 6      SBN
@@ -25,6 +26,9 @@ pub const HEADER_RS_N: usize = 20;
 pub const HEADER_BITS: usize = HEADER_RS_N * 8;
 /// Current codec version: grid tiers (v2 layout, ADR-0025). T0 QR frames still encode version 1.
 pub const CODEC_VERSION: u8 = 2;
+/// Codec version 3 (Phase 4): the v2 layout with the four 8x8 corner zones painted as tag36h11 tags
+/// (IDs 0-3 code A / 10-13 code B). Same grid sizes as v2; the header version nibble distinguishes them.
+pub const APRILTAG_CODEC_VERSION: u8 = 3;
 /// Codec version 1: corner anchors only, grids 112/144. v2 receivers still decode v1 frames.
 pub const LEGACY_CODEC_VERSION: u8 = 1;
 const MAGIC: u8 = 0xf;
@@ -50,7 +54,7 @@ pub fn frame_type_index(t: FrameType) -> u8 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameHeader {
-    /// Codec version from the header (1 or 2); the grid size must agree with it.
+    /// Codec version from the header (1, 2 or 3); the grid size must agree with it.
     pub version: u8,
     /// Tier 0–3.
     pub tier: u8,
@@ -97,7 +101,7 @@ fn crc_payload(payload: &[u8]) -> [u8; CRC_PAYLOAD_BYTES] {
     out
 }
 
-/// Serialize a header for `payload` (computes the CRC), stamping `version` (1 or 2).
+/// Serialize a header for `payload` (computes the CRC), stamping `version` (1, 2 or 3).
 pub fn encode_frame_header_version(
     h: &FrameHeader,
     payload: &[u8],
@@ -109,7 +113,7 @@ pub fn encode_frame_header_version(
     if h.esi > 0xff_ffff {
         return Err(HeaderError::EsiOutOfRange);
     }
-    if version != CODEC_VERSION && version != LEGACY_CODEC_VERSION {
+    if version != CODEC_VERSION && version != LEGACY_CODEC_VERSION && version != APRILTAG_CODEC_VERSION {
         return Err(HeaderError::VersionOutOfRange);
     }
     let t = frame_type_index(h.r#type);
@@ -136,8 +140,8 @@ pub fn encode_frame_header(
 }
 
 /// Parse the header fields (magic, version, tier and type checked; CRC not checked). `None` if malformed.
-/// Versions 1 and 2 are both accepted: a v2 receiver decodes v1 frames, and a v1 receiver rejects v2 frames
-/// (version mismatch) instead of silently misdecoding them.
+/// Versions 1, 2 and 3 are all accepted: a v2 receiver decodes v1 frames, and a v1 receiver rejects v2/v3
+/// frames (version mismatch) instead of silently misdecoding them.
 pub fn parse_frame_header(b: &[u8]) -> Option<FrameHeader> {
     if b.len() < HEADER_BYTES {
         return None;
@@ -145,7 +149,11 @@ pub fn parse_frame_header(b: &[u8]) -> Option<FrameHeader> {
     let b0 = b[0];
     let b1 = b[1];
     let version = b0 & 0xf;
-    if b0 >> 4 != MAGIC || (version != CODEC_VERSION && version != LEGACY_CODEC_VERSION) {
+    if b0 >> 4 != MAGIC
+        || (version != CODEC_VERSION
+            && version != LEGACY_CODEC_VERSION
+            && version != APRILTAG_CODEC_VERSION)
+    {
         return None;
     }
     let tier = b1 >> 5;

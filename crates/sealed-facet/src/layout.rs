@@ -12,7 +12,8 @@
 
 use std::sync::OnceLock;
 
-use crate::header::CODEC_VERSION;
+use crate::apriltag::tag_dark;
+use crate::header::{APRILTAG_CODEC_VERSION, CODEC_VERSION};
 use crate::palette::GRAY_RAMP;
 use crate::random::{SeedPart, Xorshift32, seed_from, shuffle_in_place};
 use crate::types::{GridTier, TIERS, grid_for, tier_spec};
@@ -97,8 +98,14 @@ pub enum CellKind {
 #[derive(Clone, Debug)]
 pub struct GridLayout {
     pub tier: GridTier,
-    /// Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors).
+    /// Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors; 3 = v2 layout
+    /// with tag36h11 corner tags, Phase 4). Size alone identifies v1 only — v2/v3 share 120/152, so the
+    /// header version nibble is the authority.
     pub version: u8,
+    /// AprilTag code painted in the corner zones (v3 only; 0 = A, 1 = B).
+    pub tag_code: u8,
+    /// Tag IDs painted in the corners (v3 only; 0 otherwise), in TL, TR, BR, BL order.
+    pub tag_ids: [u32; 4],
     pub n: usize,
     /// `CellKind` (as u8) per cell, index y * n + x.
     pub kind: Vec<u8>,
@@ -124,7 +131,7 @@ pub struct GridLayout {
     pub symbol_size: usize,
 }
 
-fn build_layout(tier: GridTier, version: u8) -> GridLayout {
+fn build_layout(tier: GridTier, version: u8, tag_code: u8) -> GridLayout {
     let spec = tier_spec(tier);
     let n = grid_for(tier, version);
     let mut kind = vec![CellKind::Data as u8; n * n];
@@ -135,7 +142,23 @@ fn build_layout(tier: GridTier, version: u8) -> GridLayout {
         [n - ANCHOR_CELLS, n - ANCHOR_CELLS],
         [0, n - ANCHOR_CELLS],
     ];
+    // v3 paints the four 8x8 corner zones as tag36h11 tags (code A/B per `tag_code`); v1/v2 paint the
+    // concentric-band anchors. The tag border ring is dark and the data bits follow the codeword, so the
+    // v3 corner reads as `anchor_light` exactly like a band anchor does downstream.
+    let mut tag_ids = [0u32; 4];
     for (corner, [ox, oy]) in origins.into_iter().enumerate() {
+        if version == APRILTAG_CODEC_VERSION {
+            let id = crate::apriltag::tag_id_for(tag_code, corner).unwrap_or(0);
+            tag_ids[corner] = id;
+            for ay in 0..ANCHOR_CELLS {
+                for ax in 0..ANCHOR_CELLS {
+                    let idx = (oy + ay) * n + ox + ax;
+                    kind[idx] = CellKind::Anchor as u8;
+                    anchor_light[idx] = u8::from(!tag_dark(id, ay, ax));
+                }
+            }
+            continue;
+        }
         let bands = ANCHOR_BANDS[corner];
         for ay in 0..ANCHOR_CELLS {
             for ax in 0..ANCHOR_CELLS {
@@ -149,10 +172,10 @@ fn build_layout(tier: GridTier, version: u8) -> GridLayout {
             }
         }
     }
-    // Codec v2: a 6 × 6 mid-edge anchor on each edge midpoint (ADR-0025). The mid anchors are Anchor-kind
+    // Codec v2+: a 6 × 6 mid-edge anchor on each edge midpoint (ADR-0025). The mid anchors are Anchor-kind
     // cells, so rendering, the known-structure model and calibration pick them up from `anchor_light` with no
-    // further changes.
-    if version == 2 {
+    // further changes. v3 keeps the mids.
+    if version >= 2 {
         for [ox, oy] in mid_anchor_origins(n) {
             for ay in 0..MID_CELLS {
                 for ax in 0..MID_CELLS {
@@ -206,6 +229,8 @@ fn build_layout(tier: GridTier, version: u8) -> GridLayout {
     GridLayout {
         tier,
         version,
+        tag_code,
+        tag_ids,
         n,
         kind,
         anchor_light,
@@ -218,7 +243,7 @@ fn build_layout(tier: GridTier, version: u8) -> GridLayout {
             [nf - half, nf - half],
             [half, nf - half],
         ],
-        mid_centers: if version == 2 {
+        mid_centers: if version >= 2 {
             mid_center_points(n).to_vec()
         } else {
             Vec::new()
@@ -232,13 +257,29 @@ fn build_layout(tier: GridTier, version: u8) -> GridLayout {
     }
 }
 
-/// The fixed layout of a grid tier and codec version, built once per (tier, version).
-pub fn grid_layout_version(tier: GridTier, version: u8) -> &'static GridLayout {
+/// Slot of a (tier, version, tag_code) layout in the caches below: 0 = v1, 1 = v2, 2 = v3 code A, 3 = v3 code B.
+fn layout_slot(version: u8, tag_code: u8) -> usize {
+    match version {
+        1 => 0,
+        2 => 1,
+        3 => 2 + (tag_code as usize & 1),
+        _ => panic!("unknown codec version {version}"),
+    }
+}
+
+/// The fixed layout of a grid tier, codec version and tag code, built once per combination.
+pub fn grid_layout_tagged(tier: GridTier, version: u8, tag_code: u8) -> &'static GridLayout {
     assert!(
-        version == 1 || version == 2,
+        version == 1 || version == 2 || version == 3,
         "unknown codec version {version}"
     );
-    static CACHE: [OnceLock<GridLayout>; 6] = [
+    static CACHE: [OnceLock<GridLayout>; 12] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
@@ -246,8 +287,19 @@ pub fn grid_layout_version(tier: GridTier, version: u8) -> &'static GridLayout {
         OnceLock::new(),
         OnceLock::new(),
     ];
-    CACHE[(tier as usize - 1) * 2 + (version as usize - 1)]
-        .get_or_init(|| build_layout(tier, version))
+    CACHE[(tier as usize - 1) * 4 + layout_slot(version, tag_code)]
+        .get_or_init(|| build_layout(tier, version, tag_code))
+}
+
+/// The fixed layout of a grid tier and codec version, built once per (tier, version). v3 uses code A; use
+/// [`grid_layout_tagged`] for code B.
+pub fn grid_layout_version(tier: GridTier, version: u8) -> &'static GridLayout {
+    grid_layout_tagged(tier, version, 0)
+}
+
+/// The fixed v3 layout of a grid tier for a tag code (0 = A, 1 = B).
+pub fn grid_layout_tag(tier: GridTier, code: u8) -> &'static GridLayout {
+    grid_layout_tagged(tier, APRILTAG_CODEC_VERSION, code)
 }
 
 /// The fixed layout of a grid tier at the current codec version (v2, ADR-0025). v1 layouts are
@@ -351,8 +403,8 @@ pub struct CalibrationLayout {
 
 pub const RAMP_PATCH: usize = 3;
 
-fn build_calibration(tier: GridTier, version: u8) -> CalibrationLayout {
-    let layout = grid_layout_version(tier, version);
+fn build_calibration(tier: GridTier, version: u8, tag_code: u8) -> CalibrationLayout {
+    let layout = grid_layout_tagged(tier, version, tag_code);
     let n = layout.n;
     let colors = tier_spec(tier).colors as u32;
     let mut symbols = vec![-1i16; n * n];
@@ -403,13 +455,19 @@ fn build_calibration(tier: GridTier, version: u8) -> CalibrationLayout {
     }
 }
 
-/// The calibration-frame layout of a grid tier and codec version, built once per (tier, version).
-pub fn calibration_layout_version(tier: GridTier, version: u8) -> &'static CalibrationLayout {
+/// The calibration-frame layout of a grid tier, codec version and tag code, built once per combination.
+pub fn calibration_layout_tagged(tier: GridTier, version: u8, tag_code: u8) -> &'static CalibrationLayout {
     assert!(
-        version == 1 || version == 2,
+        version == 1 || version == 2 || version == 3,
         "unknown codec version {version}"
     );
-    static CACHE: [OnceLock<CalibrationLayout>; 6] = [
+    static CACHE: [OnceLock<CalibrationLayout>; 12] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
@@ -417,8 +475,19 @@ pub fn calibration_layout_version(tier: GridTier, version: u8) -> &'static Calib
         OnceLock::new(),
         OnceLock::new(),
     ];
-    CACHE[(tier as usize - 1) * 2 + (version as usize - 1)]
-        .get_or_init(|| build_calibration(tier, version))
+    CACHE[(tier as usize - 1) * 4 + layout_slot(version, tag_code)]
+        .get_or_init(|| build_calibration(tier, version, tag_code))
+}
+
+/// The calibration-frame layout of a grid tier and codec version, built once per (tier, version). v3 uses
+/// code A; use [`calibration_layout_tagged`] for code B.
+pub fn calibration_layout_version(tier: GridTier, version: u8) -> &'static CalibrationLayout {
+    calibration_layout_tagged(tier, version, 0)
+}
+
+/// The calibration-frame layout of a grid tier for a v3 tag code (0 = A, 1 = B).
+pub fn calibration_layout_tag(tier: GridTier, code: u8) -> &'static CalibrationLayout {
+    calibration_layout_tagged(tier, APRILTAG_CODEC_VERSION, code)
 }
 
 /// The calibration-frame layout of a grid tier at the current codec version (v2).

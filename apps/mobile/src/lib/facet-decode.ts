@@ -14,9 +14,12 @@ import {
   openOpticalEnvelope,
   openOpticalEnvelopeToSink,
   unwrapKey,
+  type CapabilityMeasurement,
+  type DemodKind,
   type DeviceKeys,
   type ExtractSink,
   type FileEntry,
+  type LdaMode,
   type ReceiveProgress,
   type RgbaImage,
 } from "@sealed/core";
@@ -28,7 +31,8 @@ export interface DecodeProgress {
   sas: string | null;
   senderLabel: string | null;
   files: { path: string; size: number }[] | null;
-  measurement: { captureFps: number; pixelsPerCell: number; decodeMsPerFrame: number };
+  /** From `FacetReceiver.measure()`: capture fps, pixels per cell, decode time, and Phase 0 receive metrics. */
+  measurement: CapabilityMeasurement;
 }
 
 export interface OpenedFile {
@@ -54,22 +58,37 @@ export interface DecodeSessionOptions {
    * session falls back to the whole-file open (kept for tests and for callers that genuinely need bytes).
    */
   sink?: ExtractSink;
+  /** Cell classifier for grid tiers (Phase 1b); the setting lives in device Settings and defaults to `sealed`. */
+  demod?: DemodKind;
+  ldaMode?: LdaMode;
+  /** AprilTag tracking experiment (Phase 4, opt-in, default off). */
+  apriltag?: boolean;
 }
 
 export class FacetDecodeSession {
-  private receiver = new FacetReceiver();
+  private receiver: FacetReceiver;
   private manifestFiles: { path: string; size: number }[] | null = null;
   private manifestTried: object | null = null;
   private done = false;
 
-  constructor(private readonly opts: DecodeSessionOptions) {}
+  constructor(private readonly opts: DecodeSessionOptions) {
+    this.receiver = new FacetReceiver({
+      ...(opts.demod ? { demod: opts.demod } : {}),
+      ...(opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
+      ...(opts.apriltag !== undefined ? { apriltag: opts.apriltag } : {}),
+    });
+  }
 
   get finished(): boolean {
     return this.done;
   }
 
   reset(): void {
-    this.receiver = new FacetReceiver();
+    this.receiver = new FacetReceiver({
+      ...(this.opts.demod ? { demod: this.opts.demod } : {}),
+      ...(this.opts.ldaMode ? { ldaMode: this.opts.ldaMode } : {}),
+      ...(this.opts.apriltag !== undefined ? { apriltag: this.opts.apriltag } : {}),
+    });
     this.manifestFiles = null;
     this.manifestTried = null;
     this.done = false;

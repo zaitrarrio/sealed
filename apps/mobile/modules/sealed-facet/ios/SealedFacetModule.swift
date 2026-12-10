@@ -75,6 +75,22 @@ public final class SealedFacetModule: Module {
       #endif
     }
 
+    /// Cell classifier for grid tiers (Phase 1b, ABI 3): 0 sealed (VAMP only), 1 LDA colour demod.
+    Function("setDemod") { (handle: Int, kind: Int) in
+      #if SEALED_FACET_LIBRARY
+      guard let dec = self.decoders[handle] else { return }
+      facet_decoder_set_demod(dec, UInt32(kind))
+      #endif
+    }
+
+    /// AprilTag tracking experiment (Phase 4, ABI 4): 0 off, 1 on.
+    Function("setApriltag") { (handle: Int, enabled: Int) in
+      #if SEALED_FACET_LIBRARY
+      guard let dec = self.decoders[handle] else { return }
+      facet_decoder_set_apriltag(dec, UInt32(enabled))
+      #endif
+    }
+
     OnDestroy {
       #if SEALED_FACET_LIBRARY
       for (_, dec) in self.decoders { facet_decoder_free(dec) }

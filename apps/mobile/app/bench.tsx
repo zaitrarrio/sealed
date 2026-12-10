@@ -6,12 +6,13 @@
  * T0 (QR) is read by the platform detector, as real offline transfers are. The colour-grid tiers use the
  * native grid decoder on builds that ship it (ADR-0023), falling back to the JavaScript pixel decoder.
  */
-import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
+import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, FrameRecorder, QR_HOLDS, QR_PROFILES, RECORD_CAP_BYTES_NATIVE, TIMING_CHANNEL_LABELS, decodeRecording, describeQrStream, dualBlockedReason, dualFeasible, formatBenchmarkReport, formatRecordingStats, formatTimingRun, isDefaultQrStream, qrStreamSetting, telemetryFromBenchmarkReport, timingReportFromBenchmark, type QrStreamSetting, type RecordDecodeResult, type RecorderStats, type TimingChannelId, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Share, Text, View } from "react-native";
+import { PixelRatio, Platform, Share, Text, View, useWindowDimensions } from "react-native";
 import { CodeCamera } from "../src/components/CodeCamera";
+import { MonitorTelemetryCard } from "../src/components/MonitorTelemetry";
 import { TorchWatcher } from "../src/components/TorchWatcher";
 import { TorchPlayer, type TorchMessage } from "@sealed/core";
 import type { LockResult } from "../src/lib/camera-lock";
@@ -20,7 +21,7 @@ import { PixelCamera, type RawFrame } from "../src/components/PixelCamera";
 import { createGridDecoder, nativeFacetAvailable, nativeFormat } from "../src/lib/native-facet";
 import { formatBytes } from "../src/lib/bytes";
 import { session, useSession } from "../src/lib/session";
-import { Button, Card, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, errorMessage, fonts } from "../src/ui/kit";
+import { Button, Card, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage, fonts } from "../src/ui/kit";
 
 type Role = "show" | "film";
 type TierChoice = "0" | "1" | "2" | "3" | "4" | "5";
@@ -60,6 +61,23 @@ function ShowStream() {
   const [stream, setStream] = useState<BenchmarkStream | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Timing bench mode (Phase 3a, the acceptance gate): persisted, default off. When on, the Show side
+  // offers only the fixed Timing configs (grid tiers T1–T3 at 1 MB and 10 MB) and the filming phone's
+  // report shows the timing numbers for the run.
+  const [timingBench, setTimingBench] = useState(s.settings.timingBench ?? false);
+  // Dual-code grid sending (Phase 2): persisted, default off. The filming phone is the other phone running
+  // this same build, so this phone's native-decoder availability is the proxy for its decoder path.
+  const [dualCode, setDualCode] = useState(s.settings.dualCode ?? false);
+  // AprilTag tracking experiment (Phase 4, opt-in, default off): when on, this phone's grid streams paint
+  // tag36h11 corners (v3) and its filming meter locks them with the ported tauri tag tracker. The sealed
+  // tracker stays the default; v3 only engages when the filming phone advertised it too.
+  const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
+  const { width: winW, height: winH } = useWindowDimensions();
+  const dpr = PixelRatio.get();
+  const gridTier = tier === "1" || tier === "2" || tier === "3" ? (Number(tier) as 1 | 2 | 3) : null;
+  const dualPath = nativeFacetAvailable() ? "native" : "js";
+  const dualGate = gridTier ? dualFeasible(gridTier, Math.floor((winW - 16) * dpr), Math.floor(winH * 0.72 * dpr), dualPath) : { placement: null, why: null as string | null };
+  const dualActive = dualCode && dualGate.placement !== null;
 
   const chosen = qrStreamSetting({ symbolSize: Number(qrSize), codesPerScreen: Number(codes), holdRefreshes60: Number(hold) });
   const isSaved = chosen.symbolSize === saved.symbolSize && chosen.codesPerScreen === saved.codesPerScreen && chosen.holdRefreshes60 === saved.holdRefreshes60;
@@ -76,7 +94,7 @@ function ShowStream() {
             : `T${stream.tier}`;
     return (
       <View style={{ gap: 12 }}>
-        <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? Number(codes) : 1} caption={`bench ${profile} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? Number(codes) : 1} dualCode={dualActive} caption={`bench ${profile}${dualActive ? " · dual-code" : ""}${timingBench ? " · timing" : ""}${apriltag && gridTier ? " · apriltag v3" : ""} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} reduceMotion={s.settings.reduceMotion ?? false} />
         <TorchReadout />
         <P tone="subtle">The stream repeats until you stop it. The filming phone can start at any time.</P>
       </View>
@@ -85,19 +103,38 @@ function ShowStream() {
   const nominal = (Number(qrSize) * Number(codes) * (60 / Number(hold))) / 1024;
   return (
     <Stack>
+      <Toggle
+        label="Timing bench mode"
+        detail="The acceptance gate: fixed configs — grid tiers T1–T3 at 1 MB and 10 MB — timed end to end. The filming phone reports lock rate, codeword success, efficiency, wall time, goodput and projected goodput at 10/15/20/30 fps. Simulation is not a substitute: the real gate is two phones."
+        value={timingBench}
+        onChange={(v) => {
+          setTimingBench(v);
+          void session.updateSettings({ timingBench: v });
+          if (v && tier !== "1" && tier !== "2" && tier !== "3") setTier("1");
+        }}
+        testID="bench-timing"
+      />
       <Segmented label="Payload size" value={size} onChange={setSize} options={BENCHMARK_SIZES.map((b) => [String(b), formatBytes(b)] as const)} />
       <Segmented
         label="Stream type"
         value={tier}
         onChange={setTier}
-        options={[
-          ["5", "T5 Learned Grid"],
-          ["4", "T4 Patch (Baseline)"],
-          ["0", "QR"],
-          ["1", "T1 grid"],
-          ["2", "T2"],
-          ["3", "T3"],
-        ]}
+        options={
+          timingBench
+            ? ([
+                ["1", "T1 grid"],
+                ["2", "T2"],
+                ["3", "T3"],
+              ] as const)
+            : ([
+                ["5", "T5 Learned Grid"],
+                ["4", "T4 Patch (Baseline)"],
+                ["0", "QR"],
+                ["1", "T1 grid"],
+                ["2", "T2"],
+                ["3", "T3"],
+              ] as const)
+        }
       />
       {tier === "5" ? (
         <P tone="subtle">
@@ -134,6 +171,31 @@ function ShowStream() {
             : "Grid tiers carry more per frame, but this build decodes them in JavaScript (slow); film one below to measure it first."}
         </Notice>
       )}
+      {gridTier ? (
+        <>
+          <Toggle
+            label="Show two codes side by side"
+            detail="Dual-code: two frames of the same stream at once, about twice the symbols per second when the filming phone reads both. Off by default; only engages when this screen fits two readable codes."
+            value={dualCode}
+            onChange={(v) => {
+              setDualCode(v);
+              void session.updateSettings({ dualCode: v });
+            }}
+            testID="bench-dual-code"
+          />
+          <Toggle
+            label="AprilTag corners (experimental)"
+            detail="Experimental: grid streams paint tag36h11 corners (v3) instead of plain anchor corners, and the filming phone locks them with the ported AprilTag tracker (pose prediction, ROI, 5-frame holdover). The sealed tracker stays the default; v3 only engages when the filming phone advertised it too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real phone."
+            value={apriltag}
+            onChange={(v) => {
+              setApriltag(v);
+              void session.updateSettings({ experimentalApriltagTracking: v });
+            }}
+            testID="bench-apriltag"
+          />
+          {dualCode && !dualActive ? <Notice>{dualBlockedReason(dualGate.why, gridTier, dualPath)}</Notice> : null}
+        </>
+      ) : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Button
         title={busy ? "Preparing…" : "Show test stream"}
@@ -143,7 +205,7 @@ function ShowStream() {
         onPress={() => {
           setBusy(true);
           setError(null);
-          prepareBenchmarkStream({ size: Number(size), tier: Number(tier) as Tier, ...(tier === "0" ? { qr: { symbolSize: Number(qrSize), holdRefreshes60: Number(hold) } } : {}) })
+          prepareBenchmarkStream({ size: Number(size), tier: Number(tier) as Tier, apriltag: gridTier ? apriltag : false, ...(tier === "0" ? { qr: { symbolSize: Number(qrSize), holdRefreshes60: Number(hold) } } : {}) })
             .then(setStream)
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));
@@ -198,14 +260,34 @@ function UseForTransfers({ chosen, isSaved }: { chosen: QrStreamSetting; isSaved
 }
 
 function FilmStream() {
+  const s = useSession();
   const [path, setPath] = useState<"codes" | "pixels">("codes");
   const [run, setRun] = useState(0);
   const [running, setRunning] = useState(false);
   const meter = useRef(new BenchmarkMeter());
   const [report, setReport] = useState<BenchmarkReport | null>(null);
   const [copied, setCopied] = useState(false);
+  const [timingCopied, setTimingCopied] = useState(false);
+  // Timing bench mode (Phase 3a): the filming conditions, as the user sees them — the loopback bench
+  // knows its channel from the sim, but a live run only knows what the user reports.
+  const [channel, setChannel] = useState<TimingChannelId>("clean");
   const [lock, setLock] = useState<LockResult | null>(null);
   const [cameraFps, setCameraFps] = useState<number | null>(null);
+  // Record-then-decode diagnostic (Phase 3c): persisted, default off. When on, the pixels path records
+  // raw camera frames into a byte-capped ring buffer (300 MB on this phone, oldest evicted first);
+  // "Decode recording" replays them offline through the same decode path, so one filmed session can be
+  // re-decoded with either demodulator without re-filming. Local-only: the recording never leaves the
+  // phone, and no audio is recorded.
+  const [recordDecode, setRecordDecode] = useState(s.settings.recordDecode ?? false);
+  const recorder = useRef(new FrameRecorder(RECORD_CAP_BYTES_NATIVE));
+  const recordOn = useRef(recordDecode);
+  recordOn.current = recordDecode;
+  const [recStats, setRecStats] = useState<RecorderStats | null>(null);
+  const [replayDemod, setReplayDemod] = useState<"sealed" | "lda">(s.settings.demod ?? "sealed");
+  const [offline, setOffline] = useState<RecordDecodeResult | null>(null);
+  const [decoding, setDecoding] = useState(false);
+  const [decodeError, setDecodeError] = useState<string | null>(null);
+  const [offlineCopied, setOfflineCopied] = useState(false);
   const [torch, setTorch] = useState(false);
   const player = useMemo(() => new TorchPlayer(setTorch), []);
   useEffect(() => () => player.stop(), [player]);
@@ -216,10 +298,16 @@ function FilmStream() {
     const t = setInterval(() => {
       const r = meter.current.report();
       setReport(r);
+      if (recordOn.current) setRecStats(recorder.current.stats());
       if (r.stage === "verified" || r.stage === "failed") setRunning(false);
     }, 250);
     return () => clearInterval(t);
   }, [running, run]);
+
+  // A run stopped before the first 250 ms tick still leaves a recording worth showing.
+  useEffect(() => {
+    if (!running && recordOn.current) setRecStats(recorder.current.stats());
+  }, [running]);
 
   // Pixel-path runs teach the capability check how fast this phone decodes grid frames.
   useEffect(() => {
@@ -231,32 +319,93 @@ function FilmStream() {
   useEffect(() => () => native.current?.dispose(), []);
 
   const start = () => {
-    meter.current = new BenchmarkMeter();
+    const demod = s.settings.demod ?? "sealed";
+    const apriltag = s.settings.experimentalApriltagTracking ?? false;
+    meter.current = new BenchmarkMeter({ demod, apriltag });
     // Grid tiers through the native decoder when this build has it (ADR-0023).
     native.current?.dispose();
     native.current = path === "pixels" ? createGridDecoder([1, 2, 3, 4]) : null;
-    if (native.current) meter.current.useNative(native.current);
+    if (native.current) {
+      meter.current.useNative(native.current);
+      // The demodulator setting reaches the native decoder too (Phase 1b wired the JavaScript receiver
+      // only); without this an "LDA" run would measure sealed-native + LDA-fallback, and the Timing
+      // comparison would be meaningless on the path that does the real work.
+      meter.current.setDemod(demod);
+      // Same for the AprilTag experiment (Phase 4): the native decoder needs the flag too, or a v3 run
+      // would measure native-sealed + JS-tag-fallback.
+      meter.current.setApriltag(apriltag);
+    }
     setReport(meter.current.report());
     setCopied(false);
+    setTimingCopied(false);
+    setOffline(null);
+    setDecodeError(null);
+    setOfflineCopied(false);
+    recorder.current = new FrameRecorder(RECORD_CAP_BYTES_NATIVE);
+    setRecStats(null);
     setRun((n) => n + 1);
     setRunning(true);
   };
 
   const onCode = useCallback((text: string) => meter.current.pushCode(text), []);
-  const onImage = useCallback(async (image: RgbaImage) => meter.current.pushImage(image), []);
-  const onRaw = useCallback(async (f: RawFrame) => {
+  const onImage = useCallback(async (image: RgbaImage, at: number) => {
+    if (recordOn.current) {
+      recorder.current.record({ data: image.data, width: image.width, height: image.height, stride: image.width * 4, format: "rgba", at });
+    }
+    meter.current.pushImage(image);
+  }, []);
+  const onRaw = useCallback(async (f: RawFrame, at: number) => {
     const dec = native.current;
     if (!dec) return;
+    if (recordOn.current) {
+      recorder.current.record({ data: f.data, width: f.width, height: f.height, stride: f.bytesPerRow, format: nativeFormat(f.format), at });
+    }
     meter.current.pushRaw(f.data, f.width, f.height, f.bytesPerRow, nativeFormat(f.format));
   }, []);
+
+  /** Replays the recording offline through the same decode path, with the chosen demodulator. */
+  const decode = () => {
+    if (decoding) return;
+    setDecoding(true);
+    setDecodeError(null);
+    void decodeRecording(recorder.current, {
+      demod: replayDemod,
+      ...(nativeFacetAvailable() ? { makeNative: () => createGridDecoder([1, 2, 3, 4]) } : {}),
+    })
+      .then((r) => {
+        setOffline(r);
+        setOfflineCopied(false);
+      })
+      .catch((e: unknown) => setDecodeError(errorMessage(e)))
+      .finally(() => setDecoding(false));
+  };
 
   const lockLine = lock ? `locked ${lock.locked.join(", ") || "nothing"}${lock.bias !== undefined ? ` · bias ${lock.bias}` : ""}${lock.exposure ? ` · 1/${Math.round(1 / lock.exposure.durationS)} s ISO ${lock.exposure.iso}` : ""}` : "auto focus/exposure";
   const cameraLine = cameraFps ? `camera ${cameraFps} fps (reads cleanly up to ${Math.floor(cameraFps / 2)} frames/s)` : "camera fps unknown";
   const full = report ? { ...report, device: `${deviceLine()} · ${cameraLine} · ${lockLine}` } : null;
   const overlay = report ? <LiveNumbers r={report} lock={`${cameraLine} · ${lockLine}`} /> : null;
+  // Timing bench mode (Phase 3a): the timing view of this run, when the mode is on and a grid tier ran.
+  // Dual is detected from the meter (a push that accepted two frames); the channel is the user's call.
+  const timing =
+    s.settings.timingBench && full
+      ? timingReportFromBenchmark(full, {
+          demod: s.settings.demod ?? "sealed",
+          dual: (full.metricsSummary?.maxCodesPerPush ?? 0) >= 2,
+          apriltag: s.settings.experimentalApriltagTracking ?? false,
+          channel,
+        })
+      : null;
 
   return (
     <Stack>
+      {s.settings.timingBench ? (
+        <Segmented
+          label="Channel (conditions while filming)"
+          value={channel}
+          onChange={setChannel}
+          options={(["clean", "posed", "glare", "corner", "harsh"] as const).map((c) => [c, TIMING_CHANNEL_LABELS[c]] as const)}
+        />
+      ) : null}
       <Segmented
         label="Decoder"
         value={path}
@@ -269,6 +418,29 @@ function FilmStream() {
           ["pixels", nativeFacetAvailable() ? "Grid (native)" : "Grid (JavaScript)"],
         ]}
       />
+      {path === "pixels" ? (
+        <Toggle
+          label="Record frames, decode later"
+          detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. Local only: recordings never leave this phone, and no audio is recorded."
+          value={recordDecode}
+          onChange={(v) => {
+            setRecordDecode(v);
+            void session.updateSettings({ recordDecode: v });
+          }}
+          testID="bench-record-decode"
+        />
+      ) : null}
+      {path === "pixels" ? (
+        <Toggle
+          label="AprilTag tracking (experimental)"
+          detail="Experimental: locks grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the sender must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real phone."
+          value={s.settings.experimentalApriltagTracking ?? false}
+          onChange={(v) => {
+            void session.updateSettings({ experimentalApriltagTracking: v });
+          }}
+          testID="bench-apriltag-film"
+        />
+      ) : null}
       {!running ? <Button title={report ? "Film again" : "Start filming"} tone="primary" onPress={start} testID="bench-film" /> : null}
       {running ? (
         path === "codes" ? (
@@ -318,18 +490,77 @@ function FilmStream() {
         </>
       ) : null}
       {running ? <Button title="Stop" tone="ghost" onPress={() => setRunning(false)} /> : null}
-      {full ? (
+      {path === "pixels" && recordDecode && recStats && recStats.frames > 0 ? (
         <Card>
-          <P tone={full.stage === "failed" ? "danger" : full.stage === "verified" ? "ok" : "default"}>{full.verdict}</P>
-          <Progress fraction={full.fraction} label={`${full.symbolsReceived}/${full.symbolsNeeded || "?"} symbols`} />
-          <Text selectable style={{ fontFamily: fonts.mono, fontSize: 12, color: "#CFC4B8", lineHeight: 18 }}>
-            {formatBenchmarkReport(full)}
-          </Text>
-          <Row>
-            <Button small title={copied ? "Copied" : "Copy report"} onPress={() => void Clipboard.setStringAsync(`${formatBenchmarkReport(full)}\n\n${JSON.stringify(full)}`).then(() => setCopied(true))} />
-            <Button small tone="ghost" title="Share" onPress={() => void Share.share({ message: formatBenchmarkReport(full) })} />
-          </Row>
+          <P>{`Recording — ${formatRecordingStats(recStats)}`}</P>
+          <P tone="subtle">Local only — never uploaded, no audio. Delete removes it from this phone.</P>
+          {!running ? (
+            <>
+              <Segmented label="Replay demodulator" value={replayDemod} onChange={setReplayDemod} options={[["sealed", "Sealed"], ["lda", "LDA"]]} />
+              <Row>
+                <Button small title={decoding ? "Decoding…" : "Decode recording"} busy={decoding} onPress={decode} />
+                <Button
+                  small
+                  tone="danger"
+                  title="Delete recording"
+                  onPress={() => {
+                    recorder.current.clear();
+                    setRecStats(null);
+                    setOffline(null);
+                    setDecodeError(null);
+                  }}
+                />
+              </Row>
+              {decodeError ? <Notice tone="danger">{decodeError}</Notice> : null}
+              {offline ? (
+                <>
+                  <P tone={offline.report.stage === "failed" ? "danger" : offline.report.stage === "verified" ? "ok" : "default"}>
+                    {`Recorded decode · ${offline.replayed} frames replayed · ${offline.report.decoder ?? "javascript"} decoder · ${offline.demod === "lda" ? "LDA" : "Sealed"} demod`}
+                  </P>
+                  <Text selectable style={{ fontFamily: fonts.mono, fontSize: 12, color: "#CFC4B8", lineHeight: 18 }}>
+                    {formatBenchmarkReport(offline.report)}
+                  </Text>
+                  <Row>
+                    <Button small title={offlineCopied ? "Copied" : "Copy recorded report"} onPress={() => void Clipboard.setStringAsync(`${formatBenchmarkReport(offline.report)}\n\n${JSON.stringify(offline.report)}`).then(() => setOfflineCopied(true))} />
+                  </Row>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <P tone="subtle">Stop filming to decode the recording.</P>
+          )}
         </Card>
+      ) : null}
+      {full ? (
+        <>
+          <Card>
+            <P tone={full.stage === "failed" ? "danger" : full.stage === "verified" ? "ok" : "default"}>{full.verdict}</P>
+            <Progress fraction={full.fraction} label={`${full.symbolsReceived}/${full.symbolsNeeded || "?"} symbols`} />
+            <Text selectable style={{ fontFamily: fonts.mono, fontSize: 12, color: "#CFC4B8", lineHeight: 18 }}>
+              {formatBenchmarkReport(full)}
+            </Text>
+            <Row>
+              <Button small title={copied ? "Copied" : "Copy report"} onPress={() => void Clipboard.setStringAsync(`${formatBenchmarkReport(full)}\n\n${JSON.stringify(full)}`).then(() => setCopied(true))} />
+              <Button small tone="ghost" title="Share" onPress={() => void Share.share({ message: formatBenchmarkReport(full) })} />
+            </Row>
+          </Card>
+          {/* The monitor record: the same live numbers in the shape a paired monitor receives over the
+              back channel (Phase 3b). A remote monitor session feeds this same card; until one is
+              connected it shows this phone's own record. */}
+          <MonitorTelemetryCard tele={telemetryFromBenchmarkReport(full, "receiver")} label="Monitor record — what a paired monitor sees" />
+          {timing ? (
+            <Card>
+              <P>Timing bench — {TIMING_CHANNEL_LABELS[channel]} · {timing.demod === "lda" ? "LDA" : "Sealed"} demod{timing.dual ? " · dual-code" : ""}</P>
+              <Text selectable style={{ fontFamily: fonts.mono, fontSize: 12, color: "#CFC4B8", lineHeight: 18 }}>
+                {formatTimingRun(timing)}
+              </Text>
+              <P tone="subtle">Live run: efficiency uses captures as the frame count (the showing phone's tick count is unknown here); the loopback bench reports the exact figure. No real-phone Timing gate exists yet — this is the rehearsal.</P>
+              <Row>
+                <Button small title={timingCopied ? "Copied" : "Copy timing report"} onPress={() => void Clipboard.setStringAsync(formatTimingRun(timing)).then(() => setTimingCopied(true))} />
+              </Row>
+            </Card>
+          ) : null}
+        </>
       ) : null}
     </Stack>
   );

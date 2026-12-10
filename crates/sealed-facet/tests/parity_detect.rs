@@ -146,6 +146,9 @@ mod unit {
             unit: s.unit,
             score: s.score,
             mids: [None; 4],
+            version: 0,
+            tag_code: 0,
+            tag_corner_error_px: None,
         }
     }
 
@@ -510,7 +513,7 @@ mod e2e {
             );
             assert_eq!(grid_sizes_for(got), want.sizes, "set[{i}] sizes");
             for hs in &want.hs {
-                let h = grid_homography(got, hs.n, luma);
+                let h = grid_homography(got, hs.n, luma, 1);
                 match (&h, &hs.h) {
                     (Some(h), Some(w)) => {
                         assert_rel(h, w, 1e-9, &format!("set[{i}] gridHomography({})", hs.n));
@@ -521,7 +524,7 @@ mod e2e {
                 }
             }
         }
-        let coarse = grid_homography(&sets[0], v.n, luma).expect("coarse homography");
+        let coarse = grid_homography(&sets[0], v.n, luma, 1).expect("coarse homography");
         assert_rel(&coarse, &v.coarse, 1e-9, "coarse");
         let tier = GridTier::from_u8(v.tier).expect("grid tier");
         let pts = anchor_points(grid_layout_version(tier, 1), v.sigma);
@@ -634,7 +637,7 @@ mod e2e {
             let msets = mdet.detect(&mimg);
             assert!(!msets.is_empty(), "mirrored: expected at least 1 corner set");
             let mluma = mdet.luma.as_ref().unwrap();
-            let mh = grid_homography(&msets[0], v.n, mluma);
+            let mh = grid_homography(&msets[0], v.n, mluma, 1);
             assert!(mh.is_some(), "mirrored: grid_homography should succeed");
         }
     }
@@ -757,7 +760,7 @@ mod fixtures {
                 &format!("{name} detect"),
             );
             // Coarse homography.
-            let coarse = grid_homography(first, f.n, luma)
+            let coarse = grid_homography(first, f.n, luma, 1)
                 .unwrap_or_else(|| panic!("{name}: no homography"));
             assert_rel(&coarse, &f.coarse, 1e-9, &format!("{name} coarse"));
             // Model-based refinement from the coarse pose.

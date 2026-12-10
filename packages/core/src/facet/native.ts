@@ -14,12 +14,14 @@
  *   facet_decoder_frame_copy(dec, i, out, cap)           copies frame i into out (≤ cap); returns bytes copied
  *   facet_decoder_pixels_per_cell(dec)      (f32)        from the last decoded frame's homography, 0 if none
  *   facet_decoder_last_ms(dec)              (f32)        wall time of the last push, when the host provides a clock
+ *   facet_decoder_set_demod(dec, kind)                     cell classifier: 0 sealed (default), 1 LDA (ABI 3)
  *
  * Frames decoded by one push stay readable until the next push on the same decoder.
  */
 import type { RgbaImage } from "./types";
+import type { DemodKind } from "./demod-lda";
 
-export const NATIVE_ABI_VERSION = 2;
+export const NATIVE_ABI_VERSION = 4;
 
 export interface NativeExports {
   memory: WebAssembly.Memory;
@@ -33,6 +35,10 @@ export interface NativeExports {
   facet_decoder_frame_len(dec: number, i: number): number;
   facet_decoder_frame_copy(dec: number, i: number, out: number, cap: number): number;
   facet_decoder_pixels_per_cell(dec: number): number;
+  /** ABI 3: cell classifier for grid tiers (0 sealed, 1 LDA). Absent on ABI 2 modules. */
+  facet_decoder_set_demod?(dec: number, kind: number): void;
+  /** ABI 4: AprilTag tracking experiment (0 off, 1 on). Absent on ABI 3 modules. */
+  facet_decoder_set_apriltag?(dec: number, enabled: number): void;
 }
 
 /** Pixel layouts a camera may deliver to `pushRaw`. */
@@ -49,6 +55,10 @@ export interface GridFrameDecoder {
   /** The same for a raw camera buffer in any supported layout. */
   pushRaw(data: Uint8Array, width: number, height: number, stride: number, format: NativePixelFormat): Uint8Array[];
   readonly pixelsPerCell: number;
+  /** Cell classifier for grid tiers (Phase 1b); optional — decoders without it stay sealed. */
+  setDemod?(kind: DemodKind): void;
+  /** AprilTag tracking experiment (Phase 4); optional — decoders without it stay on the sealed tracker. */
+  setApriltag?(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -99,6 +109,22 @@ export class NativeGridDecoder implements GridFrameDecoder {
 
   get pixelsPerCell(): number {
     return this.x.facet_decoder_pixels_per_cell(this.dec);
+  }
+
+  /**
+   * Cell classifier for grid tiers (Phase 1b): `sealed` is the VAMP-only default, `lda` the ported
+   * tauri LDA colour demodulator. No-op on modules without the ABI 3 export (they stay sealed).
+   */
+  setDemod(kind: DemodKind): void {
+    this.x.facet_decoder_set_demod?.(this.dec, kind === "lda" ? 1 : 0);
+  }
+
+  /**
+   * AprilTag tracking experiment (Phase 4). No-op on modules without the ABI 4 export (they stay on the
+   * sealed tracker and reject v3 frames cleanly).
+   */
+  setApriltag(enabled: boolean): void {
+    this.x.facet_decoder_set_apriltag?.(this.dec, enabled ? 1 : 0);
   }
 
   dispose(): void {

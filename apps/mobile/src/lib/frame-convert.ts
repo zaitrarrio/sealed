@@ -1,8 +1,18 @@
 /**
  * Camera frame → RgbaImage for the Facet decoder. VisionCamera delivers 8-bit RGB frames as BGRA on iOS
- * ('rgb-bgra-8-bit') and RGBA or RGB on Android, with row padding (bytesPerRow ≥ width × bpp). The decoder
- * wants tightly packed RGBA and gains nothing above ~1000 px on the long side, so this also box-downsamples by an
- * integer factor. Pure, so it is unit-tested.
+ * ('rgb-bgra-8-bit') and RGBA or RGB on Android, with row padding (bytesPerRow ≥ width × bpp).
+ *
+ * The frame is box-downsampled to ≤ 1024 px on the long side. A cap raise to 1920 was tried Dec 9, 2026
+ * and REVERTED the same day: on simulated captures where the code is small in frame, full resolution
+ * rescues T2/T3 (T2 0/10 → 9/10, T3 0/10 → 8/10 decoded frames), but the GridDetector returns ZERO
+ * corner sets on grid-filling frames at ≥ 1440 px (measured: clean T1 renders, FacetReceiver 9/9 decoded
+ * at 960, 13/20 at 1280, 0/20 at 1440 and 1920; detector 2 corner sets at 960, 0 at 1440/1920) — so a
+ * 1920 cap breaks the common case of the user holding the phone close, and broke the mobile
+ * pixel-fallback broadcast test (0/36 frames decoded at 1920 vs complete in 7 at 1024). The detector
+ * failure is in detection, not observation, so the correct fix is ROI-crop: detect at ≤ 1024, then sample
+ * the detected region at native resolution — that needs the detected corners plumbed out of the receiver
+ * first and is a separate follow-up, not this cap. The native path gets raw full-res frames and is
+ * unaffected by this file.
  */
 import type { NativePixelFormat, RgbaImage } from "@sealed/core";
 

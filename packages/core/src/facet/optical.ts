@@ -42,10 +42,16 @@ export class OpticalError extends Error {
 }
 
 /** Receiver step 1 (§6.5): a reverse key code to display, and the nonce to keep for the SAS. */
-export function createReverseKeyOffer(origin: string, device: { agreement: AgreementKey }, label: string, tier: Tier): { code: string; nonce: Uint8Array } {
+export function createReverseKeyOffer(
+  origin: string,
+  device: { agreement: AgreementKey },
+  label: string,
+  tier: Tier,
+  opts?: { apriltag?: boolean },
+): { code: string; nonce: Uint8Array } {
   if (!isTier(tier)) throw new RangeError(`invalid capability tier ${String(tier)}`);
   const nonce = randomBytes(16);
-  const code = reverseKeyCode(origin, { receiverPublicKey: device.agreement.publicKey, nonce, tier, label });
+  const code = reverseKeyCode(origin, { receiverPublicKey: device.agreement.publicKey, nonce, tier, label, ...(opts?.apriltag ? { apriltag: true } : {}) });
   return { code, nonce };
 }
 
@@ -72,6 +78,11 @@ export async function prepareAirgapStream(o: {
   tier?: Tier;
   /** T0 stream shape: bytes per QR code and frame hold (ADR-0019). */
   qr?: QrStreamOptions;
+  /**
+   * Phase 4: the sender's own AprilTag experiment flag. v3 is emitted only when this is true AND the
+   * receiver advertised v3 in its reverse key (`rk.apriltag`); otherwise the stream stays at v2.
+   */
+  apriltag?: boolean;
 }): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array }> {
   const rk = o.reverseKey;
   const requested = o.tier ?? (isTier(rk.tier) ? rk.tier : DEFAULT_AIRGAP_TIER);
@@ -97,6 +108,8 @@ export async function prepareAirgapStream(o: {
     streamId,
     descriptor: { senderPublicKey: senderAgreement.publicKey, wrap, manifestPart, senderLabel: o.senderLabel },
     ...(o.qr ? { qr: o.qr } : {}),
+    // v3 only when both sides opted in (receiver advertisement + sender experiment); T0 ignores it.
+    ...(o.apriltag === true && rk.apriltag === true ? { codecVersion: 3 as const } : {}),
   });
   const sas = airgapSas(rk.nonce, streamId, rk.receiverPublicKey, senderAgreement.publicKey);
   return { sender, sas, transferId };
@@ -128,6 +141,8 @@ export async function prepareBroadcastStream(o: {
   interleaveCompatible?: boolean;
   /** T0 stream shape: bytes per QR code and frame hold (ADR-0019). */
   qr?: QrStreamOptions;
+  /** Phase 4: emit v3 (AprilTag corners) instead of v2. The sender's own experiment flag; receivers without it reject v3 cleanly. */
+  apriltag?: boolean;
 }): Promise<{ sender: FacetSender; transferId: Uint8Array }> {
   const tier = o.tier ?? DEFAULT_BROADCAST_TIER;
   if (!isTier(tier)) throw new RangeError(`invalid tier ${String(tier)}`);
@@ -164,6 +179,7 @@ export async function prepareBroadcastStream(o: {
     interleaveCompatible: o.interleaveCompatible === true,
     ...(compatibleSignature ? { compatibleSignature } : {}),
     ...(o.qr ? { qr: o.qr } : {}),
+    ...(o.apriltag === true ? { codecVersion: 3 as const } : {}),
   });
   return { sender, transferId };
 }

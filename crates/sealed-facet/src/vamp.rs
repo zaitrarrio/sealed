@@ -499,6 +499,9 @@ pub struct VampProblem<'a> {
     pub centroids: &'a [f32],
     /// Noise variance per feature component.
     pub noise_variance: f64,
+    /// Optional per-cell LDA colour log-priors (`[cell-in-`cells` × K]`, log p): the denoiser's
+    /// symbol costs gain −log p(colour). Colour only — the joint detector still owns shape.
+    pub lda_log_prior: Option<&'a [f32]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -604,6 +607,7 @@ impl SymbolTable {
         &self,
         g2: f64,
         rr: &[f64; 12],
+        log_prior: Option<&[f32]>,
         scores: &mut [f64],
         proj: &mut [f64],
         wf: &mut [f64],
@@ -628,7 +632,9 @@ impl SymbolTable {
                 let f = &self.fills[sh * 4..sh * 4 + 4];
                 let dot = f[0] * p0 + f[1] * p1 + f[2] * p2 + f[3] * p3;
                 let sy = k * 16 + sh;
-                let v = 0.5 * g2 * (self.xx[sy] - 2.0 * dot);
+                // LDA colour prior (when present): a likely colour lowers the symbol's cost.
+                let lp = log_prior.map_or(0.0, |lp| lp[k] as f64);
+                let v = 0.5 * g2 * (self.xx[sy] - 2.0 * dot) - lp;
                 scores[sy] = v;
                 if v < best {
                     second = best;
@@ -785,6 +791,7 @@ pub fn vamp_detect(
         // Denoiser: discrete posterior per unknown cell under r₂ ~ N(x, 1/γ₂), cells split across threads.
         {
             let (r2, idx, table) = (&r2, &idx, &table);
+            let lda_log_prior = problem.lda_log_prior;
             let parts = parts_for(count, DENOISE_MIN_CELLS);
             par_rows(&mut denoised, DENOISE_OUT, 1, parts, |cell0, rows| {
                 let mut scores = vec![0f64; s_n];
@@ -800,7 +807,8 @@ pub fn vamp_detect(
                             rr[q * 3 + ch] = r2[ch][p];
                         }
                     }
-                    table.posterior(g2, &rr, &mut scores, &mut proj, &mut wf, &mut wf2, out);
+                    let lp = lda_log_prior.map(|lp| &lp[j * k_n..(j + 1) * k_n]);
+                    table.posterior(g2, &rr, lp, &mut scores, &mut proj, &mut wf, &mut wf2, out);
                 }
             });
         }

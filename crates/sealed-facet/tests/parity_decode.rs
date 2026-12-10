@@ -508,6 +508,7 @@ fn vamp_detect_matches() {
         cells: &d.cells,
         centroids: &centroids,
         noise_variance: d.noise_variance,
+        lda_log_prior: None,
     };
     let r = vamp_detect(&problem, &DEFAULT_VAMP_OPTIONS, None).expect("vamp");
     assert_decision(&r.sym, &r.margin, &d.vamp, 1e-4, "vamp");

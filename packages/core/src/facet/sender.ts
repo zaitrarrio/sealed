@@ -17,7 +17,7 @@ import { RaptorQEncoder, encodeOti, type Oti } from "../fec/index";
 import { randomBytes } from "../crypto/primitives";
 import type { FacetFrame, FrameType, RgbaImage, StreamDescriptor, Tier } from "./types";
 import { QR_HOLDS, TIERS, planStreamOti, type GridTier } from "./tiers";
-import { CODEC_VERSION, encodeFrameHeader } from "./header";
+import { encodeFrameHeader } from "./header";
 import { encodeDescriptorPayload } from "./descriptor";
 import { calibrationPicture, dataPicture, gridLayout } from "./grid";
 import { renderPicture } from "./render";
@@ -47,6 +47,12 @@ export interface FacetSenderOptions {
   /** Optional finite budget: repair symbols sent after the source phase, as a fraction of K per block. Default: unlimited (spec §7.5). */
   repairFraction?: number;
   /**
+   * Codec version for grid tiers (Phase 4): 2 (default, plain anchor corners) or 3 (AprilTag corners, tags
+   * painted per `tagCode` — `next()` uses code A, `nextDual()` emits A then B). T0 QR frames always stay at
+   * v1. Only meaningful when the receiver advertised v3 (see `prepareAirgapStream`'s `apriltag` option).
+   */
+  codecVersion?: 2 | 3;
+  /**
    * Signature for the interleaved T0 descriptor. A Broadcast signature binds the descriptor's own OTI, and the T0
    * sub-stream has a different OTI (T = 840), so it needs its own signature over that OTI (`planStreamOti(envelope.length, 0)`).
    */
@@ -65,6 +71,10 @@ interface InternalFrame extends FacetFrame {
   readonly sbn: number;
   readonly esi: number;
   readonly streamId: Uint8Array;
+  /** Header version nibble actually stamped on this frame (1 for T0, 2 or 3 for grid tiers). */
+  readonly version: 1 | 2 | 3;
+  /** AprilTag code painted in the corner zones (v3 only; 0 = A, 1 = B). */
+  readonly tagCode: 0 | 1;
 }
 
 const CALIBRATION_EVERY = 64;
@@ -162,6 +172,7 @@ class TierStream {
     private readonly loop: boolean,
     repairFraction: number,
     qr: FacetSenderOptions["qr"] = {},
+    private readonly codecVersion: 2 | 3 = 2,
   ) {
     this.symbolSize = tier === 0 ? (qr.symbolSize ?? TIERS[0].symbolSize) : TIERS[tier].symbolSize;
     this.hold = tier === 0 ? (qr.holdRefreshes60 ?? TIERS[0].holdRefreshes60) : TIERS[tier].holdRefreshes60;
@@ -203,7 +214,7 @@ class TierStream {
     return "data";
   }
 
-  next(sequence: number): InternalFrame {
+  next(sequence: number, tagCode: 0 | 1 = 0): InternalFrame {
     let type = this.nextType();
     this.position++;
     let sbn = 0;
@@ -226,14 +237,15 @@ class TierStream {
     } else {
       payload = new Uint8Array(0);
     }
-    // Grid tiers emit codec v2 headers (dedicated mid-edge lock pixels, ADR-0025); T0 QR frames stay at v1.
+    // Grid tiers emit codec v2/v3 headers (v3 = AprilTag corners, Phase 4); T0 QR frames stay at v1.
+    const version: 1 | 2 | 3 = isGridTier(this.tier) ? this.codecVersion : 1;
     const header = encodeFrameHeader(
       { tier: this.tier, type, loop: this.loop, signed: this.signed, streamId: this.streamId, sbn, esi },
       payload,
-      isGridTier(this.tier) ? CODEC_VERSION : 1,
+      version,
     );
     const hold = this.hold;
-    return { tier: this.tier, type, holdRefreshes: hold, sequence, header, payload, sbn, esi, streamId: this.streamId };
+    return { tier: this.tier, type, holdRefreshes: hold, sequence, header, payload, sbn, esi, streamId: this.streamId, version, tagCode };
   }
 }
 
@@ -258,7 +270,7 @@ export class FacetSender {
     // Spec §7.5: after the source symbols, repair symbols continue indefinitely until the user stops the stream.
     // A finite budget is opt-in (fixtures, recordings).
     const repairFraction = opts.repairFraction ?? Number.POSITIVE_INFINITY;
-    this.primary = new TierStream(opts.tier, opts.envelope, this.streamId, opts.descriptor, loop, repairFraction, opts.qr);
+    this.primary = new TierStream(opts.tier, opts.envelope, this.streamId, opts.descriptor, loop, repairFraction, opts.qr, opts.codecVersion ?? 2);
     this.descriptor = this.primary.descriptor;
     if (opts.interleaveCompatible && opts.tier !== 0) {
       const base = { ...opts.descriptor };
@@ -291,7 +303,26 @@ export class FacetSender {
     return this.primary.oti;
   }
 
+  /**
+   * Two frames of this stream in one tick (Phase 2 dual-code, tauri `next_frame_code`): each call advances the
+   * packet queue, so the two copies show different frames of the same stream — disjoint SBN/ESI ranges for data
+   * frames, identical calibration/descriptor frames. Grid tiers only, and only without an interleaved T0 stream
+   * (a dual tick is two grid frames; the T0 interleave pattern has no second grid slot). At v3 the two copies
+   * carry different AprilTag codes (A then B), so a receiver that sees either copy locks on identified tags.
+   */
+  nextDual(): [FacetFrame, FacetFrame] {
+    if (!isGridTier(this.tier)) throw new RangeError("dual-code is for grid tiers 1–3");
+    if (this.compatible) throw new RangeError("dual-code needs a single grid stream (no interleaved T0)");
+    return [this.nextInternal(0), this.nextInternal(1)];
+  }
+
+  /** Next frame of the primary (or interleaved T0) stream, painted with AprilTag code A at v3. */
   next(): FacetFrame {
+    return this.nextInternal(0);
+  }
+
+  /** One frame, rendered with the given AprilTag code at v3 (ignored at v2). */
+  private nextInternal(tagCode: 0 | 1): FacetFrame {
     const seq = this.sequence++;
     let stream = this.primary;
     if (this.compatible) {
@@ -299,7 +330,7 @@ export class FacetSender {
       stream = useCompat ? this.compatible : this.primary;
       if (stream.done && !(useCompat ? this.primary : this.compatible).done) stream = useCompat ? this.primary : this.compatible;
     }
-    const f = stream.next(seq);
+    const f = stream.next(seq, tagCode);
     // Keep only a short history for render(); UIs render a frame right after next().
     this.frames.set(seq, f);
     if (this.frames.size > 16) {
@@ -335,7 +366,7 @@ export class FacetSender {
     if (!f) throw new RangeError(`frame ${frame.sequence} is no longer available; render frames right after next()`);
     if (f.tier === 0) return renderQrFrame(f.header, f.payload, sizePx);
     const tier = f.tier as GridTier;
-    const layout = gridLayout(tier);
+    const layout = gridLayout(tier, f.version, f.tagCode);
     const pic =
       f.type === "calibration"
         ? calibrationPicture(layout, f.header)

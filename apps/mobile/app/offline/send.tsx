@@ -90,7 +90,7 @@ export default function SendOffline() {
     if (!rk || files.length === 0 || prepared || busy || error) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapStream({ files: toEnvelopeInputs(files), reverseKey: rk, ...(signedBy ? { senderKeys: signedBy } : {}), senderLabel: s.profile.label || "Sealed sender", qr: qrStream })
+    prepareAirgapStream({ files: toEnvelopeInputs(files), reverseKey: rk, ...(signedBy ? { senderKeys: signedBy } : {}), senderLabel: s.profile.label || "Sealed sender", qr: qrStream, apriltag: s.settings.experimentalApriltagTracking ?? false })
       .then((p) => {
         setPrepared({ sender: p.sender, sas: p.sas });
         setStreaming(true);

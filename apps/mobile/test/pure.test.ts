@@ -1,4 +1,4 @@
-import { CodeError, claimCode, createReverseKeyOffer, randomBytes, SoftwareAgreementKey, toB64url } from "@sealed/core";
+import { CodeError, claimCode, createReverseKeyOffer, parseCode, randomBytes, SoftwareAgreementKey, toB64url } from "@sealed/core";
 import { describe, expect, it } from "vitest";
 import { tierForMeasurement } from "../src/lib/capability";
 import { inAppRouteFor, peekCode, takeCode } from "../src/lib/code-stash";
@@ -77,6 +77,20 @@ describe("code stash and routing", () => {
     expect(inAppRouteFor(rk.code, [ORIGIN]).startsWith("/k?ref=")).toBe(true);
   });
 
+  it("advertises AprilTag v3 in the reverse key only when the experiment is on (Phase 4)", () => {
+    const apriltagOf = (code: string): boolean => {
+      const parsed = parseCode(code, [ORIGIN]);
+      expect(parsed.kind).toBe("reverse-key");
+      if (parsed.kind !== "reverse-key") throw new Error("not a reverse key");
+      return parsed.apriltag;
+    };
+    const off = createReverseKeyOffer(ORIGIN, { agreement: new SoftwareAgreementKey() }, "Phone", 1);
+    const on = createReverseKeyOffer(ORIGIN, { agreement: new SoftwareAgreementKey() }, "Phone", 1, { apriltag: true });
+    expect(apriltagOf(off.code)).toBe(false);
+    expect(apriltagOf(on.code)).toBe(true);
+    expect(apriltagOf(createReverseKeyOffer(ORIGIN, { agreement: new SoftwareAgreementKey() }, "Phone", 1, { apriltag: false }).code)).toBe(false);
+  });
+
   it("rejects codes from untrusted origins", () => {
     const claim = claimCode("https://evil.example", randomBytes(16), randomBytes(16));
     expect(() => inAppRouteFor(claim, [ORIGIN])).toThrow(CodeError);
@@ -124,5 +138,17 @@ describe("code layout", () => {
     expect(new Set(four.map((s) => s.x)).size).toBe(2);
     expect(new Set(four.map((s) => s.y)).size).toBe(2);
     expect(layoutCodes(1, 300, 500)[0]).toEqual({ x: 0, y: 100, side: 300 });
+  });
+
+  it("dualGridSlots sizes two grid codes by the placement gate, or null when they do not fit", async () => {
+    const { dualGridSlots } = await import("../src/lib/frame-scheduler");
+    // 1920×1080 device px (e.g. 640×360 CSS at dpr 3): T1 scale 7, side 868 device px = 289.3 CSS px.
+    const wide = dualGridSlots(1, 640, 360, 3);
+    expect(wide).not.toBeNull();
+    expect(wide![0]!.y).toBe(wide![1]!.y);
+    expect(wide![1]!.x).toBeGreaterThan(wide![0]!.x);
+    expect(wide![0]!.side).toBeCloseTo((7 * 124) / 3, 6);
+    // A 4:3 area fails the placement area test.
+    expect(dualGridSlots(1, 341, 256, 3)).toBeNull();
   });
 });

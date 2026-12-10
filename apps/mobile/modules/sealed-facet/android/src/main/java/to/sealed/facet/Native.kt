@@ -18,4 +18,6 @@ internal object Native {
   external fun push(dec: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int, format: Int): Int
   external fun frame(dec: Long, i: Int): ByteArray
   external fun pixelsPerCell(dec: Long): Float
+  external fun setDemod(dec: Long, kind: Int)
+  external fun setApriltag(dec: Long, enabled: Int)
 }

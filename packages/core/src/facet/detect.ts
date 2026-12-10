@@ -50,6 +50,27 @@ export interface CornerSet {
    * only on v2 frames; the homography is fitted to the corners plus every mid listed here.
    */
   readonly mids: readonly (readonly [number, number] | null)[];
+  /**
+   * Codec version this set was detected under (Phase 4): 3 for AprilTag sets (tag corners), undefined for
+   * finder sets (the version is then implied by the grid size). A set with version 3 is sampled with the
+   * v3 layout of its `tagCode`.
+   */
+  readonly version?: 1 | 2 | 3;
+  /** AprilTag code (0 = A, 1 = B) of a version-3 set; the v3 layout is painted with that code's tag IDs. */
+  readonly tagCode?: 0 | 1;
+  /**
+   * Tag-corner fit residual (px) of a version-3 set, from `fitTagPose` — the tag corner error the
+   * backchannel reports. Undefined for finder sets (the receiver measures `homographyCornerError`).
+   */
+  readonly tagCornerErrorPx?: number;
+}
+
+/** A clustered anchor hit (centre, fitted unit, hit count), as the detector reports it after a scan. */
+export interface AnchorCluster {
+  readonly x: number;
+  readonly y: number;
+  readonly unit: number;
+  readonly w: number;
 }
 
 /** Anchor identity: 0–3 = corner (TL, TR, BR, BL), 4 = mid-edge lock anchor (ADR-0025). */
@@ -294,6 +315,13 @@ export class GridDetector {
   /** Luma plane of the most recent `detect` call. */
   luma: LumaPlane | null = null;
 
+  /**
+   * Mid-edge lock anchor clusters of the most recent `detect` call (centre, fitted unit, hit count).
+   * The AprilTag path (Phase 4) attaches these to a tag-derived corner set: the mids are found by the same
+   * row scan whether or not any corner set exists, so a v3 frame still reports its mids here.
+   */
+  midClusters: AnchorCluster[] = [];
+
   detect(img: RgbaImage): CornerSet[] {
     const W = img.width;
     const H = img.height;
@@ -358,6 +386,9 @@ export class GridDetector {
         addHit(target, m.id, fx, cy, (m.unit + v.unit + h2.unit) / 3);
       }
     }
+    // Stash the mid clusters for the AprilTag path (Phase 4): a v3 frame has no finder corners, but its
+    // mid-edge anchors are still found by this scan and attach to a tag-derived corner set.
+    this.midClusters = midClusters.map((c) => ({ x: c.sx / c.w, y: c.sy / c.w, unit: c.su / c.w, w: c.w }));
     return selectCornerSets(clusters, midClusters);
   }
 
@@ -532,8 +563,11 @@ function cross(o: readonly [number, number], a: readonly [number, number], b: re
  * from averaging adjacent corners: under perspective the image of an edge midpoint is not the midpoint of the
  * edge's image (off by 1–1.5 cells at the capture angles used here), which left the 2-cell attachment gate
  * marginal. Corner averaging is the fallback if the homography is degenerate.
+ *
+ * Exported for the AprilTag path (Phase 4): a tag-derived corner set attaches its mids the same way, from
+ * the tag fit's corners.
  */
-function attachMids(points: readonly (readonly [number, number])[], unit: number, midClusters: Cluster[]): (readonly [number, number] | null)[] {
+export function attachMids(points: readonly (readonly [number, number])[], unit: number, midClusters: readonly AnchorCluster[]): (readonly [number, number] | null)[] {
   const sides = [0, 1, 2, 3].map((i) => {
     const p = points[i] as [number, number];
     const q = points[(i + 1) % 4] as [number, number];
@@ -550,24 +584,26 @@ function attachMids(points: readonly (readonly [number, number])[], unit: number
         return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as [number, number];
       });
   return predicted.map(([px, py]) => {
-    let best: Cluster | null = null;
+    let best: AnchorCluster | null = null;
     let bestD = Infinity;
     for (const c of midClusters) {
       if (c.w < 2) continue;
-      const cu = c.su / c.w;
+      const cu = c.unit;
       if (cu < unit / 1.4 || cu > unit * 1.4) continue;
-      const d = Math.hypot(c.sx / c.w - px, c.sy / c.w - py);
+      const d = Math.hypot(c.x - px, c.y - py);
       if (d < bestD) {
         bestD = d;
         best = c;
       }
     }
     if (!best || bestD > 2 * unit) return null;
-    return [best.sx / best.w, best.sy / best.w] as [number, number];
+    return [best.x, best.y] as [number, number];
   });
 }
 
 function selectCornerSets(clusters: Cluster[], midClusters: Cluster[]): CornerSet[] {
+  // `attachMids` takes the converted mid clusters (`AnchorCluster`); `midOnlySets` below takes the raw ones.
+  const mids: AnchorCluster[] = midClusters.map((c) => ({ x: c.sx / c.w, y: c.sy / c.w, unit: c.su / c.w, w: c.w }));
   const per: Cluster[][] = [[], [], [], []];
   for (const c of clusters) if (c.w >= 2) (per[c.id] as Cluster[]).push(c);
   for (const p of per) p.sort((a, b) => b.w - a.w);
@@ -597,7 +633,7 @@ function selectCornerSets(clusters: Cluster[], midClusters: Cluster[]): CornerSe
             if (mean / u < 0.6 * minSide || mean / u > 1.5 * maxSide) continue;
             const signs = [0, 1, 2, 3].map((i) => Math.sign(cross(pts[i] as [number, number], pts[(i + 1) % 4] as [number, number], pts[(i + 2) % 4] as [number, number])));
             if (signs.some((s) => s === 0 || s !== signs[0])) continue;
-            out.push({ points: pts, unit: u, score: cs.reduce((s, k) => s + k.w, 0), mids: attachMids(pts, u, midClusters) });
+            out.push({ points: pts, unit: u, score: cs.reduce((s, k) => s + k.w, 0), mids: attachMids(pts, u, mids) });
           }
         }
       }
@@ -609,8 +645,24 @@ function selectCornerSets(clusters: Cluster[], midClusters: Cluster[]): CornerSe
     // the header CRC disambiguates them downstream.
     for (const set of midOnlySets(midClusters)) out.push(set);
   }
-  out.sort((x, y) => y.score - x.score);
+  // Rank squarest first, then by hit count (Phase 2 dual-code): a true code is a square up to perspective
+  // foreshortening, while a phantom cross-set borrows corners from two codes — one side spans ~2 code widths
+  // and another ~1, so its sides deviate ≥ ~0.4 from their mean. Score alone cannot separate them (a phantom
+  // reuses the true corners' clusters, so it scores the same), and with the list capped at 4 the second true
+  // code was crowded out by phantoms. The receiver's CRC-continue still rejects any phantom that survives.
+  out.sort((x, y) => sideDeviation(x.points) - sideDeviation(y.points) || y.score - x.score);
   return out.slice(0, 4);
+}
+
+/** Largest relative deviation of a corner set's four sides from their mean (0 for a perfect square). */
+function sideDeviation(points: readonly (readonly [number, number])[]): number {
+  const sides = [0, 1, 2, 3].map((i) => {
+    const p = points[i] as [number, number];
+    const q = points[(i + 1) % 4] as [number, number];
+    return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  });
+  const mean = sides.reduce((s, v) => s + v, 0) / 4;
+  return mean > 0 ? Math.max(...sides.map((s) => Math.abs(s - mean) / mean)) : Infinity;
 }
 
 /**
@@ -724,11 +776,15 @@ export function anchorCenterPoints(n: number): [number, number][] {
  * On v2 frames the fit uses the four corners plus every attached mid-edge lock anchor (least squares over
  * eight points), so each edge's position is measured directly; on v1 frames, or when no mid was found, it is
  * the four-corner fit as before. Mid anchors are ignored for v1 grid sizes (a spurious mid match must never
- * bend a v1 or patch-modem frame).
+ * bend a v1 or patch-modem frame). On v3 (AprilTag) frames the mids are used the same way, but the
+ * band-edge refinement is skipped: a tag's border is not the concentric-anchor band pattern that
+ * `refineAnchors` looks for, and the tag fit's own corners are already the refined seed.
+ * `version` defaults to the set's detected version, else the size-implied one.
  */
-export function gridHomography(set: CornerSet, n: number, luma: LumaPlane): Homography | null {
+export function gridHomography(set: CornerSet, n: number, luma: LumaPlane, version?: 1 | 2 | 3): Homography | null {
+  const v = version ?? set.version ?? gridVersionForSize(n) ?? 2;
   const centers = anchorCenterPoints(n);
-  const useMids = gridVersionForSize(n) === 2 && set.mids.some((m) => m !== null);
+  const useMids = v >= 2 && set.mids.some((m) => m !== null);
   const fit = (cornerPts: readonly (readonly [number, number])[]): Homography | null => {
     if (!useMids) return homographyFrom4(centers, cornerPts);
     const src: (readonly [number, number])[] = [...centers];
@@ -744,6 +800,7 @@ export function gridHomography(set: CornerSet, n: number, luma: LumaPlane): Homo
   };
   let h = fit(set.points);
   if (!h) return null;
+  if (v === 3) return h;
   for (let iter = 0; iter < 2; iter++) {
     const refined = refineAnchors(h, n, luma);
     if (!refined) break;
@@ -752,6 +809,36 @@ export function gridHomography(set: CornerSet, n: number, luma: LumaPlane): Homo
     h = h2;
   }
   return h;
+}
+
+/**
+ * RMS reprojection error (px) of the detected anchor centers through a fitted homography: the four corners
+ * plus every attached mid-edge anchor on v2 frames (mirrors `gridHomography`'s point set, so a v2 frame's
+ * value is the eight-point fit residual). Measured against the *detected* centers, not the sub-cell-refined
+ * ones the fit passes through — so it also carries the anchor-refinement displacement, and a v1 frame (exact
+ * four-point fit) reads small-but-nonzero rather than zero. Null when there are no points to check.
+ */
+export function homographyCornerError(set: CornerSet, n: number, h: Homography, version?: 1 | 2 | 3): number | null {
+  const v = version ?? set.version ?? gridVersionForSize(n) ?? 2;
+  const src: [number, number][] = [...anchorCenterPoints(n)];
+  const dst: (readonly [number, number])[] = [...set.points];
+  if (v >= 2) {
+    const mids = midCenterPoints(n);
+    set.mids.forEach((m, i) => {
+      if (m) {
+        src.push(mids[i] as [number, number]);
+        dst.push(m);
+      }
+    });
+  }
+  if (src.length === 0) return null;
+  let se = 0;
+  for (let i = 0; i < src.length; i++) {
+    const [u, v] = project(h, (src[i] as [number, number])[0], (src[i] as [number, number])[1]);
+    const d = dst[i] as readonly [number, number];
+    se += (u - d[0]) ** 2 + (v - d[1]) ** 2;
+  }
+  return Math.sqrt(se / src.length);
 }
 
 function meanLuma(h: Homography, luma: LumaPlane, cx: number, cy: number, r: number): number {

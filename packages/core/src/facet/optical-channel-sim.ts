@@ -52,6 +52,97 @@ export interface SimulatedCapture {
   epochsContributed: number[];
 }
 
+/**
+ * Timing-bench channel presets (Phase 3a), adapted from tauri's `PRESETS` in `app/src/lib/bench.ts`.
+ * Same five scenarios — Clean, Rotated + tilted, Glare, Glare on a corner, Harsh — mapped onto this sim's
+ * own knobs; tauri's grids and palettes are not copied, and its `sim.rs` is not ported. Mapping notes:
+ * tauri `fill` → `scale`; `rotation` → `rotationDeg`; `tiltX`/`tiltY` → `skew` (perspective, approximated
+ * from the combined tilt); `noise` → `readNoise` + `shotNoiseScale`; `glareStrength`/`glareRadius`/`glareU`/
+ * `glareV` → `specularGlare` (strength rescaled: a specular glare spot SATURATES the sensor, so peak ≈ 1 means
+ * full white at the disc centre falling off linearly to the edge — tauri's 380–500 maps to 0.85–1.0;
+ * the physics sim multiplies peak by 2.5 in linear light, so peak 0.95 saturates a core of ~0.6 × radius,
+ * and the fast loopback sim blends the same peak toward white in sRGB. A peak of 0.6 was tried first and
+ * measured as a no-op at 1 MB (T1 glare identical to clean, lock 100%, 162 ticks) — a 60% wash compresses
+ * colour distance but leaves it RS-correctable, so it does not discriminate; peaks below ~0.85 do not
+ * belong in a glare preset. Positions are tauri's code fractions mapped onto the sensor — the code spans roughly
+ * 10–90% of the sensor, so sensor_u ≈ 0.1 + 0.8 × code_u). Tauri's `mirror` (Harsh) is NOT expressible here — this sim's homography is
+ * orientation-preserving — so Harsh uses the 211° rotation (≡ 31° past upside-down) plus tilt, noise and
+ * glare instead; the fast loopback sim documents the same omission.
+ */
+export type OpticalChannelPresetId = "clean" | "posed" | "glare" | "corner" | "harsh";
+
+export const OPTICAL_CHANNEL_PRESET_LABELS: Record<OpticalChannelPresetId, string> = {
+  clean: "Clean",
+  posed: "Rotated + tilted",
+  glare: "Glare",
+  corner: "Glare on a corner",
+  harsh: "Harsh",
+};
+
+export interface OpticalChannelPreset {
+  id: OpticalChannelPresetId;
+  label: string;
+  /**
+   * Channel options at the sim's default 1280×960 size. `specularGlare` is stored in fractions of the
+   * capture (`u`, `v`, `radius`) so `resolveOpticalChannelPreset` can scale it to any size.
+   */
+  options: OpticalSimulatorOptions;
+  glare?: { u: number; v: number; radius: number; peak: number };
+}
+
+export const OPTICAL_CHANNEL_PRESETS: Record<OpticalChannelPresetId, OpticalChannelPreset> = {
+  clean: {
+    id: "clean",
+    label: "Clean",
+    options: { rotationDeg: 0, skew: 0, scale: 0.9, readNoise: 2, shotNoiseScale: 1, blurSigmaCells: 0.4, ambientLight: 0.05, veilingGlare: 0.02, specularGlare: null, gamma: 1.0 },
+  },
+  posed: {
+    id: "posed",
+    label: "Rotated + tilted",
+    options: { rotationDeg: 33, skew: 0.08, scale: 0.8, readNoise: 3, shotNoiseScale: 1.2, blurSigmaCells: 0.5, ambientLight: 0.05, veilingGlare: 0.02, specularGlare: null, gamma: 1.0 },
+  },
+  glare: {
+    id: "glare",
+    label: "Glare",
+    options: { rotationDeg: 8, skew: 0.02, scale: 0.9, readNoise: 3, shotNoiseScale: 1.2, blurSigmaCells: 0.4, ambientLight: 0.05, veilingGlare: 0.05, specularGlare: null, gamma: 1.0 },
+    glare: { u: 0.58, v: 0.42, radius: 0.09, peak: 0.95 },
+  },
+  corner: {
+    id: "corner",
+    label: "Glare on a corner",
+    options: { rotationDeg: 15, skew: 0.02, scale: 0.9, readNoise: 3, shotNoiseScale: 1.2, blurSigmaCells: 0.4, ambientLight: 0.05, veilingGlare: 0.05, specularGlare: null, gamma: 1.0 },
+    glare: { u: 0.12, v: 0.12, radius: 0.05, peak: 1.0 },
+  },
+  harsh: {
+    id: "harsh",
+    label: "Harsh",
+    options: { rotationDeg: 211, skew: 0.1, scale: 0.75, readNoise: 6, shotNoiseScale: 2, blurSigmaCells: 0.6, ambientLight: 0.08, veilingGlare: 0.08, specularGlare: null, gamma: 1.0 },
+    glare: { u: 0.34, v: 0.66, radius: 0.07, peak: 0.85 },
+  },
+};
+
+/** Concrete simulator options for a preset at a capture size (glare resolved to pixels). */
+export function resolveOpticalChannelPreset(
+  id: OpticalChannelPresetId,
+  width = 1280,
+  height = 960,
+): OpticalSimulatorOptions {
+  const preset = OPTICAL_CHANNEL_PRESETS[id];
+  if (!preset) throw new RangeError(`unknown optical channel preset ${String(id)}`);
+  const options = { ...preset.options };
+  if (preset.glare) {
+    const g = preset.glare;
+    options.specularGlare = {
+      cx: g.u * width,
+      cy: g.v * height,
+      radiusPx: g.radius * Math.min(width, height),
+      peak: g.peak,
+    };
+  }
+  return options;
+}
+
+
 /** Linear sRGB conversion LUT. */
 const SRGB_TO_LINEAR = (() => {
   const lut = new Float32Array(256);
