@@ -2,7 +2,7 @@
  * Facet optical codec (spec §7) and the optical transfer flows (spec §6.5–6.6).
  */
 export * from "./types";
-export { DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, gridVersionForSize, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type TierSpec, type TierRequirement } from "./tiers";
+export { DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, gridVersionForSize, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type GridTier, type TierSpec, type TierRequirement } from "./tiers";
 export { APRILTAG_CODEC_VERSION, CODEC_VERSION } from "./header";
 export {
   ALL_IDS,

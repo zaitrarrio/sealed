@@ -4,14 +4,14 @@
  * browser's BarcodeDetector (fast path) or raw camera frames (fallback: rasterized and decoded here, newest
  * frame wins while a decode is running). Posts a report four times a second and once more after verification.
  */
-import { BenchmarkMeter, loadNativeDecoder, type BenchmarkReport, type NativeDecoderFactory } from "@sealed/core";
+import { BenchmarkMeter, loadNativeDecoder, type BenchmarkReport, type DemodKind, type NativeDecoderFactory } from "@sealed/core";
 
 import { nativeWasmUrl } from "../lib/native-wasm";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 export type ToBenchWorker =
-  | { type: "start"; tiers?: number[] }
+  | { type: "start"; tiers?: number[]; demod?: DemodKind; apriltag?: boolean }
   | { type: "code"; text: string }
   | { type: "frame"; frame: VideoFrame | ImageBitmap }
   | { type: "stop" };
@@ -97,13 +97,23 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
   const m = ev.data;
   switch (m.type) {
     case "start": {
-      const started = new BenchmarkMeter();
+      // The film side reads with the Settings demodulator and AprilTag experiment (same persisted settings
+      // as the receive paths): the meter's JavaScript receiver takes them in the constructor, and the
+      // native decoder needs the explicit setDemod/setApriltag calls after useNative, or an "LDA"/v3 run
+      // would measure sealed-native with only a JavaScript fallback.
+      const demod: DemodKind = m.demod === "lda" ? "lda" : "sealed";
+      const apriltag = m.apriltag === true;
+      const started = new BenchmarkMeter({ demod, apriltag });
       meter = started;
       // Grid tiers through the native module when it is available (ADR-0023); frames before it loads use JavaScript.
       const grid = (m.tiers ?? [0, 1, 2, 3, 4]).filter((t) => t >= 1 && t <= 4);
       if (grid.length) {
         void loadNative().then((f) => {
-          if (f && meter === started && running) started.useNative(f.create(grid));
+          if (f && meter === started && running) {
+            started.useNative(f.create(grid));
+            started.setDemod(demod);
+            started.setApriltag(apriltag);
+          }
         });
       }
       running = true;

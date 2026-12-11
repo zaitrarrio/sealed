@@ -1,5 +1,5 @@
 /** Messages between the capture page and the Facet decode worker. */
-import type { ReceiveProgress, Tier } from "@sealed/core";
+import type { DemodKind, ReceiveProgress, Tier } from "@sealed/core";
 
 export type DecodeMode = "airgap" | "broadcast";
 
@@ -11,6 +11,18 @@ export interface WorkerInit {
    * milliseconds per frame, when only QR frames are expected.
    */
   tiers?: Tier[];
+  /**
+   * Cell classifier for grid tiers (tauri port Phase 1b): `sealed` is the built-in decoder, `lda` the ported
+   * tauri LDA colour demodulator. Default `sealed`. Applied to the JavaScript receiver AND the native WASM
+   * decoder, so the choice is never a no-op on the path that does the real work.
+   */
+  demod?: DemodKind;
+  /**
+   * AprilTag tracking experiment (tauri port Phase 4, opt-in, default off): when true, the receiver locks
+   * v3 frames (tag36h11 corners) with the ported AprilTag tracker, on the JavaScript receiver AND the native
+   * WASM decoder. v3 frames are still rejected cleanly when this is false.
+   */
+  apriltag?: boolean;
   /** Air-gap: this device's keys (non-extractable CryptoKeys clone into the worker) and the reverse-key nonce. */
   airgap?: {
     agreementPrivate: CryptoKey;

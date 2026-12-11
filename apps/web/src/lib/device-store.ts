@@ -28,6 +28,23 @@ export interface Settings {
   trustedCodeOrigins?: string[];
   /** How this browser draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
+  /**
+   * Colour demodulator for grid tiers T1–T3 (tauri port Phase 1b, mirrors mobile): `sealed` is the built-in
+   * VAMP-only decoder; `lda` is the ported tauri LDA colour demodulator, which learns from decoded frames.
+   * Absent means `sealed`. It never changes what is sent — only how this browser reads.
+   */
+  demod?: "sealed" | "lda";
+  /**
+   * Dual-code grid sending (tauri port Phase 2, mirrors mobile): show two frames of one stream side by side
+   * in grid streams. Persisted, default off; only engages when the display passes the dual-placement gate.
+   */
+  dualCode?: boolean;
+  /**
+   * AprilTag tracking experiment (tauri port Phase 4, opt-in, default off, mirrors mobile): when on, grid
+   * senders paint tag36h11 corners (v3) and the receiver locks them with the ported AprilTag tracker. v3
+   * only engages when the other side opted in too. The sealed tracker stays the default.
+   */
+  experimentalApriltagTracking?: boolean;
 }
 
 /** Loads this browser's device keys, generating and persisting them on first use (receivers need no account). */

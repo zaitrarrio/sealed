@@ -77,6 +77,18 @@ export function SettingsPage() {
         </div>
       </form>
 
+      <section className="stack">
+        <h2>Colour demodulation</h2>
+        <p className="muted">How this browser reads the colour of each cell in a grid stream (T1–T3). Sealed is the built-in decoder; LDA learns the colours from frames it has already decoded, which can help under glare or colour cast. It never changes what is sent — only how this browser reads.</p>
+        <label className="field">
+          Colour demodulation
+          <select value={s.settings.demod ?? "sealed"} onChange={(e) => void session.updateSettings({ demod: e.target.value as "sealed" | "lda" })} data-testid="settings-demod">
+            <option value="sealed">Sealed</option>
+            <option value="lda">LDA</option>
+          </select>
+        </label>
+      </section>
+
       {s.profile.fingerprint && (
         <section className="stack">
           <h2>Approvals</h2>

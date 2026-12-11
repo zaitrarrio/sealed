@@ -3,7 +3,7 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { compress, ctEqual, createReverseKeyOffer, describeQrStream, fromB64url, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
+import { compress, ctEqual, createReverseKeyOffer, describeQrStream, dualBlockedReason, dualFeasible, fromB64url, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { FacetStream } from "../components/FacetStream";
@@ -27,7 +27,7 @@ import { toEnvelopeInputs, totalSize } from "../lib/files";
 import { memoryFiles, type ReceivedFile } from "../lib/received";
 import { codeFromLocation, expectCode, friendlyCodeError } from "../lib/routing";
 import { useSelection } from "../lib/selection";
-import { useSession } from "../lib/session";
+import { session, useSession } from "../lib/session";
 import type { StoredDeviceKeys } from "../lib/webcrypto-keys";
 
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
@@ -130,19 +130,46 @@ export function SendOfflinePage() {
   const onDelivered = useCallback(() => setConfirmed(false), []);
   const live = useLiveRate(prepared?.sender ?? null, qrStream, onDelivered);
 
+  /**
+   * Dual-code gate (tauri port Phase 2, mirrors mobile bench): two codes side by side, gated on this
+   * display passing the placement gate AND the filming side being able to read a half-screen code. The
+   * filming side is a phone with the native decoder or another browser with the WASM decoder — both see
+   * the full 1920 px long side ("native" path), so T1–T3 all clear their pixel floors; a filming device
+   * on the old JavaScript-only path would read only one code, and the transfer still completes.
+   */
+  const dualTier = rk && (rk.tier === 1 || rk.tier === 2 || rk.tier === 3) ? rk.tier : null;
+  const dualGate =
+    dualTier !== null
+      ? dualFeasible(dualTier, Math.floor((window.innerWidth - 24) * (window.devicePixelRatio || 1)), Math.floor(window.innerHeight * 0.8 * (window.devicePixelRatio || 1)), "native")
+      : { placement: null, why: null as string | null };
+  const dualActive = (s.settings.dualCode ?? false) && dualGate.placement !== null;
+  const apriltag = s.settings.experimentalApriltagTracking ?? false;
+
   // Turn 2 starts by itself: as soon as there is a key and files, encrypt and start streaming.
+  // The AprilTag choice is baked into the sender at prepare time: if the setting changes after a stream
+  // was prepared, the prepared sender is discarded and the effect below re-prepares with the new flag.
+  // (Discarding here, in the effect, rather than in the toggle handler: the settings write is async, and
+  // resetting in the handler could re-prepare with the old flag before the new setting lands.)
+  const preparedApriltag = useRef<boolean | null>(null);
   useEffect(() => {
-    if (!rk || files.length === 0 || prepared || busy || error) return;
+    if (!rk || files.length === 0 || busy || error) return;
+    if (prepared) {
+      if (preparedApriltag.current !== apriltag) setPrepared(null);
+      return;
+    }
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapStream({ files: toEnvelopeInputs(files), reverseKey: rk, ...(signedBy ? { senderKeys: signedBy } : {}), senderLabel: s.profile.label || "Sealed sender", qr: qrStream })
+    // AprilTag experiment (Phase 4): v3 is emitted only when this is true AND the receiver advertised v3
+    // in its key code — the core enforces both sides, so an unpaired/old receiver still gets v2.
+    prepareAirgapStream({ files: toEnvelopeInputs(files), reverseKey: rk, ...(signedBy ? { senderKeys: signedBy } : {}), senderLabel: s.profile.label || "Sealed sender", qr: qrStream, apriltag })
       .then((p) => {
+        preparedApriltag.current = apriltag;
         setPrepared({ sender: p.sender, sas: p.sas });
         setConfirmed(true);
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
+  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream, apriltag]);
 
   const bytes = totalSize(files);
 
@@ -164,7 +191,13 @@ export function SendOfflinePage() {
       <div className="stack-lg">
         <Steps current={2} steps={["They show, you film", "Switch: you show, they film"]} />
         <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testId="airgap-sender-sas" />
-        <FacetStream sender={prepared.sender} codesPerScreen={live.rate.codesPerScreen} caption={describeQrStream({ ...qrStream, ...live.rate })} onStop={() => setConfirmed(false)} />
+        <FacetStream
+          sender={prepared.sender}
+          codesPerScreen={live.rate.codesPerScreen}
+          dualCode={dualActive}
+          caption={`${describeQrStream({ ...qrStream, ...live.rate })}${dualActive ? " · dual-code" : ""}${apriltag && rk?.apriltag ? " · apriltag v3" : ""}`}
+          onStop={() => setConfirmed(false)}
+        />
         <TorchWatcher onMessage={live.onMessage} />
         <p className="subtle">
           {live.last && live.last !== "done" ? `Their device asked for ${live.last} · ` : ""}
@@ -222,6 +255,34 @@ export function SendOfflinePage() {
               {bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed." : "."}
             </p>
           )}
+          {dualTier !== null && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={s.settings.dualCode ?? false}
+                onChange={(e) => void session.updateSettings({ dualCode: e.target.checked })}
+                data-testid="airgap-dual-code"
+              />
+              <span>
+                Show two codes side by side <span className="subtle">— two frames of this stream at once, about twice the symbols per second when the filming device reads both. Off by default; only engages when this screen fits two readable codes.</span>
+              </span>
+            </label>
+          )}
+          {dualTier !== null && (s.settings.dualCode ?? false) && !dualActive && <Notice>{dualBlockedReason(dualGate.why, dualTier, "native")}</Notice>}
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={apriltag}
+              disabled={busy}
+              onChange={(e) => void session.updateSettings({ experimentalApriltagTracking: e.target.checked })}
+              data-testid="airgap-apriltag"
+            />
+            <span>
+              AprilTag corners (experimental){" "}
+              <span className="subtle">— grid streams paint tag36h11 corners (v3) instead of plain anchor corners. Only engages when the receiving device advertised it too; the sealed tracker stays the default. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
+            </span>
+          </label>
+          {apriltag && !rk.apriltag && <p className="subtle" style={{ margin: 0 }}>Their device did not advertise AprilTag, so this stream stays at v2.</p>}
           {busy && <Spinner label="Encrypting for their device…" />}
           {prepared && !confirmed && (
             <div className="row">
@@ -265,21 +326,30 @@ export function ReceiveOfflinePage() {
 
   // The tier offered is what this browser can decode: grid tier 1 with the native decoder (ADR-0023), else T0
   // QR frames read by the browser's QR detector (ADR-0018). Every sender can make either.
+  const apriltag = s.settings.experimentalApriltagTracking ?? false;
   const makeOffer = async () => {
     if (!s.keys) return;
     const tier: Tier = (await nativeDecoderAvailable()) ? 1 : 0;
-    const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier);
+    // AprilTag experiment (Phase 4): advertise v3 only when the experiment is on (and only for grid tiers).
+    // A sender that did not opt in still sends v2, which this browser reads as before.
+    const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
+      apriltag: apriltag && tier !== 0,
+    });
     setOffer({ ...o, tier });
   };
 
-  // One offer per visit: the nonce shown in the code must be the one kept for the check code.
-  const offered = useRef(false);
+  // One offer per AprilTag choice while not capturing: the nonce shown in the code must be the one kept
+  // for the check code, so the offer is re-issued only when the experiment flag changes before filming
+  // starts — never once the sender may already have filmed it (the toggle is hidden while capturing, and
+  // stopping a capture does not re-issue the code).
+  const offeredApriltag = useRef<boolean | null>(null);
   useEffect(() => {
-    if (!s.keys || offered.current) return;
-    offered.current = true;
+    if (!s.keys || capturing) return;
+    if (offeredApriltag.current === apriltag) return;
+    offeredApriltag.current = apriltag;
     void makeOffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.keys]);
+  }, [s.keys, apriltag, capturing]);
 
   if (result) {
     return (
@@ -310,6 +380,21 @@ export function ReceiveOfflinePage() {
               {offer.tier === 0 ? "This browser reads QR frames." : "This browser decodes colour-grid frames natively (faster)."}
             </p>
           )}
+          <p className="subtle" style={{ margin: 0 }}>
+            Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation{apriltag ? " · AprilTag tracking (experimental)" : ""} — change in Settings.
+          </p>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={apriltag}
+              onChange={(e) => void session.updateSettings({ experimentalApriltagTracking: e.target.checked })}
+              data-testid="airgap-apriltag"
+            />
+            <span>
+              AprilTag tracking (experimental){" "}
+              <span className="subtle">— lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the sender must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
+            </span>
+          </label>
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
             They have it — switch to my camera
           </button>
@@ -318,7 +403,17 @@ export function ReceiveOfflinePage() {
       {capturing && offer && stored && (
         <div className="stack">
           <OpticalCapture
-            init={{ type: "init", mode: "airgap", ...(offer.tier === 0 ? { tiers: [0] } : {}), airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce } }}
+            init={{
+              type: "init",
+              mode: "airgap",
+              ...(offer.tier === 0 ? { tiers: [0] } : {}),
+              // The demodulator and AprilTag choices reach the decode worker's JavaScript receiver AND its
+              // native WASM decoder (the worker sets both), so the Settings choice is honoured on the path
+              // doing the real work.
+              demod: s.settings.demod ?? "sealed",
+              apriltag,
+              airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce },
+            }}
             torch={signal.torch}
             onProgress={(u) => {
               setUpdate(u);
@@ -490,7 +585,7 @@ export function BroadcastReceivePage() {
         <>
           <OpticalCapture
             key={key.current}
-            init={{ type: "init", mode: "broadcast", tiers: [0] }}
+            init={{ type: "init", mode: "broadcast", tiers: [0], demod: s.settings.demod ?? "sealed", apriltag: s.settings.experimentalApriltagTracking ?? false }}
             onProgress={setUpdate}
             onComplete={(r) => {
               void classify(r).then((publisher) =>

@@ -6,7 +6,7 @@
  * On completion it unwraps (Air-gap) or reads the in-clear key (Broadcast), opens and verifies the Envelope, and
  * posts the files back.
  */
-import { EnvelopeReader, FacetReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, unwrapKey, type DeviceKeys, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress } from "@sealed/core";
+import { EnvelopeReader, FacetReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, unwrapKey, type DemodKind, type DeviceKeys, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress, type Tier } from "@sealed/core";
 import { deviceKeysFromStored } from "../lib/webcrypto-keys";
 import { nativeWasmUrl } from "../lib/native-wasm";
 import type { FromWorker, OpenedFileMessage, ToWorker, WorkerInit } from "./facet-protocol";
@@ -18,6 +18,21 @@ const MAX_QUEUE = 4;
 const MAX_EDGE = 1920;
 
 let receiver = new FacetReceiver();
+
+/**
+ * Cell classifier and AprilTag experiment for this capture, from the init message (Settings; defaults
+ * `sealed` / off). Both are applied to the JavaScript receiver AND the native WASM decoder: the mobile
+ * FacetDecodeSession sets demod on the JS receiver only, and only the Benchmark film path was fixed to
+ * reach the native decoder — this worker sets both paths explicitly, so the Settings choice is never a
+ * no-op on the decoder doing the real work.
+ */
+let demod: DemodKind = "sealed";
+let apriltag = false;
+
+/** The JavaScript receiver for the current capture, with the init message's tiers, demod and apriltag. */
+function makeReceiver(tiers: Tier[] | undefined): FacetReceiver {
+  return new FacetReceiver({ ...(tiers ? { tiers } : {}), demod, apriltag });
+}
 
 /**
  * Native grid decoder (ADR-0023): the Rust decoder as WebAssembly, loaded once per worker when a grid tier is
@@ -46,6 +61,11 @@ async function setupNative(tiers: number[] | undefined): Promise<void> {
   const f = await loadNative();
   if (f) {
     native = f.create(nativeTiers);
+    // The demodulator and AprilTag choices reach the native decoder too (see the note on `demod` above):
+    // without these calls an "LDA" or v3 run would decode sealed-native and only fall back to LDA/tags in
+    // JavaScript, so the Settings choice would be silently ignored on the path doing the real work.
+    native.setDemod(demod);
+    native.setApriltag(apriltag);
     receiver.setGridFromImages(false);
     post({ type: "note", message: `native grid decoder ready for tiers ${nativeTiers.join(",")}` });
   }
@@ -209,7 +229,10 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
   switch (msg.type) {
     case "init":
       init = msg;
-      receiver = new FacetReceiver(msg.tiers ? { tiers: msg.tiers } : {});
+      // Only "lda" selects LDA; anything else (including an unknown stored value) stays sealed.
+      demod = msg.demod === "lda" ? "lda" : "sealed";
+      apriltag = msg.apriltag === true;
+      receiver = makeReceiver(msg.tiers);
       void setupNative(msg.tiers);
       finished = false;
       manifestFiles = null;
@@ -221,7 +244,7 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
     case "reset":
       for (const q of queue) closeFrame(q.frame);
       queue = [];
-      receiver = new FacetReceiver(init?.tiers ? { tiers: init.tiers } : {});
+      receiver = makeReceiver(init?.tiers);
       void setupNative(init?.tiers);
       finished = false;
       manifestFiles = null;

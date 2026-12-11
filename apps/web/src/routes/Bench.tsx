@@ -6,7 +6,7 @@
  * The filming side reads QR frames with the browser's BarcodeDetector when it has one (Chrome on Android and
  * macOS, Edge), otherwise it hands camera frames to Sealed's own decoder in a worker. The report says which.
  */
-import { BENCHMARK_SIZES, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type Tier } from "@sealed/core";
+import { BENCHMARK_SIZES, DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, describeQrStream, dualBlockedReason, dualFeasible, formatBenchmarkReport, isDefaultQrStream, qrStreamSetting, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type Tier } from "@sealed/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CameraOverlay } from "../components/camera-overlay";
 import { FacetStream } from "../components/FacetStream";
@@ -56,9 +56,22 @@ function ShowStream() {
   const [stream, setStream] = useState<BenchmarkStream | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Dual-code grid sending (tauri port Phase 2) and the AprilTag experiment (Phase 4): the same persisted
+  // settings the offline screens use, so a choice made here carries over to real transfers.
+  const [dualCode, setDualCode] = useState(s.settings.dualCode ?? false);
+  const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
 
   const chosen = qrStreamSetting({ symbolSize: qrSize, codesPerScreen: codes, holdRefreshes60: hold });
   const isSaved = chosen.symbolSize === saved.symbolSize && chosen.codesPerScreen === saved.codesPerScreen && chosen.holdRefreshes60 === saved.holdRefreshes60;
+  const gridTier = tier === 1 || tier === 2 || tier === 3 ? tier : null;
+  // Same dual gate as the offline send page: this display must fit two codes, and the filming side must be
+  // able to read a half-screen code — a phone with the native decoder or a browser with the WASM decoder
+  // ("native" path, full 1920 px long side), so T1–T3 all clear their pixel floors.
+  const dualGate =
+    gridTier !== null
+      ? dualFeasible(gridTier, Math.floor((window.innerWidth - 24) * (window.devicePixelRatio || 1)), Math.floor(window.innerHeight * 0.8 * (window.devicePixelRatio || 1)), "native")
+      : { placement: null, why: null as string | null };
+  const dualActive = dualCode && dualGate.placement !== null;
 
   if (stream) {
     const profile =
@@ -71,7 +84,13 @@ function ShowStream() {
             : `T${stream.tier}`;
     return (
       <div className="stack">
-        <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? codes : 1} caption={`bench ${profile} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} />
+        <FacetStream
+          sender={stream.sender}
+          codesPerScreen={stream.tier === 0 ? codes : 1}
+          dualCode={dualActive}
+          caption={`bench ${profile}${dualActive ? " · dual-code" : ""}${apriltag && gridTier ? " · apriltag v3" : ""} · ${formatBytes(stream.size)}`}
+          onStop={() => setStream(null)}
+        />
         <TorchReadout />
       </div>
     );
@@ -149,6 +168,40 @@ function ShowStream() {
       ) : (
         <Notice>Grid streams are decoded by the filming device's native decoder when it has one (the native build on phones, the WASM decoder in browsers); without it they fall back to JavaScript, a frame or two per second at best.</Notice>
       )}
+      {gridTier !== null && (
+        <div className="stack">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={dualCode}
+              onChange={(e) => {
+                setDualCode(e.target.checked);
+                void session.updateSettings({ dualCode: e.target.checked });
+              }}
+              data-testid="bench-dual-code"
+            />
+            <span>
+              Show two codes side by side <span className="subtle">— two frames of this stream at once, about twice the symbols per second when the filming device reads both. Off by default; only engages when this screen fits two readable codes.</span>
+            </span>
+          </label>
+          {dualCode && !dualActive && <Notice>{dualBlockedReason(dualGate.why, gridTier, "native")}</Notice>}
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={apriltag}
+              onChange={(e) => {
+                setApriltag(e.target.checked);
+                void session.updateSettings({ experimentalApriltagTracking: e.target.checked });
+              }}
+              data-testid="bench-apriltag"
+            />
+            <span>
+              AprilTag corners (experimental){" "}
+              <span className="subtle">— grid streams paint tag36h11 corners (v3) instead of plain anchor corners, and the filming device locks them with the ported AprilTag tracker. The sealed tracker stays the default; v3 only engages when the filming device advertised it too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
+            </span>
+          </label>
+        </div>
+      )}
       {error && <Notice tone="danger">{error}</Notice>}
       <button
         type="button"
@@ -158,7 +211,7 @@ function ShowStream() {
         onClick={() => {
           setBusy(true);
           setError(null);
-          prepareBenchmarkStream({ size, tier, ...(tier === 0 ? { qr: { symbolSize: qrSize, holdRefreshes60: hold } } : {}) })
+          prepareBenchmarkStream({ size, tier, ...(tier === 0 ? { qr: { symbolSize: qrSize, holdRefreshes60: hold } } : {}), ...(gridTier ? { apriltag } : {}) })
             .then(setStream)
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));
@@ -219,6 +272,7 @@ function UseForTransfers({ chosen, isSaved }: { chosen: ReturnType<typeof qrStre
 }
 
 function FilmStream() {
+  const s = useSession();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<BenchmarkReport | null>(null);
@@ -228,6 +282,7 @@ function FilmStream() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [torchOk, setTorchOk] = useState<boolean | null>(null);
+  const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
   const track = useRef<MediaStreamTrack | null>(null);
   const player = useMemo(() => new TorchPlayer((on) => void (track.current && setTorch(track.current, on))), []);
   useEffect(() => () => player.stop(), [player]);
@@ -249,7 +304,7 @@ function FilmStream() {
       }
       if (ev.data.report.stage === "verified" || ev.data.report.stage === "failed") setRunning(false);
     };
-    worker.postMessage({ type: "start" } satisfies ToBenchWorker);
+    worker.postMessage({ type: "start", demod: s.settings.demod ?? "sealed", apriltag } satisfies ToBenchWorker);
     void (async () => {
       try {
         stream = await openCamera({ width: 1920, height: 1080, frameRate: 60 });
@@ -315,6 +370,24 @@ function FilmStream() {
       {error && <Notice tone="danger">{error}</Notice>}
       {!running && (
         <div className="stack" style={{ gap: 10 }}>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={apriltag}
+              onChange={(e) => {
+                setApriltag(e.target.checked);
+                void session.updateSettings({ experimentalApriltagTracking: e.target.checked });
+              }}
+              data-testid="bench-apriltag-film"
+            />
+            <span>
+              AprilTag tracking (experimental){" "}
+              <span className="subtle">— lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the showing device must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
+            </span>
+          </label>
+          <p className="subtle" style={{ margin: 0 }}>
+            Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation — change in Settings.
+          </p>
           <button
             type="button"
             className="btn primary block"
