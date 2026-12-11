@@ -12,7 +12,7 @@ import { unwrapKey, wrapKey } from "../crypto/wrap";
 import type { ParsedCode } from "../protocol/codes";
 import { openEnvelopeToSink, sealEnvelope, type EnvelopeInput, type ExtractSink, type OpenedFile } from "../envelope/envelope";
 import type { Manifest } from "../envelope/manifest";
-import { encodeOti, planOti } from "../fec/index";
+import { encodeOti, planOtiForLength } from "../fec/index";
 import { manifestPartOf, type BroadcastPublisher } from "../facet/optical";
 import { AcousticSender, AcousticReceiver, estimateAcousticSeconds } from "./transfer";
 import { acousticProfile, type AcousticProfileId } from "./profiles";
@@ -99,7 +99,7 @@ export async function prepareBroadcastAcousticStream(o: {
   const manifestPart = manifestPartOf(bytes).slice();
   const manifestDigest = sha256(manifestPart);
   const p = acousticProfile(profile);
-  const otiBytes = encodeOti(planOti(bytes.length, p.symbolSize, 256));
+  const otiBytes = encodeOti(planOtiForLength(bytes.length, p.symbolSize));
   const descriptor: ConstructorParameters<typeof AcousticSender>[0]["descriptor"] = {
     cek,
     manifestDigest,

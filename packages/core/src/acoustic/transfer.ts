@@ -3,7 +3,7 @@
  * the Envelope. The payload is always sealed Envelope bytes — never claim secrets or raw CEKs outside a
  * Broadcast descriptor (which is intentional open).
  */
-import { RaptorQEncoder, RaptorQDecoder, planOti, encodeOti, decodeOti } from "../fec/index";
+import { RaptorQEncoder, RaptorQDecoder, planOtiForLength, encodeOti, decodeOti } from "../fec/index";
 import { encodeDescriptorPayload, decodeDescriptorPayload } from "../facet/descriptor";
 import type { StreamDescriptor, ReceiveProgress } from "../facet/types";
 import { acousticProfile, type AcousticProfileId } from "./profiles";
@@ -67,7 +67,7 @@ export class AcousticSender {
     this.profile = o.profile;
     this.streamId = o.streamId.slice();
     this.loop = o.loop === true;
-    this.oti = planOti(o.envelope.length, p.symbolSize, 256);
+    this.oti = planOtiForLength(o.envelope.length, p.symbolSize);
     this.enc = new RaptorQEncoder(o.envelope, this.oti);
     const descriptor: StreamDescriptor = {
       streamId: this.streamId,

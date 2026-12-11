@@ -21,6 +21,8 @@ export {
   encodeOti,
   decodeOti,
   planOti,
+  planOtiForLength,
+  sourceSymbolsPerBlockFor,
   partitionBlocks,
   validateOti,
   MAX_TRANSFER_LENGTH,

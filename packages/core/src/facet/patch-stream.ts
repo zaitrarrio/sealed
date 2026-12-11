@@ -8,7 +8,7 @@
  * - PatchReceiver: rotation-invariant anchor detection, homography projection,
  *   mixed-epoch packet recovery, glare erasure tracking, and block reconstruction.
  */
-import { RaptorQEncoder, RaptorQDecoder, planOti, type Oti } from "../fec/index";
+import { RaptorQEncoder, RaptorQDecoder, planOtiForLength, type Oti } from "../fec/index";
 import { SymbolSchedule } from "./sender";
 import { GridDetector, gridHomography, type LumaPlane } from "./detect";
 import {
@@ -67,7 +67,7 @@ export class PatchSender {
     this.seed = seed >>> 0;
     this.dataLength = data.length;
     this.dataHash = sha256(data);
-    this.oti = planOti(data.length, this.symbolSize, 256);
+    this.oti = planOtiForLength(data.length, this.symbolSize);
     this.encoder = new RaptorQEncoder(data, this.oti);
     this.totalSymbols = Math.ceil(data.length / this.symbolSize);
     this.schedule = new SymbolSchedule(this.encoder, true, 1.0);
@@ -171,7 +171,7 @@ export class PatchReceiver {
   constructor(expectedDataLength?: number, expectedHash?: Uint8Array) {
     if (expectedDataLength) {
       this.payloadBytes = expectedDataLength;
-      this.oti = planOti(expectedDataLength, PATCH_PAYLOAD_BYTES, 256);
+      this.oti = planOtiForLength(expectedDataLength, PATCH_PAYLOAD_BYTES);
       this.decoder = new RaptorQDecoder(this.oti);
     }
     this.expectedHash = expectedHash ?? null;
@@ -311,7 +311,7 @@ export class PatchReceiver {
       if (dataLen > 0 && dataLen <= 134217728) {
         this.payloadBytes = dataLen;
         this.expectedHash = payload.slice(8, 40);
-        this.oti = planOti(dataLen, PATCH_PAYLOAD_BYTES, 256);
+        this.oti = planOtiForLength(dataLen, PATCH_PAYLOAD_BYTES);
         this.decoder = new RaptorQDecoder(this.oti);
 
         // Flush pending symbols

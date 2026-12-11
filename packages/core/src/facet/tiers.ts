@@ -8,7 +8,7 @@
  * (Phase 4 experiment) reuses the v2 sizes with AprilTag corners, so the header version nibble is the
  * authority for 120/152 (see `gridVersionForSize`).
  */
-import { planOti, type Oti } from "../fec/index";
+import { planOtiForLength, type Oti } from "../fec/index";
 import type { CapabilityMeasurement, Tier } from "./types";
 
 export interface TierSpec {
@@ -170,5 +170,5 @@ export function planStreamOti(length: number, tier: Tier, symbolSize?: number): 
   const spec = TIERS[tier];
   const t = tier === 0 && symbolSize !== undefined ? symbolSize : spec.symbolSize;
   if (tier === 0 && !isT0SymbolSize(t)) throw new RangeError(`invalid T0 symbol size ${t}`);
-  return planOti(length, t, spec.maxSourceSymbolsPerBlock, 8);
+  return planOtiForLength(length, t, spec.maxSourceSymbolsPerBlock, 8);
 }
