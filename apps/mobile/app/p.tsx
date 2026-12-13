@@ -9,7 +9,7 @@ import { contactFromPeer, createPairingOffer, ctEqual, pairingCheckCode, verifyS
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { QrCode } from "../src/components/QrCode";
+import { PairingCode } from "../src/components/pairing-code";
 import { Scanner } from "../src/components/Scanner";
 import { takeCode } from "../src/lib/code-stash";
 import { acceptedOrigins, codeOrigin } from "../src/lib/config";
@@ -105,7 +105,7 @@ export default function Pair() {
           {view === "show" ? (
             offer ? (
               <View style={{ gap: 12 }}>
-                <QrCode text={offer.code} label="Your pairing code" testID="pairing-code" />
+                <PairingCode text={offer.code} label="Your pairing code" testID="pairing-code" />
                 <P tone="subtle">Let them scan this, then scan theirs.</P>
               </View>
             ) : (
@@ -127,7 +127,7 @@ export default function Pair() {
             <P>Compare with their screen. Both of you must see the same six digits. If they differ, stop: someone is in the middle.</P>
             <P>Make sure they have scanned your code too, so they can confirm on their side.</P>
             <Disclosure title="Show my code again">
-              <QrCode text={offer.code} label="Your pairing code" size={180} />
+              <PairingCode text={offer.code} label="Your pairing code" size={180} />
             </Disclosure>
           </Card>
           <Field label="Save as" value={name} maxLength={60} onChangeText={setName} testID="contact-name" />

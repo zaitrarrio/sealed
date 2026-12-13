@@ -19,6 +19,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { InboxArrivalBanner } from "../src/components/inbox-arrival";
 import { attachInbox, refreshInbox } from "../src/lib/inbox";
 import { launchNotificationRoute, listenForPush } from "../src/lib/push";
+import { usePortraitLock } from "../src/lib/screen-orientation";
 import { session, useSession } from "../src/lib/session";
 import { cryptoReady } from "../src/polyfills";
 import { Notice, P, Screen, Spinner, fonts } from "../src/ui/kit";
@@ -30,6 +31,7 @@ export default function RootLayout() {
   const [crypto, setCrypto] = useState(false);
   const s = useSession();
   const ready = (fontsLoaded || fontError !== null) && crypto;
+  usePortraitLock();
 
   useEffect(() => {
     void cryptoReady.then(() => setCrypto(true));

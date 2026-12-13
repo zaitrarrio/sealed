@@ -41,13 +41,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     scheme: "sealed",
     icon: "./assets/icon.png",
     version: "0.1.0",
-    orientation: "portrait",
+    // Portrait is the lock (launch mask below, then JS). "default" still declares every orientation
+    // in the native binary, so a pairing code can be shown upright however the phone is held.
+    orientation: "default",
     userInterfaceStyle: "dark",
     backgroundColor: "#14110F",
     platforms: ["ios", "android"],
     ios: {
       bundleIdentifier: bundleId,
       supportsTablet: true,
+      // Split View ignores orientation locks. Full screen is what makes the portrait lock hold on iPad.
+      requireFullScreen: true,
       deploymentTarget: "16.4",
       ...(appleTeamId ? { appleTeamId } : {}),
       associatedDomains: [`applinks:${host}`, `webcredentials:${host}`],
@@ -81,6 +85,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     plugins: [
       "expo-splash-screen",
       "expo-router",
+      ["expo-screen-orientation", { initialOrientation: "PORTRAIT_UP" }],
       "expo-secure-store",
       "expo-sharing",
       [

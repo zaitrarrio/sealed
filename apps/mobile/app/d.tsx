@@ -7,7 +7,7 @@ import { activeDevices, addDeviceCheckCode, compress, createPairingOffer, ctEqua
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
-import { QrCode } from "../src/components/QrCode";
+import { PairingCode } from "../src/components/pairing-code";
 import { Scanner } from "../src/components/Scanner";
 import { takeCode } from "../src/lib/code-stash";
 import { acceptedOrigins, codeOrigin } from "../src/lib/config";
@@ -120,7 +120,7 @@ export default function AddDevice() {
       {phase === "added" && pairing ? (
         <View style={{ gap: 16 }}>
           <Notice tone="ok">{`Added ${code?.label ?? "the device"}. Finish on the new device by scanning this code.`}</Notice>
-          <QrCode text={pairing.code} label="This device's pairing code" testID="join-pairing-code" />
+          <PairingCode text={pairing.code} label="This device's pairing code" testID="join-pairing-code" />
           <Button title="Done" onPress={() => router.replace("/devices")} />
         </View>
       ) : null}
