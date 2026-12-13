@@ -112,6 +112,27 @@ export {
   type TimingRunResult,
   type TimingTier,
 } from "./timing-bench";
+export {
+  DEFAULT_SELFTEST_CONFIG,
+  SELFTEST_NOTE,
+  SELFTEST_PAYLOADS,
+  SELFTEST_TIER_PAYLOAD_CAP,
+  expandSelfTestMatrix,
+  formatSelfTestReport,
+  planSelfTestRecording,
+  runSelfTest,
+  selfTestSymbolsPerFrame,
+  summarizeSelfTest,
+  type SelfTestCase,
+  type SelfTestConfig,
+  type SelfTestOutcome,
+  type SelfTestProgress,
+  type SelfTestRecordingPlan,
+  type SelfTestReport,
+  type SelfTestResult,
+  type SelfTestRunOptions,
+  type SelfTestSummary,
+} from "./selftest";
 export { BrightnessGate, LossEstimator, RATE_LADDER, ReceiverRateController, TORCH_DONE_MS, TORCH_GAP_MS, TORCH_PULSE_MS, TorchDecoder, TorchPlayer, adaptQrRate, rateIndex, torchSchedule, type QrRate, type TorchMessage, type TorchStep } from "./backchannel";
 export {
   MONITOR_AUDIT_CAPACITY,

@@ -5,6 +5,9 @@
  *
  * T0 (QR) is read by the platform detector, as real offline transfers are. The colour-grid tiers use the
  * native grid decoder on builds that ship it (ADR-0023), falling back to the JavaScript pixel decoder.
+ *
+ * Self-test is the one-phone role: it records each test's generated video and decodes the recording with
+ * the native decoder. Clean recorded frames make it a ceiling measurement, not a camera measurement.
  */
 import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, FrameRecorder, QR_HOLDS, QR_PROFILES, RECORD_CAP_BYTES_NATIVE, TIMING_CHANNEL_LABELS, decodeRecording, describeQrStream, dualBlockedReason, dualFeasible, formatBenchmarkReport, formatRecordingStats, formatTimingRun, isDefaultQrStream, opticalModemSetting, qrStreamSetting, telemetryFromBenchmarkReport, timingReportFromBenchmark, type QrStreamSetting, type RecordDecodeResult, type RecorderStats, type TimingChannelId, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
@@ -18,12 +21,13 @@ import { TorchPlayer, type TorchMessage } from "@sealed/core";
 import type { LockResult } from "../src/lib/camera-lock";
 import { FacetStream } from "../src/components/FacetStream";
 import { PixelCamera, type RawFrame } from "../src/components/PixelCamera";
+import { SelfTestPanel } from "../src/components/SelfTestPanel";
 import { createGridDecoder, nativeFacetAvailable, nativeFormat } from "../src/lib/native-facet";
 import { formatBytes } from "../src/lib/bytes";
 import { session, useSession } from "../src/lib/session";
 import { Button, Card, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage, fonts } from "../src/ui/kit";
 
-type Role = "show" | "film";
+type Role = "show" | "film" | "selftest";
 type TierChoice = "0" | "1" | "2" | "3" | "4" | "5";
 
 function deviceLine(): string {
@@ -35,7 +39,7 @@ export default function Bench() {
   return (
     <Screen>
       <Title eyebrow="Benchmark">Measure an offline transfer</Title>
-      <P>One phone shows a test stream, the other films it. Then switch roles to measure the other direction.</P>
+      <P>One phone shows a test stream, the other films it. Then switch roles to measure the other direction — or run the self-test to measure this phone alone, no camera.</P>
       <Segmented
         label="Role"
         value={role}
@@ -43,9 +47,10 @@ export default function Bench() {
         options={[
           ["film", "Film"],
           ["show", "Show"],
+          ["selftest", "Self-test"],
         ]}
       />
-      {role === "show" ? <ShowStream /> : <FilmStream />}
+      {role === "show" ? <ShowStream /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} /> : <FilmStream />}
     </Screen>
   );
 }

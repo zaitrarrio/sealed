@@ -28,6 +28,7 @@
     "bench:learned": "esbuild bench/learned.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/learned.mjs --log-level=warning && node dist/bench/learned.mjs",
     "bench:demod-lda": "esbuild bench/demod-lda-ab.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/demod-lda-ab.mjs --log-level=warning && node dist/bench/demod-lda-ab.mjs",
     "bench:timing": "esbuild bench/timing-bench.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/timing-bench.mjs --log-level=warning && node dist/bench/timing-bench.mjs",
+    "bench:selftest": "esbuild bench/selftest.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/selftest.mjs --log-level=warning && node dist/bench/selftest.mjs",
     "bench:record-decode": "esbuild bench/record-decode-probe.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/record-decode-probe.mjs --log-level=warning && node dist/bench/record-decode-probe.mjs",
     "bench:frame-convert": "esbuild bench/frame-convert-probe.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bench/frame-convert-probe.mjs --log-level=warning && node dist/bench/frame-convert-probe.mjs"
   },
