@@ -199,6 +199,16 @@ p {
   max-width: 560px;
 }
 
+/* Persistent build identity, one quiet line under every screen. */
+.version-footer {
+  padding: 0 var(--gutter) 20px;
+  text-align: center;
+  color: var(--text-subtle);
+  font-size: 12px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  user-select: text;
+}
+
 .stack > * + * {
   margin-top: 16px;
 }

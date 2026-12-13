@@ -8,6 +8,8 @@ interface ImportMetaEnv {
   readonly VITE_GOOGLE_API_KEY?: string;
   readonly VITE_GOOGLE_APP_ID?: string;
   readonly VITE_VAPID_PUBLIC_KEY?: string;
+  readonly VITE_GIT_SHA?: string;
+  readonly VITE_BUILD_DATE?: string;
 }
 
 interface ImportMeta {

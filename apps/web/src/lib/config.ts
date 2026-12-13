@@ -1,4 +1,5 @@
 import { isLocalNetworkHost } from "@sealed/core";
+import { version as appVersion } from "../../package.json";
 
 /** Build-time configuration (Vite env) plus runtime overrides chosen under Settings. */
 
@@ -26,6 +27,21 @@ export const env = {
   },
   vapidPublicKey: import.meta.env.VITE_VAPID_PUBLIC_KEY ?? "",
 } as const;
+
+/**
+ * What build this is, shown in the shell footer on every screen. The deploy
+ * passes VITE_GIT_SHA (the commit built) and VITE_BUILD_DATE (YYYY-MM-DD);
+ * local dev builds show "dev" instead of a commit.
+ */
+export const buildInfo = {
+  version: appVersion,
+  gitSha: import.meta.env.VITE_GIT_SHA?.trim() || null,
+  buildDate: import.meta.env.VITE_BUILD_DATE?.trim() || null,
+} as const;
+
+export const versionLine = [`Sealed ${buildInfo.version}`, buildInfo.gitSha ? buildInfo.gitSha.slice(0, 7) : "dev", buildInfo.buildDate]
+  .filter(Boolean)
+  .join(" · ");
 
 /** Origin written into codes this client displays. */
 export function codeOrigin(): string {

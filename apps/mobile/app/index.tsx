@@ -7,6 +7,7 @@ import { useInbox } from "../src/lib/inbox";
 import { sendModeChoice, sendModeHomeDesc, sendModePath } from "../src/lib/mode-resolution";
 import { listReceived } from "../src/lib/received";
 import { useSession } from "../src/lib/session";
+import { versionLine } from "../src/lib/version";
 import { Button, Notice, P, Screen, Stack, Tile, Title } from "../src/ui/kit";
 
 export default function Home() {
@@ -39,6 +40,7 @@ export default function Home() {
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
           <Tile title="Benchmark" right="offline speed" onPress={() => router.push("/bench")} testID="action-bench" />
         </Stack>
+        <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
       </Screen>
     );
   }
@@ -70,6 +72,7 @@ export default function Home() {
         <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
         <Tile title="Benchmark" right="offline speed" onPress={() => router.push("/bench")} testID="action-bench" />
       </Stack>
+      <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
     </Screen>
   );
 }

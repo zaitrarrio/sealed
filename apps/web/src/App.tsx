@@ -3,6 +3,7 @@ import { Suspense, lazy, useEffect, type ReactNode } from "react";
 import { Link, NavLink, Outlet, createBrowserRouter, useNavigate, useRouteError } from "react-router";
 import { BrandMark, Spinner } from "./components/ui";
 import { InboxArrivalBanner } from "./components/inbox-arrival";
+import { versionLine } from "./lib/config";
 import { attachInbox, refreshInbox, useInbox } from "./lib/inbox";
 import { session, useSession } from "./lib/session";
 import { ClaimPage } from "./routes/Claim";
@@ -103,6 +104,7 @@ function Shell() {
           </>
         )}
       </main>
+      <footer className="version-footer">{versionLine}</footer>
     </div>
   );
 }

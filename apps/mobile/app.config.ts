@@ -118,6 +118,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",
+      // Commit this binary was built from, shown in the home-screen version line.
+      // EAS sets EAS_BUILD_GIT_COMMIT_HASH on the builder; absent in local dev.
+      ...(process.env.EAS_BUILD_GIT_COMMIT_HASH ? { gitSha: process.env.EAS_BUILD_GIT_COMMIT_HASH } : {}),
       ...(easProjectId ? { eas: { projectId: easProjectId } } : {}),
     },
   };
