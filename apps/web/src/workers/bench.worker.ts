@@ -103,10 +103,10 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
       // would measure sealed-native with only a JavaScript fallback.
       const demod: DemodKind = m.demod === "lda" ? "lda" : "sealed";
       const apriltag = m.apriltag === true;
-      // FEC level (codec v4): must match the showing device; the header carries the tier (incl.
-      // Mono/Quad/Octal) but not the FEC level, so the filming side is configured by hand.
-      const fecLevel = parseFecLevel(m.fecLevel);
-      const started = new BenchmarkMeter({ demod, apriltag, fecLevel });
+      // FEC is detected from the stream unless the start message pins a level. The header carries
+      // the tier (including Mono/Quad/Octal) but not the FEC level; the meter probes until a frame decodes.
+      const fecLevel = m.fecLevel === undefined ? undefined : parseFecLevel(m.fecLevel);
+      const started = new BenchmarkMeter({ demod, apriltag, ...(fecLevel !== undefined ? { fecLevel } : {}) });
       meter = started;
       // Colour-grid, palette (Mono/Quad/Octal) and T4 through the native module when it is available (ADR-0023). T5 stays in the meter's learned receiver.
       const grid = (m.tiers ?? [0, 1, 2, 3, 4, 6, 7, 8]).filter((t) => (t >= 1 && t <= 4) || (t >= 6 && t <= 8));
@@ -116,9 +116,6 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
             started.useNative(f.create(grid));
             started.setDemod(demod);
             started.setApriltag(apriltag);
-            // Re-assert the FEC level so it reaches the native decoder too (setFecLevel forwards
-            // to both the JavaScript receiver and the attached native decoder).
-            started.setFecLevel(fecLevel);
           }
         });
       }

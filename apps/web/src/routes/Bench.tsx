@@ -64,7 +64,7 @@ function ShowStream() {
   const [dualCode, setDualCode] = useState(s.settings.dualCode ?? false);
   const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
   // FEC level (codec v4), persisted in settings (default FEC-1 = current behaviour). Applies to the
-  // colour-grid tiers T1–T3 and the palette modes Mono/Quad/Octal; the filming device must match it.
+  // colour-grid tiers T1–T3 and the palette modes Mono/Quad/Octal. The filming device detects this level.
   const [fecLevel, setFecLevel] = useFecLevel();
 
   const chosen = qrStreamSetting({ symbolSize: qrSize, codesPerScreen: codes, holdRefreshes60: hold });
@@ -187,7 +187,7 @@ function ShowStream() {
       ) : (
         <Notice>
           {paletteTier !== null
-            ? `${paletteLabel(paletteTier)} is a colour-only palette stream (codec v4, no shape bits). The filming device must be set to the same FEC level below — the frame header carries the palette tier, not the FEC level.`
+            ? `${paletteLabel(paletteTier)} is a colour-only palette stream (codec v4, no shape bits). The filming device reads the palette from the frame and detects the FEC level. Choose both here so this run measures that protocol.`
             : "Grid streams are decoded by the filming device's native decoder when it has one (the native build on phones, the WASM decoder in browsers); without it they fall back to JavaScript, a frame or two per second at best."}
         </Notice>
       )}
@@ -196,7 +196,7 @@ function ShowStream() {
           value={fecLevel}
           onChange={setFecLevel}
           testId="bench-fec"
-          hint="Inner error-correction parity per codeword. Higher parity survives more misread cells but carries fewer bytes per frame. The filming device's FEC level must match this one."
+          hint="Inner error-correction parity per codeword. Higher parity survives more misread cells but carries fewer bytes per frame. The filming device detects this level from the stream."
         />
       )}
       {gridTier !== null && (
@@ -320,9 +320,6 @@ function FilmStream() {
   const [copied, setCopied] = useState(false);
   const [torchOk, setTorchOk] = useState<boolean | null>(null);
   const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
-  // FEC level (codec v4), persisted (default FEC-1). The header carries the tier — including
-  // Mono/Quad/Octal — but not the FEC level, so Film must be set to match Show by hand.
-  const [fecLevel, setFecLevel] = useFecLevel();
   const track = useRef<MediaStreamTrack | null>(null);
   const player = useMemo(() => new TorchPlayer((on) => void (track.current && setTorch(track.current, on))), []);
   useEffect(() => () => player.stop(), [player]);
@@ -334,8 +331,12 @@ function FilmStream() {
     let stop: (() => void) | null = null;
     let cancelled = false;
     let lockedOnce = false;
+    // Once a QR stream is decoding, skip pixel frames so the detector keeps the rate. A quiet gap
+    // resumes them, so the same camera can still lock a grid, palette, T4 or T5 stream.
+    const qrLive = { at: 0 };
     worker.onmessage = (ev: MessageEvent<FromBenchWorker>) => {
       setReport(ev.data.report);
+      if (ev.data.report.tier === 0 && ev.data.report.validFrames > 0) qrLive.at = performance.now();
       // Aimed: lock focus, exposure and white balance on the screen (ADR-0021).
       if (!lockedOnce && ev.data.report.validFrames > 0 && stream) {
         lockedOnce = true;
@@ -344,7 +345,7 @@ function FilmStream() {
       }
       if (ev.data.report.stage === "verified" || ev.data.report.stage === "failed") setRunning(false);
     };
-    worker.postMessage({ type: "start", demod: s.settings.demod ?? "sealed", apriltag: apriltag && fecLevel === 1, fecLevel } satisfies ToBenchWorker);
+    worker.postMessage({ type: "start", demod: s.settings.demod ?? "sealed", apriltag } satisfies ToBenchWorker);
     void (async () => {
       try {
         stream = await openCamera({ width: 1920, height: 1080, frameRate: 60 });
@@ -369,9 +370,17 @@ function FilmStream() {
           stopDetector = watchQrCodes(video, detector, (text) => worker.postMessage({ type: "code", text } satisfies ToBenchWorker));
         }
 
-        const stopFrames = feedFrames(stream, video, (frame) =>
-          worker.postMessage({ type: "frame", frame } satisfies ToBenchWorker, [frame as unknown as Transferable]),
-        );
+        const stopFrames = feedFrames(stream, video, (frame) => {
+          if (qrLive.at !== 0 && performance.now() - qrLive.at < 800) {
+            try {
+              frame.close();
+            } catch {
+              // already closed
+            }
+            return;
+          }
+          worker.postMessage({ type: "frame", frame } satisfies ToBenchWorker, [frame as unknown as Transferable]);
+        });
 
         setReader(detector ? "both" : "frames");
 
@@ -410,18 +419,13 @@ function FilmStream() {
       {error && <Notice tone="danger">{error}</Notice>}
       {!running && (
         <div className="stack" style={{ gap: 10 }}>
-          <FecSelect
-            value={fecLevel}
-            onChange={setFecLevel}
-            label="FEC level — must match Show"
-            testId="bench-fec-film"
-            hint="For Mono/Quad/Octal palette streams and grid streams at FEC-0/2, set this to the same FEC level the showing device selected. The frame header carries the tier, not the FEC level, so a mismatch will not decode. FEC-1 (parity 48) is the default and matches older streams."
-          />
+          <p className="subtle" style={{ margin: 0 }}>
+            Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level.
+          </p>
           <label className="toggle">
             <input
               type="checkbox"
               checked={apriltag}
-              disabled={fecLevel !== 1}
               onChange={(e) => {
                 setApriltag(e.target.checked);
                 void session.updateSettings({ experimentalApriltagTracking: e.target.checked });
@@ -430,14 +434,9 @@ function FilmStream() {
             />
             <span>
               AprilTag tracking (experimental){" "}
-              <span className="subtle">— lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the showing device must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
+              <span className="subtle">— when the detected stream is FEC-1, lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover). Off by default; the showing device must show v3 corners too. Palette and FEC-0/2 streams stay on the sealed tracker.</span>
             </span>
           </label>
-          {fecLevel !== 1 && (
-            <p className="subtle" style={{ margin: 0 }}>
-              AprilTag v3 cannot combine with palette/FEC v4, so it is off while FEC-{fecLevel} is selected.
-            </p>
-          )}
           <p className="subtle" style={{ margin: 0 }}>
             Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation — change in Settings.
           </p>
@@ -478,8 +477,8 @@ function FilmStream() {
       {reader && running && (
         <p className="subtle">
           {reader === "both"
-            ? "Hardware QR, native colour-grid and T4, and the JavaScript T5 learned modem on the same frames."
-            : "Native colour-grid and T4, plus the JavaScript T5 learned modem on the same frames."}
+            ? "Hardware QR, native colour-grid, palette and T4, and the JavaScript T5 learned modem. FEC is detected from the stream."
+            : "Native colour-grid, palette and T4, plus the JavaScript T5 learned modem. FEC is detected from the stream."}
         </p>
       )}
       {running && torchOk !== null && (

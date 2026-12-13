@@ -3,8 +3,10 @@
  * pipeline got: codes read, valid Sealed frames, completion, throughput, and a byte-for-byte check. Nothing to
  * pair or type: the stream names its own seed and size, so the filming phone knows what to expect.
  *
- * T0 (QR) is read by the platform detector, as real offline transfers are. The colour-grid tiers use the
- * native grid decoder on builds that ship it (ADR-0023), falling back to the JavaScript pixel decoder.
+ * Film uses one camera. The platform QR detector reads T0, and the same frames go to the grid decoder,
+ * which probes each inner FEC level until one accepts, then the T4 patch modem and the T5 learned modem.
+ * Colour-grid and palette tiers use the native decoder on builds that ship it (ADR-0023), falling back
+ * to the JavaScript pixel decoder. Show still chooses the protocol, so a full matrix can be measured.
  *
  * Self-test is the one-phone role: it records each test's generated video and decodes the recording with
  * the native decoder. Clean recorded frames make it a ceiling measurement, not a camera measurement.
@@ -14,7 +16,6 @@ import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PixelRatio, Platform, Share, Text, View, useWindowDimensions } from "react-native";
-import { CodeCamera } from "../src/components/CodeCamera";
 import { MonitorTelemetryCard } from "../src/components/MonitorTelemetry";
 import { TorchWatcher } from "../src/components/TorchWatcher";
 import { TorchPlayer, isPaletteTier, type TorchMessage } from "@sealed/core";
@@ -79,7 +80,7 @@ function ShowStream() {
   // tracker stays the default; v3 only engages when the filming phone advertised it too.
   const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
   // FEC level (codec v4), persisted in settings (default FEC-1 = current behaviour). Applies to
-  // T1–T3 and the palette modes Mono/Quad/Octal; the filming phone must match it.
+  // T1–T3 and the palette modes Mono/Quad/Octal. The filming phone detects this level.
   const [fecLevel, setFecLevel] = useFecLevel();
   const { width: winW, height: winH } = useWindowDimensions();
   const dpr = PixelRatio.get();
@@ -180,7 +181,7 @@ function ShowStream() {
       ) : (
         <Notice>
           {paletteTier !== null
-            ? `${paletteLabel(paletteTier)} is a colour-only palette stream (codec v4, no shape bits). The filming phone must be set to the same FEC level below — the frame header carries the palette tier, not the FEC level.`
+            ? `${paletteLabel(paletteTier)} is a colour-only palette stream (codec v4, no shape bits). The filming phone reads the palette from the frame and detects the FEC level. Choose both here so this run measures that protocol.`
             : nativeFacetAvailable()
               ? "Grid tiers are decoded by Sealed's native decoder on the filming phone; film one below to measure how fast."
               : "Grid tiers carry more per frame, but this build decodes them in JavaScript (slow); film one below to measure it first."}
@@ -190,7 +191,7 @@ function ShowStream() {
         <FecField
           value={fecLevel}
           onChange={setFecLevel}
-          hint="Inner error-correction parity per codeword. Higher parity survives more misread cells but carries fewer bytes per frame. The filming phone's FEC level must match this one."
+          hint="Inner error-correction parity per codeword. Higher parity survives more misread cells but carries fewer bytes per frame. The filming phone detects this level from the stream."
         />
       ) : null}
       {gridTier ? (
@@ -294,7 +295,6 @@ function UseForTransfers({ chosen, isSaved }: { chosen: QrStreamSetting; isSaved
 
 function FilmStream() {
   const s = useSession();
-  const [path, setPath] = useState<"codes" | "pixels">("codes");
   const [run, setRun] = useState(0);
   const [running, setRunning] = useState(false);
   const meter = useRef(new BenchmarkMeter());
@@ -306,11 +306,11 @@ function FilmStream() {
   const [channel, setChannel] = useState<TimingChannelId>("clean");
   const [lock, setLock] = useState<LockResult | null>(null);
   const [cameraFps, setCameraFps] = useState<number | null>(null);
-  // Record-then-decode diagnostic (Phase 3c): persisted, default off. When on, the pixels path records
-  // raw camera frames into a byte-capped ring buffer (300 MB on this phone, oldest evicted first);
+  // Record-then-decode diagnostic (Phase 3c): persisted, default off. When on, the camera records
+  // raw frames into a byte-capped ring buffer (300 MB on this phone, oldest evicted first);
   // "Decode recording" replays them offline through the same decode path, so one filmed session can be
-  // re-decoded with either demodulator without re-filming. Local-only: the recording never leaves the
-  // phone, and no audio is recorded.
+  // re-decoded with either demodulator without re-filming. The replay detects FEC the same way the live
+  // run does. Local-only: the recording never leaves the phone, and no audio is recorded.
   const [recordDecode, setRecordDecode] = useState(s.settings.recordDecode ?? false);
   const recorder = useRef(new FrameRecorder(RECORD_CAP_BYTES_NATIVE));
   const recordOn = useRef(recordDecode);
@@ -321,9 +321,8 @@ function FilmStream() {
   const [decoding, setDecoding] = useState(false);
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [offlineCopied, setOfflineCopied] = useState(false);
-  // FEC level (codec v4), persisted (default FEC-1). The header carries the tier — including
-  // Mono/Quad/Octal — but not the FEC level, so Film must be set to match Show by hand.
-  const [fecLevel, setFecLevel] = useFecLevel();
+  const [pauseFrames, setPauseFrames] = useState(false);
+  const lastQr = useRef(0);
   const [torch, setTorch] = useState(false);
   const player = useMemo(() => new TorchPlayer(setTorch), []);
   useEffect(() => () => player.stop(), [player]);
@@ -345,22 +344,32 @@ function FilmStream() {
     if (!running && recordOn.current) setRecStats(recorder.current.stats());
   }, [running]);
 
-  // Pixel-path runs teach the capability check how fast this phone decodes grid frames.
+  // Grid runs teach the capability check how fast this phone decodes. A QR run has no decode time.
   useEffect(() => {
-    if (running || path !== "pixels" || !report?.decodeMsPerFrame) return;
+    if (running || !report?.decodeMsPerFrame) return;
     void session.updateSettings({ opticalMeasurement: { captureFps: report.inputsPerSecond, decodeMsPerFrame: report.decodeMsPerFrame, at: Date.now() } });
-  }, [running, path, report]);
+  }, [running, report]);
+
+  // A QR stream pauses pixel frames so the platform detector keeps the rate. A quiet gap resumes them.
+  useEffect(() => {
+    if (!pauseFrames) return;
+    const t = setInterval(() => {
+      if (performance.now() - lastQr.current > 800) setPauseFrames(false);
+    }, 400);
+    return () => clearInterval(t);
+  }, [pauseFrames]);
 
   const native = useRef<ReturnType<typeof createGridDecoder>>(null);
   useEffect(() => () => native.current?.dispose(), []);
 
   const start = () => {
     const demod = s.settings.demod ?? "sealed";
-    const apriltag = (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1;
-    meter.current = new BenchmarkMeter({ demod, apriltag, fecLevel });
-    // Colour-grid and T4 go through the native decoder (ADR-0023). T5 is not a native tier; the meter runs the learned receiver when native returns no frame.
+    const apriltag = s.settings.experimentalApriltagTracking ?? false;
+    // FEC is not passed: the meter probes until a grid or palette frame decodes.
+    meter.current = new BenchmarkMeter({ demod, apriltag });
+    // Colour-grid, palette and T4 go through the native decoder (ADR-0023). T5 is not a native tier; the meter runs the learned receiver when native returns no frame.
     native.current?.dispose();
-    native.current = path === "pixels" ? createGridDecoder([1, 2, 3, 4, 6, 7, 8]) : null;
+    native.current = createGridDecoder([1, 2, 3, 4, 6, 7, 8]);
     if (native.current) {
       meter.current.useNative(native.current);
       // The demodulator setting reaches the native decoder too (Phase 1b wired the JavaScript receiver
@@ -368,12 +377,10 @@ function FilmStream() {
       // comparison would be meaningless on the path that does the real work.
       meter.current.setDemod(demod);
       // Same for the AprilTag experiment (Phase 4): the native decoder needs the flag too, or a v3 run
-      // would measure native-sealed + JS-tag-fallback.
+      // would measure native-sealed + JS-tag-fallback. The meter applies it only at FEC-1.
       meter.current.setApriltag(apriltag);
-      // Same for the FEC level: setFecLevel forwards to the native decoder (setFec) as well as the
-      // JavaScript receiver, so a Mono/Quad/Octal or FEC-0/2 stream decodes on the native path.
-      meter.current.setFecLevel(fecLevel);
     }
+    setPauseFrames(false);
     setReport(meter.current.report());
     setCopied(false);
     setTimingCopied(false);
@@ -386,7 +393,13 @@ function FilmStream() {
     setRunning(true);
   };
 
-  const onCode = useCallback((text: string) => meter.current.pushCode(text), []);
+  const onCode = useCallback((text: string) => {
+    meter.current.pushCode(text);
+    if (meter.current.report().tier === 0) {
+      lastQr.current = performance.now();
+      setPauseFrames(true);
+    }
+  }, []);
   const onImage = useCallback(async (image: RgbaImage, at: number) => {
     if (recordOn.current) {
       recorder.current.record({ data: image.data, width: image.width, height: image.height, stride: image.width * 4, format: "rgba", at });
@@ -409,16 +422,7 @@ function FilmStream() {
     setDecodeError(null);
     void decodeRecording(recorder.current, {
       demod: replayDemod,
-      fecLevel,
-      ...(nativeFacetAvailable()
-        ? {
-            makeNative: () => {
-              const d = createGridDecoder([1, 2, 3, 4, 6, 7, 8]);
-              d?.setFec?.(fecLevel);
-              return d;
-            },
-          }
-        : {}),
+      ...(nativeFacetAvailable() ? { makeNative: () => createGridDecoder([1, 2, 3, 4, 6, 7, 8]) } : {}),
     })
       .then((r) => {
         setOffline(r);
@@ -454,91 +458,49 @@ function FilmStream() {
           options={(["clean", "posed", "glare", "corner", "harsh"] as const).map((c) => [c, TIMING_CHANNEL_LABELS[c]] as const)}
         />
       ) : null}
-      <Segmented
-        label="Decoder"
-        value={path}
+      <P tone="subtle">Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level.</P>
+      <Toggle
+        label="Record frames, decode later"
+        detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. The replay detects the FEC level. Local only: recordings never leave this phone, and no audio is recorded."
+        value={recordDecode}
         onChange={(v) => {
-          setPath(v);
-          setRunning(false);
+          setRecordDecode(v);
+          void session.updateSettings({ recordDecode: v });
         }}
-        options={[
-          ["codes", "QR (system detector)"],
-          ["pixels", nativeFacetAvailable() ? "Grid + T5" : "Grid + T5 (JavaScript)"],
-        ]}
+        testID="bench-record-decode"
       />
-      {path === "pixels" ? <P tone="subtle">Film a T5 stream on this path. The learned modem runs in JavaScript; colour-grid and T4 use the native decoder when this phone has it.</P> : null}
-      {path === "pixels" ? (
-        <FecField
-          value={fecLevel}
-          onChange={setFecLevel}
-          label="FEC level — must match Show"
-          hint="For Mono/Quad/Octal palette streams and grid streams at FEC-0/2, set this to the same FEC level the showing phone selected. The frame header carries the tier, not the FEC level, so a mismatch will not decode. FEC-1 (parity 48) is the default and matches older streams."
-        />
-      ) : null}
-      {path === "pixels" ? (
-        <Toggle
-          label="Record frames, decode later"
-          detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. Local only: recordings never leave this phone, and no audio is recorded."
-          value={recordDecode}
-          onChange={(v) => {
-            setRecordDecode(v);
-            void session.updateSettings({ recordDecode: v });
-          }}
-          testID="bench-record-decode"
-        />
-      ) : null}
-      {path === "pixels" ? (
-        <Toggle
-          label="AprilTag tracking (experimental)"
-          detail="Experimental: locks grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the sender must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real phone."
-          value={(s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1}
-          onChange={(v) => {
-            if (fecLevel !== 1) return;
-            void session.updateSettings({ experimentalApriltagTracking: v });
-          }}
-          testID="bench-apriltag-film"
-        />
-      ) : null}
-      {path === "pixels" && fecLevel !== 1 ? <P tone="subtle">{`AprilTag v3 cannot combine with palette/FEC v4, so it is off while FEC-${fecLevel} is selected.`}</P> : null}
+      <Toggle
+        label="AprilTag tracking (experimental)"
+        detail="When the detected stream is FEC-1, lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover). Off by default; the sender must show v3 corners too. Palette and FEC-0/2 streams stay on the sealed tracker."
+        value={s.settings.experimentalApriltagTracking ?? false}
+        onChange={(v) => {
+          void session.updateSettings({ experimentalApriltagTracking: v });
+        }}
+        testID="bench-apriltag-film"
+      />
       {!running ? <Button title={report ? "Film again" : "Start filming"} tone="primary" onPress={start} testID="bench-film" /> : null}
       {running ? (
-        path === "codes" ? (
-          <CodeCamera
-            key={run}
-            onCode={onCode}
-            onLock={setLock}
-            onCameraFps={setCameraFps}
-            torch={torch}
-            isLocked={Boolean(report && (report.validFrames > 0 || report.stage === "receiving" || report.tier !== null))}
-            streamInfo={{
-              tier: report?.tier,
-              calibrated: Boolean(report && report.validFrames > 0),
-              fps: cameraFps,
-              goodputBytesPerSecond: report?.goodputBytesPerSecond,
-            }}
-            overlay={overlay}
-            label="Camera view of the test stream"
-          />
-        ) : (
-          <PixelCamera
-            key={run}
-            onImage={onImage}
-            {...(native.current ? { onRaw } : {})}
-            onLock={setLock}
-            onCameraFps={setCameraFps}
-            isLocked={Boolean(report && (report.validFrames > 0 || report.stage === "receiving" || report.tier !== null))}
-            streamInfo={{
-              tier: report?.tier,
-              calibrated: Boolean(report && report.validFrames > 0),
-              fps: cameraFps,
-              goodputBytesPerSecond: report?.goodputBytesPerSecond,
-            }}
-            overlay={overlay}
-            label="Camera view of the test stream"
-          />
-        )
+        <PixelCamera
+          key={run}
+          onImage={onImage}
+          onCode={onCode}
+          pauseFrames={pauseFrames}
+          torch={torch}
+          {...(native.current ? { onRaw } : {})}
+          onLock={setLock}
+          onCameraFps={setCameraFps}
+          isLocked={Boolean(report && (report.validFrames > 0 || report.stage === "receiving" || report.tier !== null))}
+          streamInfo={{
+            tier: report?.tier,
+            calibrated: Boolean(report && report.validFrames > 0),
+            fps: cameraFps,
+            goodputBytesPerSecond: report?.goodputBytesPerSecond,
+          }}
+          overlay={overlay}
+          label="Camera view of the test stream"
+        />
       ) : null}
-      {running && path === "codes" ? (
+      {running ? (
         <>
           <P tone="subtle">Flash the torch at the showing phone (its screen should say what it read):</P>
           <Row>
@@ -549,7 +511,7 @@ function FilmStream() {
         </>
       ) : null}
       {running ? <Button title="Stop" tone="ghost" onPress={() => setRunning(false)} /> : null}
-      {path === "pixels" && recordDecode && recStats && recStats.frames > 0 ? (
+      {recordDecode && recStats && recStats.frames > 0 ? (
         <Card>
           <P>{`Recording — ${formatRecordingStats(recStats)}`}</P>
           <P tone="subtle">Local only — never uploaded, no audio. Delete removes it from this phone.</P>

@@ -6,13 +6,19 @@
  * any prior agreement — "show, then film" with nothing to pair or type. The meter records what each stage of
  * the pipeline achieved, so a failed run says where it failed: the camera saw no codes, codes were seen but none
  * were Sealed frames, frames arrived but too slowly, or everything arrived but did not verify.
+ *
+ * The film path does not choose a modem or an inner FEC level. One camera feeds QR text and pixels; the meter
+ * tries the patch modem, the learned modem and the colour-grid decoder, and probes FEC-1, then FEC-0, then
+ * FEC-2 until a grid or palette frame decodes. Callers that already know the level (the self-test, which
+ * generated the stream) pass `fecLevel` and the probe stays off, so a full matrix still times each protocol
+ * on its own.
  */
 import { sha256 } from "../crypto/primitives";
 import { ctEqual } from "../bytes";
 import { FacetReceiver } from "./receiver";
 import { openOpticalEnvelope, prepareBroadcastStream, type QrStreamOptions } from "./optical";
 import type { FacetSender } from "./sender";
-import { TIERS } from "./tiers";
+import { TIERS, isPaletteTier } from "./tiers";
 import type { FecLevel, ReceiveMetrics, RgbaImage, Tier } from "./types";
 import type { GridFrameDecoder, NativePixelFormat } from "./native";
 import type { DemodKind, LdaMode } from "./demod-lda";
@@ -22,6 +28,14 @@ import { PATCH_PAYLOAD_BYTES, rawToRgba } from "./patch-modem";
 import { LEARNED_PAYLOAD_BYTES } from "./learned-waveform";
 
 const NAME = /^sealed-bench-(\d{1,10})-(\d{1,9})\.bin$/;
+
+/** Historical default first, then the other codec-v4 levels. Same order as a live receive. */
+const FEC_PROBE_ORDER: readonly FecLevel[] = [1, 0, 2];
+
+/** Colour-grid and palette streams: the frame header carries the tier, not the inner FEC level. */
+function usesInnerFec(tier: Tier | null): boolean {
+  return tier === 1 || tier === 2 || tier === 3 || (tier !== null && isPaletteTier(tier));
+}
 
 /** Wall time, independent of the meter clock (which a loopback bench may simulate). */
 function realNow(): number {
@@ -173,6 +187,11 @@ export interface BenchmarkReport {
   /** Human summary of the stage, for the UI. */
   verdict: string;
   tier: Tier | null;
+  /**
+   * Inner FEC locked from the stream. Null for QR, T4 and T5, and until a colour-grid or palette frame
+   * decodes. A pinned run (self-test) reports the level it was given once that tier is known.
+   */
+  fecLevel: FecLevel | null;
   /** Bytes per frame (per QR code for T0) of the stream received. */
   symbolSize: number | null;
   payloadBytes: number | null;
@@ -231,15 +250,32 @@ export class BenchmarkMeter {
   private lastNativeFrameAt: number | null = null;
   /** Phase 3a aggregate of the Phase 0 metrics, accumulated in `track()` (see below). */
   private readonly metricAgg = emptyMetricsAggregate();
+  /** True when the caller named the FEC level. The film path leaves this false and detects it. */
+  private fecPinned = false;
+  /** Set once a colour-grid or palette frame decodes. Patch packets do not lock it. */
+  private fecLocked: FecLevel | null = null;
+  /** JavaScript path: frames since the last grid accept, so the probe rotates one level per frame. */
+  private probeMisses = 0;
+  /** AprilTag experiment. Applied only at FEC-1; a v4 stream stays on the sealed tracker. */
+  private apriltag = false;
+  /** Last AprilTag flag sent to the native decoder. Re-sending `false` would reset its tracker every frame. */
+  private nativeApriltag: boolean | null = null;
 
   constructor(opts: (() => number) | { now?: () => number; demod?: DemodKind; ldaMode?: LdaMode; apriltag?: boolean; fecLevel?: FecLevel } = {}) {
+    const o = typeof opts === "function" ? null : opts;
     const now = typeof opts === "function" ? opts : (opts.now ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now())));
     this.now = now;
+    this.apriltag = o?.apriltag === true;
+    if (o?.fecLevel !== undefined) {
+      this.fecPinned = true;
+      this.fecLocked = o.fecLevel;
+    }
+    const tags = this.apriltag && (this.fecLocked ?? 1) === 1;
     this.receiver = new FacetReceiver({
-      ...(typeof opts !== "function" && opts.demod ? { demod: opts.demod } : {}),
-      ...(typeof opts !== "function" && opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
-      ...(typeof opts !== "function" && opts.apriltag ? { apriltag: true } : {}),
-      ...(typeof opts !== "function" && opts.fecLevel !== undefined ? { fecLevel: opts.fecLevel } : {}),
+      ...(o?.demod ? { demod: o.demod } : {}),
+      ...(o?.ldaMode ? { ldaMode: o.ldaMode } : {}),
+      ...(tags ? { apriltag: true } : {}),
+      ...(this.fecLocked !== null ? { fecLevel: this.fecLocked } : {}),
     });
   }
 
@@ -253,14 +289,18 @@ export class BenchmarkMeter {
 
   /** AprilTag tracking experiment (Phase 4); takes effect on the next frame, on both the JavaScript receiver and the attached native decoder (ABI 4). */
   setApriltag(enabled: boolean): void {
-    this.receiver.setApriltag(enabled);
-    this.native?.setApriltag?.(enabled);
+    this.apriltag = enabled;
+    this.applyLevel(this.fecLocked ?? this.receiver.fecLevel);
   }
 
-  /** Negotiated FEC level for codec-v4 streams; both the JS receiver and native decoder (ABI 5). */
+  /**
+   * Pins the inner FEC level for a run that already knows it (self-test, a replay of a known stream).
+   * The film path does not call this: `pushImage` / `pushRaw` probe until a grid or palette frame decodes.
+   */
   setFecLevel(level: FecLevel): void {
-    this.receiver.setFecLevel(level);
-    this.native?.setFec?.(level);
+    this.fecPinned = true;
+    this.fecLocked = level;
+    this.applyLevel(level);
   }
   get fecLevel(): FecLevel {
     return this.receiver.fecLevel;
@@ -308,7 +348,10 @@ export class BenchmarkMeter {
     const native = this.native;
     if (native) {
       this.inputs++;
-      const frames = native.push(image);
+      // A T5 stream never locks a grid FEC level. Once the learned modem has a packet, stay on it
+      // so the rest of the run is not three native decode attempts per camera frame.
+      if (this.learnedSettled() && this.takeLearned(image, t0)) return;
+      const frames = this.readNativeFrames(() => native.push(image));
       // Decode time is wall time, never the meter clock: the loopback bench runs the meter on a simulated
       // clock (one display frame per tick), so `this.now() - t0` would read 0 there and the Timing
       // report's compute-bound goodput would read 0. The receiver's own stage timing already uses real
@@ -360,7 +403,7 @@ export class BenchmarkMeter {
 
     if (this.takeLearned(image, t0)) return;
 
-    this.track(() => this.receiver.push(image, this.now()));
+    this.pushJsGrid(image);
   }
 
   /** A raw camera buffer for the native decoder (no RGBA conversion); falls back to `pushImage` semantics without one. */
@@ -372,7 +415,11 @@ export class BenchmarkMeter {
     const native = this.native;
     if (native) {
       this.inputs++;
-      const frames = native.pushRaw(data, width, height, stride, format);
+      if (this.learnedSettled()) {
+        const rgba = rawToRgba(data, width, height, stride, format, 720);
+        if (this.takeLearned(rgba, t0)) return;
+      }
+      const frames = this.readNativeFrames(() => native.pushRaw(data, width, height, stride, format));
       // Wall time, never the meter clock — see pushImage.
       this.nativeMs.push(realNow() - realT0);
       if (this.nativeMs.length > 120) this.nativeMs.shift();
@@ -422,7 +469,7 @@ export class BenchmarkMeter {
     }
 
     if (this.takeLearned(img, t0)) return;
-    this.track(() => this.receiver.push(img, this.now()));
+    this.pushJsGrid(img);
   }
 
   /** Colour-grid tier (T1–T3) already locked from native frames. */
@@ -438,6 +485,11 @@ export class BenchmarkMeter {
       this.verified = this.patchReceiver.progress.verified;
       this.payloadBytes = this.patchReceiver.progress.payloadBytes;
     }
+  }
+
+  /** T5 has packets and neither the patch modem nor a colour grid has. */
+  private learnedSettled(): boolean {
+    return this.learnedReceiver.progress.packetsReceived > 0 && this.patchReceiver.progress.packetsReceived === 0 && !this.gridLocked();
   }
 
   /**
@@ -463,8 +515,69 @@ export class BenchmarkMeter {
   /** Decodes colour-grid and T4 frames with the native module. T5 still uses the learned receiver. */
   useNative(decoder: GridFrameDecoder): void {
     this.native = decoder;
-    decoder.setFec?.(this.receiver.fecLevel);
+    this.nativeApriltag = null;
+    this.applyLevel(this.fecLocked ?? this.receiver.fecLevel);
     this.receiver.setGridFromImages(false);
+  }
+
+  /** FEC is known once the caller pinned it or a grid/palette frame has decoded. */
+  private fecKnown(): boolean {
+    return this.fecPinned || this.fecLocked !== null;
+  }
+
+  /** Puts one inner-FEC level on the JavaScript receiver and the native decoder. AprilTag only at FEC-1. */
+  private applyLevel(level: FecLevel): void {
+    this.receiver.setFecLevel(level);
+    this.native?.setFec?.(level);
+    const tags = this.apriltag && level === 1;
+    if (this.receiver.apriltag !== tags) this.receiver.setApriltag(tags);
+    if (this.nativeApriltag !== tags) {
+      this.native?.setApriltag?.(tags);
+      this.nativeApriltag = this.native ? tags : null;
+    }
+  }
+
+  /**
+   * Native decode at the locked level, or at each probe level until a frame comes back.
+   * A patch packet (55 bytes) is T4 and does not depend on FEC, so it returns without locking a level.
+   * A longer frame is a colour grid or palette and locks the level that produced it.
+   */
+  private readNativeFrames(push: () => Uint8Array[]): Uint8Array[] {
+    const levels = this.fecKnown() ? [this.fecLocked ?? this.receiver.fecLevel] : FEC_PROBE_ORDER;
+    let frames: Uint8Array[] = [];
+    for (const level of levels) {
+      this.applyLevel(level);
+      frames = push();
+      if (frames.some((f) => f.length !== 55)) {
+        this.fecLocked = level;
+        return frames;
+      }
+      if (frames.length > 0) return frames;
+    }
+    return frames;
+  }
+
+  /** JavaScript grid path: one unlocked FEC level per frame, then lock the level that accepts a frame. */
+  private prepareJsProbe(): void {
+    if (this.fecKnown()) return;
+    const level = FEC_PROBE_ORDER[this.probeMisses % FEC_PROBE_ORDER.length]!;
+    this.applyLevel(level);
+  }
+
+  private finishJsProbe(framesBefore: number): void {
+    if (this.fecKnown() || this.completeAt !== null) return;
+    const tier = this.receiver.progress.tier;
+    const gained = this.receiver.progress.framesDecoded > framesBefore;
+    if (gained && usesInnerFec(tier)) this.fecLocked = this.receiver.fecLevel;
+    else this.probeMisses++;
+  }
+
+  /** One JavaScript grid decode, probing FEC when the level is not yet known. */
+  private pushJsGrid(image: RgbaImage): void {
+    this.prepareJsProbe();
+    const before = this.receiver.progress.framesDecoded;
+    this.track(() => this.receiver.push(image, this.now()));
+    this.finishJsProbe(before);
   }
 
   /**
@@ -486,7 +599,7 @@ export class BenchmarkMeter {
   private trackJsGrid(image: RgbaImage): void {
     this.receiver.setGridFromImages(true);
     try {
-      this.track(() => this.receiver.push(image, this.now()));
+      this.pushJsGrid(image);
     } finally {
       this.receiver.setGridFromImages(false);
     }
@@ -621,6 +734,7 @@ export class BenchmarkMeter {
               ? `Locked: T5 Learned Optical Modem (${learnedProg.packetsReceived} packets, ${learnedProg.glareErasures} erasures, GMI ${learnedProg.meanGmi.toFixed(2)}, goodput ${(learnedProg.goodputBytesPerSecond / 1024).toFixed(1)} KB/s)`
               : "Transmission locked: T5 Learned Optical Modem (anchors acquired)",
         tier: 5,
+        fecLevel: null,
         symbolSize: LEARNED_PAYLOAD_BYTES,
         payloadBytes: learnedProg.payloadBytes,
         inputs: this.inputs,
@@ -662,6 +776,7 @@ export class BenchmarkMeter {
               ? `Locked: T4 Monochrome Patch Modem (${patchProg.packetsReceived} packets, ${patchProg.glareErasures} erasures, goodput ${(patchProg.goodputBytesPerSecond / 1024).toFixed(1)} KB/s)`
               : "Transmission locked: T4 Monochrome Patch Modem (anchors acquired)",
         tier: 4,
+        fecLevel: null,
         symbolSize: PATCH_PAYLOAD_BYTES,
         payloadBytes: patchProg.payloadBytes,
         inputs: this.inputs,
@@ -707,6 +822,7 @@ export class BenchmarkMeter {
       stage,
       verdict: verdictFor(stage, this.error),
       tier,
+      fecLevel: usesInnerFec(tier) ? this.fecLocked : null,
       symbolSize: p.symbolSize,
       payloadBytes: this.payloadBytes,
       inputs: this.inputs,
@@ -756,7 +872,7 @@ export function formatBenchmarkReport(r: BenchmarkReport): string {
   const lines = [
     `Sealed optical benchmark — ${r.stage}`,
     r.verdict,
-    `tier            T${r.tier ?? "?"}${r.symbolSize ? ` · ${r.symbolSize} B per ${r.tier === 0 ? "code" : "frame"}` : ""}`,
+    `tier            T${r.tier ?? "?"}${usesInnerFec(r.tier) && r.fecLevel !== null ? ` · FEC-${r.fecLevel}` : ""}${r.symbolSize ? ` · ${r.symbolSize} B per ${r.tier === 0 ? "code" : "frame"}` : ""}`,
     `payload         ${r.payloadBytes !== null ? kb(r.payloadBytes) : "unknown yet"}`,
     `elapsed         ${(r.elapsedMs / 1000).toFixed(1)} s`,
     `first frame     ${r.timeToFirstFrameMs !== null ? `${(r.timeToFirstFrameMs / 1000).toFixed(1)} s` : "none"}`,

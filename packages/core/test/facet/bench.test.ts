@@ -253,4 +253,94 @@ describe("optical benchmark", () => {
     expect(r.payloadBytes).toBe(size);
     expect(r.decoder).toBe("javascript");
   });
+
+  it("detects the inner FEC level from the grid frames that decode", () => {
+    let level: 0 | 1 | 2 = 1;
+    const tried: number[] = [];
+    const meter = new BenchmarkMeter();
+    meter.useNative({
+      push() {
+        tried.push(level);
+        return level === 2 ? [new Uint8Array(80)] : [];
+      },
+      pushRaw: () => [],
+      setFec(next: 0 | 1 | 2) {
+        level = next;
+      },
+      pixelsPerCell: 8,
+      dispose() {},
+    });
+    const image = { width: 2, height: 2, data: new Uint8Array(16) };
+    meter.pushImage(image);
+    expect(tried).toEqual([1, 0, 2]);
+    expect(meter.fecLevel).toBe(2);
+    tried.length = 0;
+    meter.pushImage(image);
+    expect(tried).toEqual([2]);
+  });
+
+  it("does not lock FEC on a T4 patch packet", () => {
+    let level: 0 | 1 | 2 = 1;
+    let calls = 0;
+    const tried: number[] = [];
+    const meter = new BenchmarkMeter();
+    meter.useNative({
+      push() {
+        tried.push(level);
+        calls += 1;
+        if (level === 1 && calls === 1) return [new Uint8Array(55)];
+        return [];
+      },
+      pushRaw: () => [],
+      setFec(next: 0 | 1 | 2) {
+        level = next;
+      },
+      pixelsPerCell: 8,
+      dispose() {},
+    });
+    const image = { width: 2, height: 2, data: new Uint8Array(16) };
+    meter.pushImage(image);
+    expect(tried).toEqual([1]);
+    tried.length = 0;
+    meter.pushImage(image);
+    expect(tried).toEqual([1, 0, 2]);
+  });
+
+  it("keeps a pinned FEC level instead of probing", () => {
+    let level: 0 | 1 | 2 = 1;
+    const tried: number[] = [];
+    const meter = new BenchmarkMeter({ fecLevel: 0 });
+    meter.useNative({
+      push() {
+        tried.push(level);
+        return [];
+      },
+      pushRaw: () => [],
+      setFec(next: 0 | 1 | 2) {
+        level = next;
+      },
+      pixelsPerCell: 0,
+      dispose() {},
+    });
+    const image = { width: 2, height: 2, data: new Uint8Array(16) };
+    meter.pushImage(image);
+    meter.pushImage(image);
+    expect(tried).toEqual([0, 0]);
+    expect(meter.fecLevel).toBe(0);
+  });
+
+  it("rotates FEC levels on the JavaScript path until a grid frame decodes", () => {
+    const meter = new BenchmarkMeter();
+    const image = { width: 8, height: 8, data: new Uint8Array(8 * 8 * 4) };
+    const seen: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      meter.pushImage(image);
+      seen.push(meter.fecLevel);
+    }
+    expect(seen).toEqual([1, 0, 2]);
+    const pinned = new BenchmarkMeter({ fecLevel: 2 });
+    pinned.pushImage(image);
+    pinned.pushImage(image);
+    expect(pinned.fecLevel).toBe(2);
+  });
 });

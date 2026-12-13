@@ -131,7 +131,10 @@ export function formatRecordingStats(s: RecorderStats): string {
 export interface RecordDecodeOptions {
   /** Cell classifier for the replay; defaults to `sealed`. Re-decoding with `lda` is the A/B. */
   demod?: DemodKind;
-  /** Negotiated FEC level the recording was made at (codec v4); defaults to FEC-1. Must match the sender. */
+  /**
+   * Pins the inner FEC level. Omit it and the meter detects the level from the recording, the same way a
+   * live film does. Pass it when the recording's protocol is already known.
+   */
   fecLevel?: FecLevel;
   ldaMode?: LdaMode;
   /**
