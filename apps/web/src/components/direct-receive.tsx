@@ -2,7 +2,7 @@
  * One-button receive with no relay and no code. The camera reads a Send on the other screen;
  * the files appear here when the stream completes.
  */
-import { opticalModemSetting } from "@sealed/core";
+import { opticalModemSetting, parseFecLevel, type Tier } from "@sealed/core";
 import { useEffect, useState } from "react";
 import { OpticalModemField } from "./optical-modem-field";
 import { OpticalCapture, type CaptureUpdate } from "./OpticalCapture";
@@ -14,6 +14,7 @@ import { memoryFiles, type ReceivedFile } from "../lib/received";
 export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const s = useSession();
   const modem = opticalModemSetting(s.settings.opticalModem);
+  const fecLevel = parseFecLevel(s.settings.fecLevel);
   const [capturing, setCapturing] = useState(autoStart);
   const [attempt, setAttempt] = useState(0);
   const [update, setUpdate] = useState<CaptureUpdate | null>(null);
@@ -38,8 +39,16 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
         <>
           <OpticalModemField />
           <OpticalCapture
-            key={`${attempt}-${modem}`}
-            init={{ type: "init", mode: "broadcast", ...(modem === "t5" ? { modem: "t5" } : { tiers: [0] }) }}
+            key={`${attempt}-${modem}-${fecLevel}`}
+            init={{
+              type: "init",
+              mode: "broadcast",
+              // QR plus Mono/Quad/Octal palette tiers, at the persisted FEC level (Settings).
+              ...(modem === "t5" ? { modem: "t5" as const } : { tiers: [0, 6, 7, 8] as Tier[] }),
+              demod: s.settings.demod ?? "sealed",
+              apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
+              fecLevel,
+            }}
             onProgress={setUpdate}
             onComplete={(r) => {
               setBatches((prev) => [

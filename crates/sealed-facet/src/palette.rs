@@ -24,11 +24,16 @@ pub const PALETTE_8: [Rgb; 8] = [
     [0xff, 0x9f, 0x0a], // amber
 ];
 
-/// Palette of a tier (0–3): empty for T0, the first four entries for T1, all eight otherwise.
+/// Mono palette (tier 6): red / white (tauri black/white with black replaced — invisible on the
+/// near-black background — by the widest-separation palette colour; white stays index 1).
+pub const PALETTE_MONO: [Rgb; 2] = [PALETTE_8[4], PALETTE_8[3]];
+
+/// Palette of a tier: empty for T0, Mono red/white, first four for T1/Quad, all eight otherwise.
 pub fn palette_for(tier: u8) -> &'static [Rgb] {
     match tier {
         0 => &[],
-        1 => &PALETTE_8[..4],
+        6 => &PALETTE_MONO,
+        1 | 7 => &PALETTE_8[..4],
         _ => &PALETTE_8,
     }
 }

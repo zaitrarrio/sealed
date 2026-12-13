@@ -56,8 +56,11 @@ pub fn cell_neighbours(centres: &[[f32; 3]], n: usize, c: usize) -> [[f32; 3]; N
 
 /// Expected per-cell mean of colour k: fitted centroid × mean glyph fill.
 pub fn lda_refs(centroids: &[f32]) -> Vec<[f32; 3]> {
+    lda_refs_fill(centroids, None)
+}
+pub fn lda_refs_fill(centroids: &[f32], fill: Option<f32>) -> Vec<[f32; 3]> {
     let k = centroids.len() / 3;
-    let f = mean_fill(k) as f32;
+    let f = fill.unwrap_or_else(|| mean_fill(k) as f32);
     (0..k)
         .map(|i| {
             [
@@ -72,6 +75,9 @@ pub fn lda_refs(centroids: &[f32]) -> Vec<[f32; 3]> {
 /// Nominal per-cell means for a tier: palette excess × mean glyph fill (the LDA `ideal`).
 pub fn lda_ideal(centroids_nominal: &[f32]) -> Vec<[f32; 3]> {
     lda_refs(centroids_nominal)
+}
+pub fn lda_ideal_fill(centroids_nominal: &[f32], fill: Option<f32>) -> Vec<[f32; 3]> {
+    lda_refs_fill(centroids_nominal, fill)
 }
 
 /// Per-colour log prior for VAMP's denoiser from one LDA decision: the LDA colour gets
@@ -190,9 +196,10 @@ impl LdaDemod {
 
     /// Classify every grid cell's colour. `centroids` are the fitted palette centroids (K × 3,
     /// corrected domain); `ideal` are the nominal palette excesses × mean fill (same layout).
-    pub fn classify(&self, centres: &[[f32; 3]], n: usize, centroids: &[f32], ideal: &[[f32; 3]]) -> LdaClassification {
+    pub fn classify(&self, centres: &[[f32; 3]], n: usize, centroids: &[f32], ideal: &[[f32; 3]]) -> LdaClassification { self.classify_fill(centres, n, centroids, ideal, None) }
+    pub fn classify_fill(&self, centres: &[[f32; 3]], n: usize, centroids: &[f32], ideal: &[[f32; 3]], fill: Option<f32>) -> LdaClassification {
         let p = centroids.len() / 3;
-        let refs = lda_refs(centroids);
+        let refs = lda_refs_fill(centroids, fill);
         let class_means: Vec<[f32; 3]> = if self.ready {
             (0..p).map(|k| self.means[k]).collect()
         } else {
@@ -245,12 +252,13 @@ impl LdaDemod {
     /// covariance from labelled equalised samples, plus a least-squares ISI residual fit
     /// (exponential blend α = 0.2). `labels` is per grid cell, 255 = unknown. Call only with
     /// RS-passing codewords.
-    pub fn learn(&mut self, centres: &[[f32; 3]], n: usize, labels: &[u8], centroids: &[f32], ideal: &[[f32; 3]]) {
+    pub fn learn(&mut self, centres: &[[f32; 3]], n: usize, labels: &[u8], centroids: &[f32], ideal: &[[f32; 3]]) { self.learn_fill(centres, n, labels, centroids, ideal, None) }
+    pub fn learn_fill(&mut self, centres: &[[f32; 3]], n: usize, labels: &[u8], centroids: &[f32], ideal: &[[f32; 3]], fill: Option<f32>) {
         let p = centroids.len() / 3;
         if labels.len() != n * n {
             return;
         }
-        let refs = lda_refs(centroids);
+        let refs = lda_refs_fill(centroids, fill);
         let mut isi_num = [[0f64; NEIGH]; 3];
         let mut isi_den = [[1e-3f64; NEIGH]; 3];
         for c in 0..n * n {

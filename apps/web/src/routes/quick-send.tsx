@@ -2,7 +2,7 @@
  * One-button send with no relay and no code. The screen shows the file; the receiver points a camera
  * at it and the files show up in their inbox. Anyone who can see the screen can receive the same stream.
  */
-import { describeQrStream, opticalModemSetting, prepareBroadcastStream, qrStreamSetting, type FrameSender } from "@sealed/core";
+import { describeQrStream, opticalModemSetting, parseFecLevel, prepareBroadcastStream, qrStreamSetting, type FrameSender } from "@sealed/core";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { FacetStream } from "../components/FacetStream";
@@ -44,7 +44,7 @@ export function QuickSendPage() {
           setBusy(true);
           setError(null);
           const publisher = s.keys && s.active && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label || "Sealed" } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: modem === "t5" ? 5 : 0, ...(modem === "qr" ? { qr: qrStream } : {}) })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: modem === "t5" ? 5 : 0, ...(modem === "qr" ? { qr: qrStream } : {}), fecLevel: parseFecLevel(s.settings.fecLevel) })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

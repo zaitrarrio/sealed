@@ -81,7 +81,13 @@ export function glyphFills(colors: number): Float32Array {
 }
 
 export function glyphFillsForTier(tier: Tier): Float32Array {
-  return glyphFills(tier === 1 ? 4 : 8);
+  return glyphFills(tier === 1 || tier === 7 || tier === 6 ? 4 : 8);
+}
+
+/** Expected fill of an unknown data cell: mean glyph fill for colour+shape tiers, 1 for colour-only palette tiers (full-cell colour). */
+export function meanFillForTier(tier: Tier): number {
+  if (tier === 6 || tier === 7 || tier === 8) return 1;
+  return meanFill(tier === 1 ? 4 : 8);
 }
 
 /** Mean fill over glyphs and quadrants (expected level of an unknown data cell). */

@@ -26,6 +26,7 @@ import {
   type MonitorTelemetry,
   type MonitorTimingSummary,
   type PresenceServerFrame,
+  type FecLevel,
   type QrStreamSetting,
   type Tier,
 } from "@sealed/core";
@@ -38,6 +39,7 @@ export interface MonitorSettingsSink {
   setTiers(tiers: readonly Tier[]): void;
   setQrStream(patch: Partial<QrStreamSetting>): void;
   setDecoder(decoder: "auto" | "native" | "javascript"): void;
+  setFecLevel?(fecLevel: FecLevel): void;
 }
 
 /**
@@ -61,6 +63,10 @@ export function applyMonitorPatch(sink: MonitorSettingsSink, patch: MonitorConfi
       ...(patch.qrHoldRefreshes60 !== undefined ? { holdRefreshes60: patch.qrHoldRefreshes60 } : {}),
     });
     applied.push("qrStream");
+  }
+  if (patch.fecLevel !== undefined && sink.setFecLevel) {
+    sink.setFecLevel(patch.fecLevel);
+    applied.push("fecLevel");
   }
   if (patch.decoder !== undefined) {
     sink.setDecoder(patch.decoder);

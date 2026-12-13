@@ -7,13 +7,14 @@ import { router } from "expo-router";
 import { useMemo, useState } from "react";
 import { CaptureStatus } from "../../src/components/CaptureStatus";
 import { OpticalModemField } from "../../src/components/optical-modem-field";
+import { FecField, useFecLevel } from "../../src/components/fec-field";
 import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { cachedChain, listContacts } from "../../src/lib/contacts-store";
 import type { DecodeProgress, DecodeResult, DecodeSessionOptions } from "../../src/lib/facet-decode";
 import { ReceiveSink, setReceivedFrom, type ReceivedFile } from "../../src/lib/received";
 import { useSession } from "../../src/lib/session";
-import { Button, Notice, P, Screen, Title, errorMessage } from "../../src/ui/kit";
+import { Button, Notice, P, Screen, Segmented, Title, errorMessage } from "../../src/ui/kit";
 
 interface PublisherView {
   verified: "pinned" | "self" | "signature-only" | "invalid" | "unsigned";
@@ -28,10 +29,24 @@ export default function BroadcastReceive() {
   const [result, setResult] = useState<{ files: ReceivedFile[]; publisher: PublisherView } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const modem = opticalModemSetting(s.settings.opticalModem);
+  const [fecLevel, setFecLevel] = useFecLevel();
+  // Palette broadcasts are read from camera pixels, not the QR detector; the header carries which
+  // of Mono/Quad/Octal it is, so one palette choice covers all three.
+  const [streamKind, setStreamKind] = useState<"modem" | "palette">("modem");
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast", modem, ...(sink ? { sink } : {}) }), [modem, sink]);
+  const options = useMemo<DecodeSessionOptions>(
+    () => ({
+      mode: "broadcast",
+      modem: streamKind === "palette" ? "qr" : modem,
+      ...(sink ? { sink } : {}),
+      ...(s.settings.demod ? { demod: s.settings.demod } : {}),
+      apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
+      fecLevel,
+    }),
+    [modem, sink, streamKind, fecLevel, s.settings.demod, s.settings.experimentalApriltagTracking],
+  );
 
   const classify = async (r: DecodeResult): Promise<PublisherView> => {
     const p = r.publisher;
@@ -76,12 +91,34 @@ export default function BroadcastReceive() {
       <Title eyebrow="Receive a broadcast">Point your camera at the screen</Title>
       <P>You can start at any moment; the stream repeats. Keep the whole pattern in view until the progress reaches 100%.</P>
       <OpticalModemField />
+      <P tone="subtle">Stream type</P>
+      <Segmented
+        label="Stream type"
+        value={streamKind}
+        onChange={(v) => {
+          setStreamKind(v);
+          setAttempt((a) => a + 1);
+        }}
+        options={[
+          ["modem", "QR / T5 (above)"],
+          ["palette", "Palette — Mono/Quad/Octal"],
+        ]}
+      />
+      <FecField
+        value={fecLevel}
+        onChange={(level) => {
+          setFecLevel(level);
+          setAttempt((a) => a + 1);
+        }}
+        label="FEC level — must match the broadcast"
+        hint="For Mono/Quad/Octal palette broadcasts (and grid broadcasts at FEC-0/2), set this to the sender's FEC level. FEC-1 · parity 48 is the default."
+      />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {capturing ? (
         <>
           <OpticalCapture
-            key={`${attempt}-${modem}`}
-            decode={modem === "t5" ? "pixels" : "codes"}
+            key={`${attempt}-${modem}-${streamKind}-${fecLevel}`}
+            decode={streamKind === "palette" || modem === "t5" ? "pixels" : "codes"}
             options={options}
             onProgress={setUpdate}
             onComplete={(r) => {

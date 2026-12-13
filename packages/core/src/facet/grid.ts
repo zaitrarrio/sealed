@@ -13,10 +13,10 @@
  */
 import { ReedSolomon } from "../fec/index";
 import type { FrameType } from "./types";
-import { calibrationLayout, CellKind, gridLayout, streamToCells, cellsToStream, type GridLayout } from "./layout";
+import { calibrationLayout, cellValueToPicture, CellKind, gridLayout, streamToCells, cellsToStream, type GridLayout } from "./layout";
 import { CRC_PAYLOAD_BYTES, HEADER_BITS, headerStripBits } from "./header";
 import { Xorshift32, seedFrom } from "./random";
-import type { GridTier } from "./tiers";
+import { erasureLadder, type GridTier } from "./tiers";
 
 /** Picture codes for one grid cell: ≥ 0 is a glyph symbol (color · 16 + shape). */
 export const PIC_BG = -1;
@@ -53,7 +53,7 @@ export function frameMask(layout: GridLayout, id: FrameIdentity): { mask: Uint8A
  * codeword with probability ≈ 256⁻⁸, so wrong symbols do not reach RaptorQ (the header CRC covers only 64 bytes).
  *
  * Phase 1a (GMD deep rung): when a CRC check is supplied, a codeword that fails every ladder rung is retried
- * once with DEEP_ERASURES least-confident bytes erased — the full radius n − k, where any word "decodes", so
+ * once with deepErasures least-confident bytes erased — the full radius n − k, where any word "decodes", so
  * the margin guard cannot vouch for it. The retry is therefore accepted only provisionally: the assembled
  * payload must pass the header CRC-16 (which binds the header to the first 64 payload bytes) or the codeword
  * is reverted to failed. The deep rung is offered only to codewords that contribute at least one byte to the
@@ -64,14 +64,15 @@ export function frameMask(layout: GridLayout, id: FrameIdentity): { mask: Uint8A
  * is a confident-but-wrong byte among the unerased positions, and if every covered byte of the codeword was
  * left unerased (and correct), the wrong retry sails through the CRC unchanged. The deep erasure set therefore
  * always includes the codeword's CRC-covered positions (systematic position 0, and position 1 when
- * `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to DEEP_ERASURES total: a
+ * `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to deepErasures total: a
  * wrong retry then recomputes a covered byte wrong with probability 255/256 per covered byte, so the
  * frame-level CRC rejects the miscorrection instead of delivering it.
  */
-const ERASURE_LADDER: readonly number[] = [0, 8, 16, 24, 32, 40];
 const RS_SAFETY_MARGIN = 8;
-/** Total erasures of the CRC-gated deep rung: the full RS(255,207) radius (n − k = 48). */
-const DEEP_ERASURES = 48;
+/**
+ * Erasure ladder / deep rung for a parity (FEC-0/1/2 = 32/48/64): ladder 0,8,…,parity−8
+ * (guarded radius 24/40/56), deep rung erases the full parity (32/48/64), CRC-gated.
+ */
 
 const rsCache = new Map<string, ReedSolomon>();
 export function innerRs(n = 255, k = 207): ReedSolomon {
@@ -88,7 +89,7 @@ export function innerRs(n = 255, k = 207): ReedSolomon {
 export function encodeStream(layout: GridLayout, payload: Uint8Array, mask: Uint8Array): Uint8Array {
   if (payload.length > layout.symbolSize) throw new RangeError(`payload exceeds T=${layout.symbolSize}`);
   const C = layout.codewords;
-  const rs = innerRs();
+  const rs = innerRs(255, layout.rsK);
   const stream = new Uint8Array(layout.streamBytes);
   const data = new Uint8Array(rs.k);
   for (let c = 0; c < C; c++) {
@@ -155,14 +156,14 @@ function frame(layout: GridLayout, header: Uint8Array): Int16Array {
 export function dataPicture(layout: GridLayout, header: Uint8Array, id: FrameIdentity, payload: Uint8Array): Int16Array {
   const pic = frame(layout, header);
   const cells = encodeDataCells(layout, id, payload);
-  for (let i = 0; i < cells.length; i++) pic[layout.dataOrder[i] as number] = cells[i] as number;
+  for (let i = 0; i < cells.length; i++) pic[layout.dataOrder[i] as number] = cellValueToPicture(layout, cells[i] as number);
   return pic;
 }
 
 /** The cell picture of a calibration frame: palette × shape tiling plus gray ramps. */
 export function calibrationPicture(layout: GridLayout, header: Uint8Array): Int16Array {
   const pic = frame(layout, header);
-  const cal = calibrationLayout(layout.tier, layout.version);
+  const cal = calibrationLayout(layout.tier, layout.version, layout.tagCode);
   for (let i = 0; i < pic.length; i++) {
     const s = cal.symbols[i] as number;
     const r = cal.ramp[i] as number;
@@ -210,7 +211,10 @@ export function decodeStream(
   crcCheck?: (payload: Uint8Array) => boolean,
 ): StreamDecodeResult {
   const C = layout.codewords;
-  const rs = innerRs();
+  const rs = innerRs(255, layout.rsK);
+  const parity = rs.n - rs.k;
+  const ladder = erasureLadder(parity);
+  const deepErasures = parity;
   const T = layout.symbolSize;
   const ok = new Uint8Array(C);
   const stream = received.slice();
@@ -270,7 +274,7 @@ export function decodeStream(
     let out: Uint8Array | null = null;
     let full: Uint8Array | null = null;
     let isDeep = false;
-    for (const extra of ERASURE_LADDER) {
+    for (const extra of ladder) {
       const erased = extra === 0 ? forced : forced.concat(order.slice(0, extra));
       if (erased.length > maxErasures - RS_SAFETY_MARGIN) break;
       const cand = rs.decode(cw, erased);
@@ -298,10 +302,10 @@ export function decodeStream(
         const erasedSet = new Set<number>(forced);
         erasedSet.add(0);
         if (c + C < CRC_PAYLOAD_BYTES) erasedSet.add(1);
-        if (erasedSet.size <= DEEP_ERASURES) {
+        if (erasedSet.size <= deepErasures) {
           const erased = [...erasedSet];
           for (const p of order) {
-            if (erased.length >= DEEP_ERASURES) break;
+            if (erased.length >= deepErasures) break;
             if (!erasedSet.has(p)) {
               erased.push(p);
               erasedSet.add(p);

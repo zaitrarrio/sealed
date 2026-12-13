@@ -5,7 +5,8 @@
 //!   byte 0      magic 0xF (high nibble) ∥ codec version (low nibble: 1 = corner anchors only,
 //!               2 = corner anchors + mid-edge lock anchors, ADR-0025; 3 = v2 layout with tag36h11
 //!               corner tags, Phase 4; T0 QR frames stay at 1)
-//!   byte 1      tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop flag (bit 1) ∥ signed flag (bit 0)
+//!   byte 1      v1–v3: tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop (bit 1) ∥ signed (bit 0)
+//!               v4: tier (bits 7–4) ∥ frame type (bits 3–2) ∥ loop (bit 1) ∥ signed (bit 0)
 //!   bytes 2–5   stream_id
 //!   byte 6      SBN
 //!   bytes 7–9   ESI (big-endian)
@@ -29,6 +30,9 @@ pub const CODEC_VERSION: u8 = 2;
 /// Codec version 3 (Phase 4): the v2 layout with the four 8x8 corner zones painted as tag36h11 tags
 /// (IDs 0-3 code A / 10-13 code B). Same grid sizes as v2; the header version nibble distinguishes them.
 pub const APRILTAG_CODEC_VERSION: u8 = 3;
+/// Codec version 4 (sealed-tauri Quad/FEC port): v2 geometry, widened byte-1 tier field for
+/// palette tiers 6–8 and negotiated FEC levels. Older receivers reject it by this nibble.
+pub const QUAD_FEC_CODEC_VERSION: u8 = 4;
 /// Codec version 1: corner anchors only, grids 112/144. v2 receivers still decode v1 frames.
 pub const LEGACY_CODEC_VERSION: u8 = 1;
 const MAGIC: u8 = 0xf;
@@ -54,9 +58,9 @@ pub fn frame_type_index(t: FrameType) -> u8 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameHeader {
-    /// Codec version from the header (1, 2 or 3); the grid size must agree with it.
+    /// Codec version from the header (1–4); the grid size must agree with it.
     pub version: u8,
-    /// Tier 0–3.
+    /// Tier 0–8 (6–8 palette modes, v4 only).
     pub tier: u8,
     pub r#type: FrameType,
     pub r#loop: bool,
@@ -107,19 +111,30 @@ pub fn encode_frame_header_version(
     payload: &[u8],
     version: u8,
 ) -> Result<[u8; HEADER_BYTES], HeaderError> {
-    if h.tier > 3 {
+    // Grid tiers only, matching parse: 0–3 under v1–v3, plus palette 6–8 under v4.
+    let tier_ok = if version == QUAD_FEC_CODEC_VERSION {
+        matches!(h.tier, 0..=3 | 6..=8)
+    } else {
+        h.tier <= 3
+    };
+    if !tier_ok {
         return Err(HeaderError::TierOutOfRange);
     }
     if h.esi > 0xff_ffff {
         return Err(HeaderError::EsiOutOfRange);
     }
-    if version != CODEC_VERSION && version != LEGACY_CODEC_VERSION && version != APRILTAG_CODEC_VERSION {
+    if version != CODEC_VERSION && version != LEGACY_CODEC_VERSION && version != APRILTAG_CODEC_VERSION && version != QUAD_FEC_CODEC_VERSION {
         return Err(HeaderError::VersionOutOfRange);
     }
     let t = frame_type_index(h.r#type);
     let mut out = [0u8; HEADER_BYTES];
     out[0] = (MAGIC << 4) | version;
-    out[1] = (h.tier << 5) | (t << 2) | if h.r#loop { 2 } else { 0 } | if h.signed { 1 } else { 0 };
+    out[1] = if version == QUAD_FEC_CODEC_VERSION {
+        (h.tier << 4) | (t << 2)
+    } else {
+        (h.tier << 5) | (t << 2)
+    } | if h.r#loop { 2 } else { 0 }
+        | if h.signed { 1 } else { 0 };
     out[2..6].copy_from_slice(&h.stream_id);
     out[6] = h.sbn;
     out[7] = ((h.esi >> 16) & 0xff) as u8;
@@ -152,15 +167,32 @@ pub fn parse_frame_header(b: &[u8]) -> Option<FrameHeader> {
     if b0 >> 4 != MAGIC
         || (version != CODEC_VERSION
             && version != LEGACY_CODEC_VERSION
-            && version != APRILTAG_CODEC_VERSION)
+            && version != APRILTAG_CODEC_VERSION
+            && version != QUAD_FEC_CODEC_VERSION)
     {
         return None;
     }
-    let tier = b1 >> 5;
-    if tier > 3 {
+    let tier = if version == QUAD_FEC_CODEC_VERSION {
+        b1 >> 4
+    } else {
+        b1 >> 5
+    };
+    // Native decoder contract: grid tiers only (1–3, plus palette 6–8 under v4). The TS parser is
+    // lenient (tiers 0/4/5 parse there); the committed parity vectors pin this stricter verdict.
+    let tier_ok = if version == QUAD_FEC_CODEC_VERSION {
+        matches!(tier, 0..=3 | 6..=8)
+    } else {
+        tier <= 3
+    };
+    if !tier_ok {
         return None;
     }
-    let r#type = *FRAME_TYPES.get(((b1 >> 2) & 7) as usize)?;
+    let type_idx = if version == QUAD_FEC_CODEC_VERSION {
+        (b1 >> 2) & 3
+    } else {
+        (b1 >> 2) & 7
+    };
+    let r#type = *FRAME_TYPES.get(type_idx as usize)?;
     let mut stream_id = [0u8; 4];
     stream_id.copy_from_slice(&b[2..6]);
     Some(FrameHeader {

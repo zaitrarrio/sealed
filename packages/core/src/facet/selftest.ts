@@ -29,9 +29,9 @@ import { composeDual } from "./dual";
 import type { DemodKind } from "./demod-lda";
 import type { GridFrameDecoder } from "./native";
 import { FrameRecorder } from "./record-decode";
-import { TIERS } from "./tiers";
+import { FEC_PARITY, TIERS, isPaletteTier, symbolSizeFor } from "./tiers";
 import { TIMING_DISPLAY_RATES } from "./timing-bench";
-import type { RgbaImage, Tier } from "./types";
+import type { FecLevel, RgbaImage, Tier } from "./types";
 import type { FacetSender } from "./sender";
 
 /** Payload sizes the self-test offers. 10 MB is opt-in: at grid symbol sizes it needs hundreds of recorded frames. */
@@ -49,6 +49,9 @@ export const SELFTEST_TIER_PAYLOAD_CAP: Record<Tier, number> = {
   3: Number.POSITIVE_INFINITY,
   4: 16 * 1024,
   5: 16 * 1024,
+  6: 64 * 1024,
+  7: Number.POSITIVE_INFINITY,
+  8: Number.POSITIVE_INFINITY,
 };
 
 export interface SelfTestConfig {
@@ -62,16 +65,19 @@ export interface SelfTestConfig {
   apriltag: boolean;
   /** Add LDA-demod rows for grid tiers (opt-in). Default false. */
   lda: boolean;
+  /** FEC levels to run for grid/palette tiers (palette × FEC matrix). Default [1] (parity 48). */
+  fecLevels?: FecLevel[];
   /** Payload seed base; each test derives its own. Default 7. */
   seed?: number;
 }
 
 export const DEFAULT_SELFTEST_CONFIG: SelfTestConfig = {
-  tiers: [0, 1, 2, 3, 4, 5],
+  tiers: [0, 1, 2, 3, 4, 5, 6, 7, 8],
   payloadBytes: 256 * 1024,
   dual: false,
   apriltag: false,
   lda: false,
+  fecLevels: [1],
   seed: 7,
 };
 
@@ -87,6 +93,7 @@ export interface SelfTestCase {
   dual: boolean;
   apriltag: boolean;
   demod: DemodKind;
+  fecLevel: FecLevel;
 }
 
 const TIER_LABEL: Record<Tier, string> = {
@@ -96,11 +103,15 @@ const TIER_LABEL: Record<Tier, string> = {
   3: "T3 grid",
   4: "T4 patch",
   5: "T5 learned",
+  6: "Mono",
+  7: "Quad",
+  8: "Octal",
 };
 
-function caseLabel(tier: Tier, payloadBytes: number, dual: boolean, apriltag: boolean, demod: DemodKind): string {
+function caseLabel(tier: Tier, payloadBytes: number, dual: boolean, apriltag: boolean, demod: DemodKind, fecLevel: FecLevel): string {
   const kb = payloadBytes >= 1024 * 1024 ? `${(payloadBytes / (1024 * 1024)).toFixed(payloadBytes % (1024 * 1024) === 0 ? 0 : 1)} MB` : `${Math.round(payloadBytes / 1024)} KB`;
-  const opts = [dual ? "dual-code" : null, apriltag ? "AprilTag v3 (experimental)" : null, demod === "lda" ? "LDA demod" : null].filter(Boolean);
+  const grid = tier === 1 || tier === 2 || tier === 3 || isPaletteTier(tier);
+  const opts = [grid ? `FEC-${fecLevel} (parity ${FEC_PARITY[fecLevel]})` : null, dual ? "dual-code" : null, apriltag ? "AprilTag v3 (experimental)" : null, demod === "lda" ? "LDA demod" : null].filter(Boolean);
   return `${TIER_LABEL[tier]} · ${kb}${opts.length ? ` · ${opts.join(" · ")}` : ""}`;
 }
 
@@ -112,24 +123,31 @@ function caseLabel(tier: Tier, payloadBytes: number, dual: boolean, apriltag: bo
 export function expandSelfTestMatrix(config: SelfTestConfig): SelfTestCase[] {
   const tiers = [...new Set(config.tiers)].sort((a, b) => a - b);
   const rows: SelfTestCase[] = [];
-  const push = (tier: Tier, dual: boolean, apriltag: boolean, demod: DemodKind) => {
+  const fecLevels = [...new Set(config.fecLevels?.length ? config.fecLevels : [1 as FecLevel])].sort((a, b) => a - b);
+  const push = (tier: Tier, dual: boolean, apriltag: boolean, demod: DemodKind, fecLevel: FecLevel = 1) => {
     const cap = SELFTEST_TIER_PAYLOAD_CAP[tier];
     const payloadBytes = Math.min(config.payloadBytes, cap);
     rows.push({
-      id: `t${tier}${dual ? "-dual" : ""}${apriltag ? "-apriltag" : ""}${demod === "lda" ? "-lda" : ""}`,
-      label: caseLabel(tier, payloadBytes, dual, apriltag, demod),
+      id: `t${tier}-fec${fecLevel}${dual ? "-dual" : ""}${apriltag ? "-apriltag" : ""}${demod === "lda" ? "-lda" : ""}`,
+      label: caseLabel(tier, payloadBytes, dual, apriltag, demod, fecLevel),
       tier,
       payloadBytes,
       cappedFrom: payloadBytes < config.payloadBytes ? config.payloadBytes : null,
       dual,
       apriltag,
       demod,
+      fecLevel,
     });
   };
-  for (const tier of tiers) push(tier, false, false, "sealed");
-  const gridTiers = tiers.filter((t) => t === 1 || t === 2 || t === 3);
+  for (const tier of tiers) {
+    const grid = tier === 1 || tier === 2 || tier === 3 || isPaletteTier(tier);
+    if (grid) for (const fec of fecLevels) push(tier, false, false, "sealed", fec);
+    else push(tier, false, false, "sealed");
+  }
+  const gridTiers = tiers.filter((t) => t === 1 || t === 2 || t === 3 || isPaletteTier(t));
   if (config.dual) for (const tier of gridTiers) push(tier, true, false, "sealed");
-  if (config.apriltag) for (const tier of gridTiers) push(tier, false, true, "sealed");
+  // AprilTag is codec v3; palette tiers are v4-only, so no AprilTag rows for them.
+  if (config.apriltag) for (const tier of gridTiers.filter((t) => t <= 3)) push(tier, false, true, "sealed");
   if (config.lda) for (const tier of gridTiers) push(tier, false, false, "lda");
   return rows;
 }
@@ -148,6 +166,9 @@ const RENDER_CANDIDATES: Record<Tier, readonly number[]> = {
   3: [1024, 896, 768, 640],
   4: [720, 640, 560, 480],
   5: [720, 640, 560, 480],
+  6: [896, 768, 640, 512],
+  7: [1024, 896, 768, 640],
+  8: [1024, 896, 768, 640],
 };
 /** Dual-code render size is per code; the composed frame is two codes wide. */
 const DUAL_RENDER_CANDIDATES: readonly number[] = [650, 576, 512];
@@ -173,7 +194,7 @@ export interface SelfTestRecordingPlan {
  * that as a skip with the numbers, never a bare failure.
  */
 export function planSelfTestRecording(c: SelfTestCase, capBytes: number): SelfTestRecordingPlan | { skipReason: string } {
-  const symbolSize = TIERS[c.tier].symbolSize;
+  const symbolSize = symbolSizeFor(c.tier, c.fecLevel);
   const perFrame = selfTestSymbolsPerFrame(c);
   const estimatedSymbols = Math.ceil((c.payloadBytes + 1024) / symbolSize);
   const dataFrames = Math.ceil(estimatedSymbols / perFrame);
@@ -213,6 +234,7 @@ export interface SelfTestResult {
   dual: boolean;
   apriltag: boolean;
   demod: DemodKind;
+  fecLevel: FecLevel;
   outcome: SelfTestOutcome;
   /** Why it failed / was skipped / was cancelled. Null when passed. Never a bare "failed". */
   failureReason: string | null;
@@ -389,6 +411,9 @@ class TimingDecoder implements GridFrameDecoder {
   setApriltag(enabled: boolean): void {
     this.inner.setApriltag?.(enabled);
   }
+  setFec(level: FecLevel): void {
+    this.inner.setFec?.(level);
+  }
   dispose(): void {
     this.inner.dispose();
   }
@@ -404,6 +429,7 @@ function emptyResult(c: SelfTestCase, capBytes: number): SelfTestResult {
     dual: c.dual,
     apriltag: c.apriltag,
     demod: c.demod,
+    fecLevel: c.fecLevel,
     outcome: "failed",
     failureReason: null,
     decoder: null,
@@ -551,6 +577,7 @@ async function runOneTest(
       tier: c.tier,
       seed,
       ...(c.apriltag ? { apriltag: true } : {}),
+      fecLevel: c.fecLevel,
     });
     const tickMs = (TIERS[c.tier].holdRefreshes60 * 1000) / 60;
     for (let i = 0; i < plan.frames; i++) {
@@ -591,10 +618,10 @@ async function runOneTest(
   // and goodput then read as display pacing, while decode wall time is measured separately.
   const tickMs = (TIERS[c.tier].holdRefreshes60 * 1000) / 60;
   let simMs = 1000;
-  const meter = new BenchmarkMeter({ now: () => simMs, demod: c.demod, apriltag: c.apriltag });
+  const meter = new BenchmarkMeter({ now: () => simMs, demod: c.demod, apriltag: c.apriltag, fecLevel: c.fecLevel });
 
   // Native covers grid tiers + T4. T0 QR and T5 learned have no native decoder; say so.
-  const nativeEligible = c.tier >= 1 && c.tier <= 4;
+  const nativeEligible = (c.tier >= 1 && c.tier <= 4) || isPaletteTier(c.tier);
   let timing: TimingDecoder | null = null;
   if (nativeEligible) {
     const inner = opts.makeNative?.() ?? null;
@@ -603,6 +630,7 @@ async function runOneTest(
       meter.useNative(timing);
       meter.setDemod(c.demod);
       meter.setApriltag(c.apriltag);
+      meter.setFecLevel(c.fecLevel);
     } else {
       r.decoderNote = "native decoder unavailable on this build/browser — decoded in JavaScript";
     }
@@ -654,7 +682,7 @@ async function runOneTest(
   const summary = meter.metricsSummary();
   r.validFrames = rep.validFrames;
   r.validFrameRate = r.framesDecoded > 0 ? pushesWithValid / r.framesDecoded : 0;
-  r.lockRate = rep.lockRate ?? (c.tier >= 1 && c.tier <= 3 ? null : r.validFrameRate);
+  r.lockRate = rep.lockRate ?? ((c.tier >= 1 && c.tier <= 3) || isPaletteTier(c.tier) ? null : r.validFrameRate);
   r.sameFrameDecodeRate =
     c.dual && summary && summary.lockedPushes > 0 ? summary.twoCodePushes / summary.lockedPushes : null;
   r.framesSeen = rep.framesSeen ?? null;
@@ -667,7 +695,7 @@ async function runOneTest(
   r.meterStage = rep.stage;
   r.meterVerdict = rep.verdict;
   // Phase 0 detection instrumentation is a grid-receiver concept; off-grid rows report null, not zeros.
-  const gridTier = c.tier >= 1 && c.tier <= 3;
+  const gridTier = (c.tier >= 1 && c.tier <= 3) || isPaletteTier(c.tier);
   r.cornerErrorPx = gridTier ? round1(summary?.cornerErrorPx ?? null) : null;
   r.trackSources = gridTier && Object.keys(trackSources).length ? trackSources : null;
   r.crcFailedTiles = gridTier && summary ? summary.crcFailedTiles : null;
@@ -693,7 +721,7 @@ async function runOneTest(
   }
 
   const perFrame = selfTestSymbolsPerFrame(c);
-  const symbolSize = TIERS[c.tier].symbolSize;
+  const symbolSize = symbolSizeFor(c.tier, c.fecLevel);
   r.efficiency = r.framesDecoded > 0 ? c.payloadBytes / (r.framesDecoded * symbolSize * perFrame) : 0;
   if (r.verified === true) {
     r.goodputComputeBound = r.decodeWallMs > 0 ? Math.round((c.payloadBytes * 1000) / r.decodeWallMs) : 0;

@@ -12,8 +12,8 @@
  */
 import { RaptorQDecoder, decodeOti } from "../fec/index";
 import { ctEqual } from "../bytes";
-import type { CapabilityMeasurement, ReceiveMetrics, ReceiveProgress, ReceiveStageTimes, RgbaImage, StreamDescriptor, Tier } from "./types";
-import { TIERS, gridVersionForSize, isT0SymbolSize, type GridTier } from "./tiers";
+import type { CapabilityMeasurement, FecLevel, ReceiveMetrics, ReceiveProgress, ReceiveStageTimes, RgbaImage, StreamDescriptor, Tier } from "./types";
+import { DEFAULT_FEC_LEVEL, gridVersionForSize, isFecLevel, isT0SymbolSize, symbolSizeFor, type GridTier } from "./tiers";
 import { LossEstimator } from "./backchannel";
 import { GridDetector, gridHomography, gridSizesFor, homographyCornerError, pixelsPerCell, type CornerSet, type LumaPlane } from "./detect";
 import { anchorPoints, refineHomography } from "./refine";
@@ -22,7 +22,7 @@ import { calibrationPicture } from "./grid";
 import { anchorCalibration, defaultCalibration, fitChannel, DEFAULT_SIGMA, type ChannelCalibration } from "./calibrate";
 import { decodeData, decodeHeaders, observe, type FusionStats, type HeaderCandidate } from "./decode";
 import { decodeDescriptorPayload } from "./descriptor";
-import { HEADER_BYTES, APRILTAG_CODEC_VERSION, headerCrcMatches, parseFrameHeader, type FrameHeader } from "./header";
+import { HEADER_BYTES, APRILTAG_CODEC_VERSION, QUAD_FEC_CODEC_VERSION, headerCrcMatches, parseFrameHeader, type FrameHeader } from "./header";
 import { qrFrameBytes, readQr } from "./qr";
 import { paletteExcess } from "./palette";
 import { LdaDemod, type DemodKind, type LdaMode } from "./demod-lda";
@@ -54,6 +54,12 @@ export interface FacetReceiverOptions {
    * (no tag detection runs at all) and v3 frames are rejected cleanly via the version nibble.
    */
   apriltag?: boolean;
+  /**
+   * Negotiated inner-FEC level this receiver decodes codec-v4 streams at (default FEC-1).
+   * Palette tiers 6–8 and FEC-0/2 streams must match it; a mismatched v4 stream fails its
+   * header CRC / descriptor size check and is rejected cleanly. v1–v3 streams are unaffected.
+   */
+  fecLevel?: FecLevel;
 }
 
 interface TierState {
@@ -157,6 +163,7 @@ export class FacetReceiver {
   private readonly lda = new Map<GridTier, LdaDemod>();
   /** AprilTag experiment flag (Phase 4); see `FacetReceiverOptions.apriltag`. */
   private apriltagEnabled: boolean;
+  private fecLevelValue: FecLevel;
   /** Tag-tracker state (pose predictor, settle, holdover); only used when the experiment is on. */
   private readonly tracking = new TrackingState();
   private _progress: ReceiveProgress = emptyProgress();
@@ -169,11 +176,20 @@ export class FacetReceiver {
   constructor(opts: FacetReceiverOptions = {}) {
     if (opts.expectedStreamId && opts.expectedStreamId.length !== 4) throw new RangeError("expectedStreamId must be 4 bytes");
     this.streamId = opts.expectedStreamId ? opts.expectedStreamId.slice() : null;
-    this.allowed = new Set(opts.tiers ?? [0, 1, 2, 3]);
+    this.allowed = new Set(opts.tiers ?? [0, 1, 2, 3, 6, 7, 8]);
     this.gridFromImages = opts.gridFromImages ?? true;
     this.demodKind = opts.demod ?? "sealed";
     this.ldaMode = opts.ldaMode ?? "priors";
     this.apriltagEnabled = opts.apriltag ?? false;
+    this.fecLevelValue = isFecLevel(opts.fecLevel) ? opts.fecLevel : DEFAULT_FEC_LEVEL;
+  }
+
+  /** Negotiated FEC level for codec-v4 streams; takes effect on the next frame. */
+  setFecLevel(level: FecLevel): void {
+    if (isFecLevel(level)) this.fecLevelValue = level;
+  }
+  get fecLevel(): FecLevel {
+    return this.fecLevelValue;
   }
 
   /** See `FacetReceiverOptions.gridFromImages`; may be changed once a native decoder has loaded. */
@@ -318,7 +334,7 @@ export class FacetReceiver {
     try {
       if (isImage(image)) {
         let handled = false;
-        if (this.gridFromImages && (this.allowed.has(1) || this.allowed.has(2) || this.allowed.has(3))) {
+        if (this.gridFromImages && [1, 2, 3, 6, 7, 8].some((t) => this.allowed.has(t as Tier))) {
           const t0 = now();
           handled = this.tryGrid(image);
           if (handled) {
@@ -385,7 +401,7 @@ export class FacetReceiver {
           if (!headerCrcMatches(header, payload)) {
             this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
           } else {
-            const sizeOk = h.tier === 0 ? isT0SymbolSize(payload.length) : payload.length === TIERS[h.tier].symbolSize || (h.type === "calibration" && payload.length === 0);
+            const sizeOk = h.tier === 0 ? isT0SymbolSize(payload.length) : payload.length === symbolSizeFor(h.tier, h.version === QUAD_FEC_CODEC_VERSION ? this.fecLevelValue : DEFAULT_FEC_LEVEL) || (h.type === "calibration" && payload.length === 0);
             if (sizeOk) {
               this.lastTier = h.tier;
               if (h.type === "calibration") {
@@ -589,17 +605,17 @@ export class FacetReceiver {
    * Sub-cell registration: aligns the anchors' known structure to the luma with the current blur estimate. The
    * detector's anchor centers are good to ≈ 0.1–0.2 cell; glyph quadrants need a few hundredths.
    */
-  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[], version: 1 | 2 | 3, tagCode: 0 | 1 = 0): Homography {
+  private refine(luma: LumaPlane, coarse: Homography, tiers: GridTier[], version: 1 | 2 | 3 | 4, tagCode: 0 | 1 = 0): Homography {
     const tier = tiers.find((t) => this.calibration.has(t)) ?? (tiers[0] as GridTier);
     const sigma = this.calibration.get(tier)?.channel.sigma ?? DEFAULT_SIGMA;
-    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier, version, tagCode), sigma));
+    const r = refineHomography(luma, coarse, anchorPoints(gridLayout(tier, version, tagCode, this.fecLevelValue), sigma));
     return r && r.rms < MAX_REFINE_RMS ? r.h : coarse;
   }
 
-  private calibFor(tier: GridTier, image: RgbaImage, h: Homography, version: 1 | 2 | 3, tagCode: 0 | 1 = 0): Calib | null {
+  private calibFor(tier: GridTier, image: RgbaImage, h: Homography, version: 1 | 2 | 3 | 4, tagCode: 0 | 1 = 0): Calib | null {
     const c = this.calibration.get(tier);
     if (c) return c;
-    const layout = gridLayout(tier, version, tagCode);
+    const layout = gridLayout(tier, version, tagCode, this.fecLevelValue);
     const fallback = anchorCalibration(image, h, layout, defaultCalibration());
     if (!fallback) return null;
     return { channel: fallback, centroids: paletteExcess(tier) };
@@ -615,13 +631,13 @@ export class FacetReceiver {
    *   counted as a decoded frame, as before.)
    * - CRC failure CONTINUES (unchanged): a phantom cross-set fails the header CRC and the next set is tried.
    */
-  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[], version: 1 | 2 | 3, tagCode: 0 | 1 = 0): number {
+  private decodeGrid(image: RgbaImage, h: Homography, n: number, tiers: GridTier[], version: 1 | 2 | 3 | 4, tagCode: 0 | 1 = 0): number {
     // Header strips are identical for all tiers of the same grid size; decode them with the first tier's layout.
     const probeTier = this.lastTier !== null && tiers.includes(this.lastTier as GridTier) ? (this.lastTier as GridTier) : (tiers[0] as GridTier);
     const probeCal = this.calibFor(probeTier, image, h, version, tagCode);
     if (!probeCal) return 0;
     const tSample = now();
-    const probe = observe(image, h, gridLayout(probeTier, version, tagCode), probeCal.channel, probeCal.centroids);
+    const probe = observe(image, h, gridLayout(probeTier, version, tagCode, this.fecLevelValue), probeCal.channel, probeCal.centroids);
     this.addStage("sampleMs", now() - tSample);
     if (!probe) return 0;
     this.acc.observed = true;
@@ -629,17 +645,22 @@ export class FacetReceiver {
     // The header's codec version nibble is the authority: a candidate counts only when the nibble and the
     // grid size agree on this attempt's version. A v3 header in a v2 attempt (finder set on a v3 frame) or
     // a v1 nibble in a 120/152 grid is a torn/misaligned read, not a frame.
-    const candidates = decodeHeaders(probe).filter(
-      (c) => gridVersionForSize(n, c.header.version) === version && tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header),
-    );
+    const candidates = decodeHeaders(probe).filter((c) => {
+      const hv = c.header.version;
+      // Finder attempt (version 2 geometry) also accepts v4 (same geometry, palette/FEC);
+      // v3 only in the AprilTag attempt; v1 only at v1 sizes.
+      const versionOk =
+        version === APRILTAG_CODEC_VERSION ? hv === APRILTAG_CODEC_VERSION : hv === version || (version === 2 && hv === QUAD_FEC_CODEC_VERSION);
+      return versionOk && gridVersionForSize(n, hv) === hv && tiers.includes(c.header.tier as GridTier) && this.streamMatches(c.header);
+    });
     this.addStage("rsDecodeMs", now() - tRs);
     let accepted = 0;
     for (const cand of candidates) {
       const tier = cand.header.tier as GridTier;
-      const layout = gridLayout(tier, version, tagCode);
+      const layout = gridLayout(tier, cand.header.version as 1 | 2 | 3 | 4, tagCode, this.fecLevelValue);
       if (layout.n !== n) continue;
       if (cand.header.type === "calibration") {
-        if (this.calibrate(image, h, tier, cand, version, tagCode)) accepted++;
+        if (this.calibrate(image, h, tier, cand, cand.header.version as 1 | 2 | 3 | 4, tagCode)) accepted++;
         continue;
       }
       // Skip the expensive data decode when its result would be discarded: a data symbol already held, a block
@@ -651,7 +672,7 @@ export class FacetReceiver {
         accepted++;
         continue;
       }
-      const cal = this.calibFor(tier, image, h, version, tagCode);
+      const cal = this.calibFor(tier, image, h, cand.header.version as 1 | 2 | 3 | 4, tagCode);
       if (!cal) continue;
       const tObs = now();
       const obs = tier === probeTier && cal === probeCal ? probe : observe(image, h, layout, cal.channel, cal.centroids);
@@ -699,14 +720,14 @@ export class FacetReceiver {
     return dec !== null && h.sbn < dec.blockCount && dec.isBlockComplete(h.sbn);
   }
 
-  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate, version: 1 | 2 | 3, tagCode: 0 | 1 = 0): boolean {
+  private calibrate(image: RgbaImage, h: Homography, tier: GridTier, cand: HeaderCandidate, version: 1 | 2 | 3 | 4, tagCode: 0 | 1 = 0): boolean {
     // The calibration frame's header CRC covers an empty payload; the header RS decode already verified it.
     this.noteCandidate();
     if (!headerCrcMatches(cand.bytes, new Uint8Array(0))) {
       this.acc.crcFailedTiles = (this.acc.crcFailedTiles ?? 0) + 1;
       return false;
     }
-    const layout = gridLayout(tier, version, tagCode);
+    const layout = gridLayout(tier, version, tagCode, this.fecLevelValue);
     const prev = this.calibration.get(tier);
     const pic = calibrationPicture(layout, cand.bytes);
     const tFit = now();
@@ -765,7 +786,7 @@ export class FacetReceiver {
       const oti = decodeOti(d.oti);
       // Grid tiers have a fixed symbol size; a T0 stream names its own (QR_PROFILES), and the descriptor frame
       // itself is padded to exactly that size.
-      const sizeOk = h.tier === 0 ? isT0SymbolSize(oti.symbolSize) && payload.length === oti.symbolSize : oti.symbolSize === TIERS[h.tier].symbolSize;
+      const sizeOk = h.tier === 0 ? isT0SymbolSize(oti.symbolSize) && payload.length === oti.symbolSize : oti.symbolSize === symbolSizeFor(h.tier, h.version === QUAD_FEC_CODEC_VERSION ? this.fecLevelValue : DEFAULT_FEC_LEVEL) && payload.length === oti.symbolSize;
       if (!sizeOk) return false;
       st.descriptor = d;
       st.decoder = new RaptorQDecoder(oti);

@@ -10,6 +10,8 @@
  */
 import {
   DEFAULT_SELFTEST_CONFIG,
+  FEC_LEVELS,
+  FEC_PARITY,
   RECORD_CAP_BYTES_WEB,
   SELFTEST_NOTE,
   SELFTEST_PAYLOADS,
@@ -22,9 +24,11 @@ import {
   type SelfTestConfig,
   type SelfTestProgress,
   type SelfTestReport,
+  type FecLevel,
   type SelfTestResult,
   type Tier,
 } from "@sealed/core";
+import { PALETTE_OPTIONS } from "./fec-select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, percent } from "../lib/bytes";
 import { nativeWasmUrl } from "../lib/native-wasm";
@@ -37,6 +41,7 @@ const TIER_OPTIONS: readonly { tier: Tier; label: string }[] = [
   { tier: 3, label: "T3 grid" },
   { tier: 4, label: "T4 patch" },
   { tier: 5, label: "T5 learned" },
+  ...PALETTE_OPTIONS,
 ];
 
 /** The WASM decoder factory, loaded once per page; null when unavailable so the engine reports the fallback. */
@@ -102,6 +107,7 @@ export function SelfTestPanel() {
   const [dual, setDual] = useState(DEFAULT_SELFTEST_CONFIG.dual);
   const [apriltag, setApriltag] = useState(DEFAULT_SELFTEST_CONFIG.apriltag);
   const [lda, setLda] = useState(DEFAULT_SELFTEST_CONFIG.lda);
+  const [fecLevels, setFecLevels] = useState<FecLevel[]>([...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])]);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<SelfTestProgress | null>(null);
@@ -122,12 +128,13 @@ export function SelfTestPanel() {
   );
 
   const config: SelfTestConfig = useMemo(
-    () => ({ tiers: [...tiers].sort((a, b) => a - b), payloadBytes, dual, apriltag, lda, seed: DEFAULT_SELFTEST_CONFIG.seed }),
-    [tiers, payloadBytes, dual, apriltag, lda],
+    () => ({ tiers: [...tiers].sort((a, b) => a - b), payloadBytes, dual, apriltag, lda, fecLevels: [...fecLevels].sort((a, b) => a - b), seed: DEFAULT_SELFTEST_CONFIG.seed }),
+    [tiers, payloadBytes, dual, apriltag, lda, fecLevels],
   );
   const matrix = useMemo(() => expandSelfTestMatrix(config), [config]);
 
   const toggleTier = (tier: Tier, on: boolean) => setTiers((prev) => (on ? [...prev, tier] : prev.filter((t) => t !== tier)));
+  const toggleFec = (level: FecLevel, on: boolean) => setFecLevels((prev) => (on ? [...prev, level] : prev.filter((l) => l !== level)));
 
   const run = async () => {
     if (running || matrix.length === 0) return;
@@ -146,7 +153,7 @@ export function SelfTestPanel() {
       const factory = await loadNativeFactory();
       const rep = await runSelfTest(config, {
         recordCapBytes: RECORD_CAP_BYTES_WEB,
-        makeNative: () => factory?.create([1, 2, 3, 4]) ?? null,
+        makeNative: () => factory?.create([1, 2, 3, 4, 6, 7, 8]) ?? null,
         device: navigator.userAgent,
         isCancelled: () => cancelled.current,
         onProgress: (p) => {
@@ -204,6 +211,22 @@ export function SelfTestPanel() {
         </div>
       </fieldset>
 
+      <fieldset className="stack" disabled={running}>
+        <legend>FEC levels (grid and palette tiers)</legend>
+        <div className="row">
+          {FEC_LEVELS.map((level) => (
+            <label key={level} className="toggle">
+              <input type="checkbox" checked={fecLevels.includes(level)} onChange={(e) => toggleFec(level, e.target.checked)} data-testid={`selftest-fec-${level}`} />
+              <span>
+                FEC-{level} · parity {FEC_PARITY[level]}
+                {level === 1 ? " (default)" : ""}
+              </span>
+            </label>
+          ))}
+        </div>
+        <span className="subtle">Each selected level adds a row per grid/palette tier (T1–T3, Mono/Quad/Octal). At least one level must stay selected for those tiers to run.</span>
+      </fieldset>
+
       <label className="field">
         Payload size
         <select value={payloadBytes} onChange={(e) => setPayloadBytes(Number(e.target.value))} disabled={running} data-testid="selftest-payload">
@@ -213,27 +236,27 @@ export function SelfTestPanel() {
             </option>
           ))}
         </select>
-        <span className="hint">Grid tiers use the full payload; T0 is capped at 32 KB and T4/T5 at 16 KB — the preview below shows the effective sizes.</span>
+        <span className="hint">Grid tiers use the full payload; T0 is capped at 32 KB, T4/T5 at 16 KB and Mono at 64 KB — the preview below shows the effective sizes.</span>
       </label>
 
       <div className="stack">
         <label className="toggle">
           <input type="checkbox" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} data-testid="selftest-dual" />
           <span>
-            Dual-code rows <span className="subtle">— adds a row per selected grid tier (T1–T3) with two codes side by side in one recorded frame.</span>
+            Dual-code rows <span className="subtle">— adds a row per selected grid/palette tier with two codes side by side in one recorded frame.</span>
           </span>
         </label>
         <label className="toggle">
           <input type="checkbox" checked={apriltag} onChange={(e) => setApriltag(e.target.checked)} disabled={running} data-testid="selftest-apriltag" />
           <span>
             AprilTag v3 rows (experimental){" "}
-            <span className="subtle">— adds a row per selected grid tier with tag36h11 corners and the AprilTag tracker instead of the sealed anchors.</span>
+            <span className="subtle">— adds a row per selected grid tier (T1–T3 only; AprilTag v3 cannot combine with palette/FEC v4) with tag36h11 corners and the AprilTag tracker instead of the sealed anchors.</span>
           </span>
         </label>
         <label className="toggle">
           <input type="checkbox" checked={lda} onChange={(e) => setLda(e.target.checked)} disabled={running} data-testid="selftest-lda" />
           <span>
-            LDA demod rows <span className="subtle">— adds a row per selected grid tier decoded with LDA demodulation instead of the sealed demodulator.</span>
+            LDA demod rows <span className="subtle">— adds a row per selected grid/palette tier decoded with LDA demodulation instead of the sealed demodulator.</span>
           </span>
         </label>
       </div>

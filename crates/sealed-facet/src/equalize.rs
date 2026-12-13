@@ -561,6 +561,7 @@ pub fn detect_from_stats(
     gram_sums: &[f64],
     entry_classes: &[u8],
     centroids: &[f32],
+    color_only: bool,
 ) -> Option<StatsDecisions> {
     let count = entry_classes.len();
     let k_n = centroids.len() / 3;
@@ -581,6 +582,9 @@ pub fn detect_from_stats(
         let qo = cls as usize * s_n;
         let sj = &stats[j * 12..j * 12 + 12];
         for sy in 0..s_n {
+            if color_only && (sy & 15) != 15 {
+                continue;
+            }
             let mut cross = 0f64;
             for (xv, sv) in x[sy * 12..sy * 12 + 12].iter().zip(sj) {
                 cross += *xv as f64 * *sv as f64;

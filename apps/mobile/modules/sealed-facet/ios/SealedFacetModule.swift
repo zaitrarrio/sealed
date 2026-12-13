@@ -26,7 +26,7 @@ public final class SealedFacetModule: Module {
       #endif
     }
 
-    /// Creates a decoder for the grid tiers in `tiersMask` (bit t for tier t, 1…3). Returns a handle, 0 on failure.
+    /// Creates a decoder for the grid tiers in `tiersMask` (bit t for tier t, 1…4 and 6…8). Returns a handle, 0 on failure.
     Function("create") { (tiersMask: Int) -> Int in
       #if SEALED_FACET_LIBRARY
       guard let dec = facet_decoder_new(UInt32(tiersMask)) else { return 0 }
@@ -88,6 +88,14 @@ public final class SealedFacetModule: Module {
       #if SEALED_FACET_LIBRARY
       guard let dec = self.decoders[handle] else { return }
       facet_decoder_set_apriltag(dec, UInt32(enabled))
+      #endif
+    }
+
+    /// Negotiated FEC level for codec-v4 streams (ABI 5): 0, 1 or 2 (parity 32/48/64).
+    Function("setFec") { (handle: Int, level: Int) in
+      #if SEALED_FACET_LIBRARY
+      guard let dec = self.decoders[handle] else { return }
+      facet_decoder_set_fec(dec, UInt32(level))
       #endif
     }
 

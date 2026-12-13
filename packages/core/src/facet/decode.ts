@@ -27,7 +27,7 @@ import type { RgbaImage } from "./types";
 import type { Homography } from "./homography";
 import { sampleCells } from "./sample";
 import { correctFeatures, setSource, WHITE_EXCESS, type ChannelCalibration } from "./calibrate";
-import { cellsOfByte, cellsToStream, CellKind, type GridLayout } from "./layout";
+import { cellValueToPicture, cellsOfByte, cellsToStream, CellKind, pictureToCellValue, type GridLayout } from "./layout";
 import { HEADER_BITS, decodeHeaderStrip, headerCrcMatches, parseFrameHeader, type FrameHeader } from "./header";
 import { decodeStream, frameMask, paddingCells, PIC_BG, PIC_WHITE, streamCells, stripBits, type DecodedCodewords, type StreamDecodeResult } from "./grid";
 import { meanFill } from "./glyphs";
@@ -123,7 +123,7 @@ export function headerStripDecisions(obs: Observation): StripDecisions {
   const n = layout.n;
   const src = baseSource(layout, obs.centroids);
   const meanColor = meanOf(obs.centroids);
-  const fillMean = meanFill(obs.centroids.length / 3);
+  const fillMean = layout.shapeBits === 0 ? 1 : meanFill(obs.centroids.length / 3);
   for (let c = 0; c < n * n; c++) if (layout.kind[c] === CellKind.Data) setMeanSource(src, c, fillMean, meanColor);
   const strips = [layout.headerTop, layout.headerBottom];
   const len = layout.headerTop.length;
@@ -293,7 +293,7 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     setSource(src, layout.headerBottom[i] as number, v, obs.centroids);
   }
   const pad = paddingCells(layout, id);
-  for (let p = used; p < order.length; p++) setSource(src, order[p] as number, pad[p - used] as number, obs.centroids);
+  for (let p = used; p < order.length; p++) setSource(src, order[p] as number, cellValueToPicture(layout, pad[p - used] as number), obs.centroids);
 
   const grams = spreadGrams(obs.model, n);
   const classes = cellClasses(n);
@@ -311,7 +311,7 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
   const ldaMode = demod?.ldaMode ?? "priors";
   const centres = demod?.kind === "lda" && demod.lda ? cellCentres(obs.feat, n) : null;
   const ldaIdealVec = centres ? ldaIdeal(tier) : null;
-  const ldaClass = centres && demod?.lda ? demod.lda.classify(centres, n, obs.centroids, ldaIdealVec as Float32Array) : null;
+  const ldaClass = centres && demod?.lda ? demod.lda.classify(centres, n, obs.centroids, ldaIdealVec as Float32Array, layout.shapeBits === 0 ? 1 : undefined) : null;
   // Header CRC gate for the deep erasure rung: a deep-retry codeword is trusted only when the assembled
   // payload matches the header it was decoded under.
   const crcCheck = (p: Uint8Array): boolean => headerCrcMatches(candidate.bytes, p);
@@ -359,14 +359,14 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     const tryDecode = (aSym: Uint8Array, aMargin: Float32Array, maxFailures: number): StreamDecodeResult => {
       for (let i = 0; i < positions.length; i++) {
         const p = positions[i] as number;
-        sym[p] = aSym[i] as number;
+        sym[p] = pictureToCellValue(layout, aSym[i] as number);
         margin[p] = aMargin[i] as number;
       }
       const { stream, conf } = cellsToStreamWithConf(layout, sym, knownMargins(margin, known));
       return decodeStream(layout, stream, mask, conf, undefined, decoded ?? undefined, maxFailures, crcCheck);
     };
     const ep = vampDetect(
-      { n, model: obs.model, y, cells, centroids: obs.centroids, noiseVariance: s2, ...(ldaLogPrior ? { ldaLogPrior } : {}) },
+      { n, model: obs.model, y, cells, centroids: obs.centroids, noiseVariance: s2, colorOnly: layout.shapeBits === 0, ...(ldaLogPrior ? { ldaLogPrior } : {}) },
       {
         iterations: VAMP_ITERATIONS,
         damping: VAMP_DAMPING,
@@ -390,9 +390,9 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
         const labels = new Uint8Array(n * n).fill(255);
         for (let p = 0; p < used; p++) {
           if (!cellFromDecodedCodewords(p, layout, result.ok)) continue;
-          labels[order[p] as number] = (sym[p] as number) >> 4;
+          labels[order[p] as number] = layout.shapeBits === 0 ? (sym[p] as number) : (sym[p] as number) >> 4;
         }
-        demod.lda.learn(centres, n, labels, obs.centroids, ldaIdealVec);
+        demod.lda.learn(centres, n, labels, obs.centroids, ldaIdealVec, layout.shapeBits === 0 ? 1 : undefined);
       }
       break;
     }
@@ -419,7 +419,7 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
       if (known[p] || !cellFromDecodedCodewords(p, layout, result.ok)) continue;
       known[p] = 1;
       sym[p] = cellsNow[p] as number;
-      setSource(src, order[p] as number, sym[p] as number, obs.centroids);
+      setSource(src, order[p] as number, cellValueToPicture(layout, sym[p] as number), obs.centroids);
       gained++;
     }
     decoded = { ok: result.ok, stream: result.stream };
@@ -490,7 +490,8 @@ function decodeFromStats(
   const classes = cellClasses(layout.n);
   const entryClasses = new Uint8Array(used);
   for (let p = 0; p < used; p++) entryClasses[p] = classes[layout.dataOrder[p] as number] as number;
-  const { sym, margin } = detectFromStats(stats.b, stats.m, entryClasses, centroids);
+  const { sym: picSym, margin } = detectFromStats(stats.b, stats.m, entryClasses, centroids, layout.shapeBits === 0);
+  const sym = Uint8Array.from(picSym, (v) => pictureToCellValue(layout, v));
   const { stream, conf } = cellsToStreamWithConf(layout, sym, margin);
   return decodeStream(layout, stream, mask, conf, undefined, undefined, Infinity, crcCheck);
 }

@@ -502,6 +502,8 @@ pub struct VampProblem<'a> {
     /// Optional per-cell LDA colour log-priors (`[cell-in-`cells` × K]`, log p): the denoiser's
     /// symbol costs gain −log p(colour). Colour only — the joint detector still owns shape.
     pub lda_log_prior: Option<&'a [f32]>,
+    /// Colour-only palette mode: hypotheses restricted to full-cell symbols (shape 15).
+    pub color_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -548,6 +550,7 @@ const DENOISE_OUT: usize = 15;
 struct SymbolTable {
     k_n: usize,
     s_n: usize,
+    color_only: bool,
     /// `fills[s * 4 + q]` (f64).
     fills: [f64; 64],
     /// `cent[k * 3 + ch]` (f64).
@@ -559,7 +562,7 @@ struct SymbolTable {
 }
 
 impl SymbolTable {
-    fn new(centroids: &[f32]) -> Self {
+    fn new(centroids: &[f32], color_only: bool) -> Self {
         let k_n = centroids.len() / 3;
         let s_n = k_n * 16;
         let fills32 = glyph_fills(k_n);
@@ -568,15 +571,17 @@ impl SymbolTable {
         let mut xx = vec![0f64; s_n];
         let mut mu = [0f64; 12];
         let mut sq = [0f64; 12];
+        let allowed = if color_only { k_n } else { s_n } as f64;
         for sy in 0..s_n {
             let mut s2 = 0f64;
             for q in 0..4 {
                 for ch in 0..3 {
-                    // fill · centroid is exact in f64 (two f32 factors), as in the reference table.
                     let v = fills[(sy & 15) * 4 + q] * cent[(sy >> 4) * 3 + ch];
                     s2 += v * v;
-                    mu[q * 3 + ch] += v / s_n as f64;
-                    sq[q * 3 + ch] += (v * v) / s_n as f64;
+                    if !color_only || (sy & 15) == 15 {
+                        mu[q * 3 + ch] += v / allowed;
+                        sq[q * 3 + ch] += (v * v) / allowed;
+                    }
                 }
             }
             xx[sy] = s2;
@@ -590,6 +595,7 @@ impl SymbolTable {
         Self {
             k_n,
             s_n,
+            color_only,
             fills,
             cent,
             xx,
@@ -629,6 +635,9 @@ impl SymbolTable {
         for k in 0..k_n {
             let (p0, p1, p2, p3) = (proj[k], proj[k_n + k], proj[2 * k_n + k], proj[3 * k_n + k]);
             for sh in 0..16 {
+                if self.color_only && sh != 15 {
+                    continue;
+                }
                 let f = &self.fills[sh * 4..sh * 4 + 4];
                 let dot = f[0] * p0 + f[1] * p1 + f[2] * p2 + f[3] * p3;
                 let sy = k * 16 + sh;
@@ -651,6 +660,9 @@ impl SymbolTable {
         let mut z = 0f64;
         for k in 0..k_n {
             for sh in 0..16 {
+                if self.color_only && sh != 15 {
+                    continue;
+                }
                 let d = scores[k * 16 + sh] - best;
                 if d > 30.0 {
                     continue;
@@ -705,7 +717,7 @@ pub fn vamp_detect(
     let op = half_cell_operator(problem.model, n)?;
     let m = op.m;
     let mm = m * m;
-    let table = SymbolTable::new(centroids);
+    let table = SymbolTable::new(centroids, problem.color_only);
     let s_n = table.s_n;
     let gw = 1.0 / problem.noise_variance.max(1e-12);
 

@@ -7,7 +7,8 @@
  * The safety code appears once the first frames are read; files are stored encrypted at rest on completion and
  * kept only after the user confirms the codes matched.
  */
-import { createReverseKeyOffer, opticalModemSetting, type Tier } from "@sealed/core";
+import { PALETTE_MASK_ALL, createReverseKeyOffer, opticalModemSetting, type Tier } from "@sealed/core";
+import { FecField, PALETTE_OPTIONS, useFecLevel } from "../../src/components/fec-field";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -40,6 +41,9 @@ export default function ReceiveOffline() {
   const [result, setResult] = useState<{ files: ReceivedFile[]; sender: SenderView | null; sas: string | null; kept: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastUpdate = useRef<DecodeProgress | null>(null);
+  // Advertised FEC level (persisted, default FEC-1) + palette capability: senders may then use
+  // Mono/Quad/Octal or FEC-0/2, negotiated to this level so this phone's decoder matches.
+  const [fecLevel, setFecLevel] = useFecLevel();
   // Torch back-channel: only the QR path keeps the camera's object output running while the torch plays.
   const signal = useTorchSignal(decodePathFor(tier) === "codes");
 
@@ -48,11 +52,14 @@ export default function ReceiveOffline() {
     if (!s.keys || capturing) return;
     const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
       // Phase 4: advertise v3 only when the experiment is on (and only for grid tiers).
-      apriltag: (s.settings.experimentalApriltagTracking ?? false) && tier !== 0,
+      // AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised at FEC-0/2.
+      apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1 && tier !== 0 && tier !== 5,
+      fecLevel,
+      paletteMask: PALETTE_MASK_ALL,
     });
     setOffer({ ...o, tier });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.keys, tier]);
+  }, [s.keys, tier, fecLevel]);
 
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
@@ -66,10 +73,11 @@ export default function ReceiveOffline() {
             airgap: { device: s.keys, nonce: offer.nonce },
             sink,
             ...(s.settings.demod ? { demod: s.settings.demod } : {}),
-            apriltag: s.settings.experimentalApriltagTracking ?? false,
+            apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
+            fecLevel,
           }
         : null,
-    [offer, s.keys, sink, tier, s.settings.demod, s.settings.experimentalApriltagTracking],
+    [offer, s.keys, sink, tier, fecLevel, s.settings.demod, s.settings.experimentalApriltagTracking],
   );
 
   const rememberPixelSpeed = () => {
@@ -121,11 +129,18 @@ export default function ReceiveOffline() {
         <View style={{ gap: 16 }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testID="reverse-key-code" /> : <Spinner label="Preparing…" />}
           <P>They film this with Sealed → Share offline. It carries only this phone's public key; nothing secret.</P>
+          <FecField
+            value={fecLevel}
+            onChange={setFecLevel}
+            label="FEC level (advertised to the sender)"
+            hint="This phone advertises Mono (1 bit/cell), Quad (2 bits/cell) and Octal (3 bits/cell) palette modes at this FEC level. The sender negotiates to it, so both sides match. FEC-1 · parity 48 is the default. If the sender picks a palette mode, choose it under Advanced below before filming so this phone reads pixels, not QR codes."
+          />
+          {fecLevel !== 1 ? <P tone="subtle">{`AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised while FEC-${fecLevel} is selected.`}</P> : null}
           <Button title="They have it — switch to my camera" tone="primary" disabled={!offer} onPress={() => setCapturing(true)} testID="start-capture" />
           <Disclosure title="Advanced: stream type">
             <Segmented
               label="Stream type"
-              value={String(tier) as "0" | "1" | "2" | "3" | "5"}
+              value={String(tier) as "0" | "1" | "2" | "3" | "5" | "6" | "7" | "8"}
               onChange={(v) => {
                 const next = Number(v) as Tier;
                 setTier(next);
@@ -137,6 +152,7 @@ export default function ReceiveOffline() {
                 ["1", "T1 grid"],
                 ["2", "T2"],
                 ["3", "T3"],
+                ...PALETTE_OPTIONS.map((o) => [String(o.tier), o.label] as const),
               ]}
             />
             <P tone="subtle">{tier === 5 ? "T5 is the learned 4-level modem. The sender films this code, then this phone films their screen." : nativeFacetAvailable() ? "T0 is read by the phone's own QR detector. Grid tiers are decoded by Sealed's native decoder on this phone; the Benchmark measures how fast." : "T0 is read by the phone's own QR detector and works on every phone. Grid tiers carry more per frame but this build decodes them in JavaScript (slow); measure them with the Benchmark first."}</P>

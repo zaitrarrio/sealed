@@ -2,6 +2,7 @@
 import { RelayError, fromB64url, sha256, toB64url } from "@sealed/core";
 import { useState } from "react";
 import { Link } from "react-router";
+import { FecSelect, useFecLevel } from "../components/fec-select";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
 import { buf } from "../lib/bytes";
 import { env, validateRelayUrl } from "../lib/config";
@@ -11,6 +12,7 @@ import { describeWebAuthnError, registerPasskey, webauthnSupported } from "../li
 
 export function SettingsPage() {
   const s = useSession();
+  const [fecLevel, setFecLevel] = useFecLevel();
   const [label, setLabel] = useState(s.profile.label);
   const [relay, setRelay] = useState(s.settings.relayUrl ?? "");
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
@@ -87,6 +89,16 @@ export function SettingsPage() {
             <option value="lda">LDA</option>
           </select>
         </label>
+      </section>
+
+      <section className="stack">
+        <h2>FEC level</h2>
+        <p className="muted">
+          Inner error-correction parity for colour-grid (T1–T3) and palette streams — Mono (1 bit/cell), Quad (2 bits/cell), Octal (3 bits/cell). This browser advertises
+          this level in its offline key code and uses it when sending and filming; both sides must match. FEC-1 · parity 48 is the default and matches older streams.
+          AprilTag v3 cannot combine with palette/FEC v4.
+        </p>
+        <FecSelect value={fecLevel} onChange={setFecLevel} testId="settings-fec" />
       </section>
 
       {s.profile.fingerprint && (

@@ -10,6 +10,8 @@
  */
 import {
   DEFAULT_SELFTEST_CONFIG,
+  FEC_LEVELS,
+  FEC_PARITY,
   RECORD_CAP_BYTES_NATIVE,
   SELFTEST_NOTE,
   SELFTEST_PAYLOADS,
@@ -20,9 +22,11 @@ import {
   type SelfTestConfig,
   type SelfTestProgress,
   type SelfTestReport,
+  type FecLevel,
   type SelfTestResult,
   type Tier,
 } from "@sealed/core";
+import { PALETTE_OPTIONS } from "./fec-field";
 import { AlphaType, Canvas, ColorType, FilterMode, Image, MipmapMode, Skia, type SkImage } from "@shopify/react-native-skia";
 import * as Clipboard from "expo-clipboard";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -38,6 +42,7 @@ const TIER_OPTIONS: readonly { tier: Tier; label: string; detail?: string }[] = 
   { tier: 3, label: "T3 grid" },
   { tier: 4, label: "T4 patch", detail: "Monochrome patch modem (baseline); native decoder when this build has it." },
   { tier: 5, label: "T5 learned", detail: "Learned optical modem; JavaScript receiver, no native decoder." },
+  ...PALETTE_OPTIONS.map((o) => ({ tier: o.tier, label: o.label, detail: "Colour-only palette stream (codec v4); native decoder when this build has it." })),
 ];
 
 /** Progress fires per frame; the panel repaints at most ~10×/s (finished tests always land at once). */
@@ -91,6 +96,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
   const [dual, setDual] = useState(DEFAULT_SELFTEST_CONFIG.dual);
   const [apriltag, setApriltag] = useState(DEFAULT_SELFTEST_CONFIG.apriltag);
   const [lda, setLda] = useState(DEFAULT_SELFTEST_CONFIG.lda);
+  const [fecLevels, setFecLevels] = useState<FecLevel[]>([...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])]);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<SelfTestProgress | null>(null);
@@ -125,9 +131,10 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
       dual,
       apriltag,
       lda,
+      fecLevels: [...fecLevels].sort((a, b) => a - b),
       seed: DEFAULT_SELFTEST_CONFIG.seed ?? 7,
     }),
-    [tiers, payload, dual, apriltag, lda],
+    [tiers, payload, dual, apriltag, lda, fecLevels],
   );
   const matrix = useMemo(() => expandSelfTestMatrix(config), [config]);
 
@@ -163,7 +170,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
     setCopied(false);
     void runSelfTest(config, {
       recordCapBytes: RECORD_CAP_BYTES_NATIVE,
-      makeNative: () => createGridDecoder([1, 2, 3, 4]),
+      makeNative: () => createGridDecoder([1, 2, 3, 4, 6, 7, 8]),
       device: deviceLine(),
       onProgress,
       isCancelled: () => cancelled.current,
@@ -201,7 +208,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         ? `${progress.framesDecoded} frames decoded · ${progress.symbolsReceived}/${progress.symbolsNeeded || "?"} symbols · recording ${formatBytes(progress.recordingBytes)} / ${formatBytes(progress.capBytes)}`
         : `${progress.test.label} done`
     : "";
-  const nativeRowsInReport = report?.tests.some((t) => t.tier >= 1 && t.tier <= 4) ?? false;
+  const nativeRowsInReport = report?.tests.some((t) => (t.tier >= 1 && t.tier <= 4) || t.tier >= 6) ?? false;
 
   return (
     <Stack>
@@ -230,6 +237,21 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         />
       ))}
 
+      <P tone="subtle">FEC levels (grid and palette tiers)</P>
+      {FEC_LEVELS.map((level) => (
+        <Toggle
+          key={level}
+          label={`FEC-${level} · parity ${FEC_PARITY[level]}${level === 1 ? " (default)" : ""}`}
+          detail="Each selected level adds a row per grid/palette tier (T1–T3, Mono/Quad/Octal)."
+          value={fecLevels.includes(level)}
+          onChange={(v) => {
+            if (running) return;
+            setFecLevels((prev) => (v ? [...prev, level] : prev.filter((l) => l !== level)));
+          }}
+          testID={`selftest-fec-${level}`}
+        />
+      ))}
+
       <P tone="subtle">Payload</P>
       <Segmented
         label="Payload"
@@ -239,11 +261,11 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         }}
         options={SELFTEST_PAYLOADS.map((b) => [String(b), formatBytes(b)] as const)}
       />
-      <P tone="subtle">The payload applies to the grid tiers. T0 is capped at 32 KB and T4/T5 at 16 KB — the preview below shows the effective size of every row.</P>
+      <P tone="subtle">The payload applies to the grid tiers. T0 is capped at 32 KB, T4/T5 at 16 KB and Mono at 64 KB — the preview below shows the effective size of every row.</P>
 
       <Toggle
         label="Dual-code rows"
-        detail="Adds one dual-code row per enabled grid tier (T1–T3): two codes side by side in each recorded frame."
+        detail="Adds one dual-code row per enabled grid/palette tier: two codes side by side in each recorded frame."
         value={dual}
         onChange={(v) => {
           if (!running) setDual(v);
@@ -252,7 +274,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
       />
       <Toggle
         label="AprilTag v3 rows (experimental)"
-        detail="Adds one AprilTag v3 row per enabled grid tier, locked with the ported AprilTag tracker. Experimental; the sealed tracker stays the default."
+        detail="Adds one AprilTag v3 row per enabled grid tier (T1–T3 only; AprilTag v3 cannot combine with palette/FEC v4), locked with the ported AprilTag tracker. Experimental; the sealed tracker stays the default."
         value={apriltag}
         onChange={(v) => {
           if (!running) setApriltag(v);
@@ -261,7 +283,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
       />
       <Toggle
         label="LDA demod rows"
-        detail="Adds one LDA-demod row per enabled grid tier, decoded with the LDA demodulator instead of the sealed one."
+        detail="Adds one LDA-demod row per enabled grid/palette tier, decoded with the LDA demodulator instead of the sealed one."
         value={lda}
         onChange={(v) => {
           if (!running) setLda(v);

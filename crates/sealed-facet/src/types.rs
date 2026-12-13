@@ -111,6 +111,12 @@ pub enum GridTier {
     T1 = 1,
     T2 = 2,
     T3 = 3,
+    /// Mono palette mode (colour-only, 1 bit/cell, codec v4).
+    T6 = 6,
+    /// Quad palette mode (colour-only, 2 bits/cell, codec v4).
+    T7 = 7,
+    /// Octal palette mode (colour-only, 3 bits/cell, codec v4).
+    T8 = 8,
 }
 
 impl GridTier {
@@ -119,9 +125,43 @@ impl GridTier {
             1 => Some(Self::T1),
             2 => Some(Self::T2),
             3 => Some(Self::T3),
+            6 => Some(Self::T6),
+            7 => Some(Self::T7),
+            8 => Some(Self::T8),
             _ => None,
         }
     }
+    pub fn is_palette(self) -> bool {
+        matches!(self, Self::T6 | Self::T7 | Self::T8)
+    }
+    /// Slot in per-tier caches (0..6).
+    pub fn slot(self) -> usize {
+        match self {
+            Self::T1 => 0,
+            Self::T2 => 1,
+            Self::T3 => 2,
+            Self::T6 => 3,
+            Self::T7 => 4,
+            Self::T8 => 5,
+        }
+    }
+}
+
+/// Negotiated inner-FEC levels (codec v4): parity 32/48/64 per RS(255,k) codeword.
+pub const FEC_PARITY: [usize; 3] = [32, 48, 64];
+pub const FEC_RS_K: [usize; 3] = [223, 207, 191];
+pub const DEFAULT_FEC_LEVEL: u8 = 1;
+pub fn fec_rs_k(level: u8) -> usize {
+    FEC_RS_K[(level.min(2)) as usize]
+}
+/// Symbol size of a grid tier at an FEC level: floor(codewords × rsK / 8) × 8.
+pub fn symbol_size_for(tier: GridTier, fec_level: u8) -> usize {
+    let spec = tier_spec(tier);
+    (spec.codewords * fec_rs_k(fec_level) / 8) * 8
+}
+/// GMD erasure ladder for a parity: 0,8,… up to parity−8.
+pub fn erasure_ladder(parity: usize) -> Vec<usize> {
+    (0..=parity.saturating_sub(8)).step_by(8).collect()
 }
 
 /// Per-tier constants (`tiers.ts` TIERS) for the grid tiers. `grid` is the current (codec v2) grid size;
@@ -131,6 +171,7 @@ pub struct TierSpec {
     pub tier: GridTier,
     pub grid: usize,
     pub bits_per_cell: u8,
+    pub shape_bits: u8,
     pub colors: u8,
     pub symbol_size: usize,
     pub rs_n: usize,
@@ -138,11 +179,12 @@ pub struct TierSpec {
     pub codewords: usize,
 }
 
-pub const TIERS: [TierSpec; 3] = [
+pub const TIERS: [TierSpec; 6] = [
     TierSpec {
         tier: GridTier::T1,
         grid: 120,
         bits_per_cell: 6,
+        shape_bits: 4,
         colors: 4,
         symbol_size: 7240,
         rs_n: 255,
@@ -153,6 +195,7 @@ pub const TIERS: [TierSpec; 3] = [
         tier: GridTier::T2,
         grid: 120,
         bits_per_cell: 7,
+        shape_bits: 4,
         colors: 8,
         symbol_size: 8280,
         rs_n: 255,
@@ -163,11 +206,45 @@ pub const TIERS: [TierSpec; 3] = [
         tier: GridTier::T3,
         grid: 152,
         bits_per_cell: 7,
+        shape_bits: 4,
         colors: 8,
         symbol_size: 14072,
         rs_n: 255,
         rs_k: 207,
         codewords: 68,
+    },
+    TierSpec {
+        tier: GridTier::T6,
+        grid: 120,
+        bits_per_cell: 1,
+        shape_bits: 0,
+        colors: 2,
+        symbol_size: 1240,
+        rs_n: 255,
+        rs_k: 207,
+        codewords: 6,
+    },
+    TierSpec {
+        tier: GridTier::T7,
+        grid: 152,
+        bits_per_cell: 2,
+        shape_bits: 0,
+        colors: 4,
+        symbol_size: 4344,
+        rs_n: 255,
+        rs_k: 207,
+        codewords: 21,
+    },
+    TierSpec {
+        tier: GridTier::T8,
+        grid: 152,
+        bits_per_cell: 3,
+        shape_bits: 0,
+        colors: 8,
+        symbol_size: 6624,
+        rs_n: 255,
+        rs_k: 207,
+        codewords: 32,
     },
 ];
 
@@ -183,7 +260,7 @@ pub fn grid_version_for_size(n: usize, header_version: Option<u8>) -> Option<u8>
     if let Some(v) = header_version {
         return match v {
             1 if V1_GRID.contains(&n) => Some(1),
-            2 | 3 if TIERS.iter().any(|t| t.grid == n) => Some(v),
+            2 | 3 | 4 if TIERS.iter().any(|t| t.grid == n) => Some(v),
             _ => None,
         };
     }
@@ -198,7 +275,7 @@ pub fn grid_version_for_size(n: usize, header_version: Option<u8>) -> Option<u8>
 
 /// Grid size of a tier under a codec version (1 = v1 layout, 2/3 = current sizes).
 pub fn grid_for(tier: GridTier, version: u8) -> usize {
-    if version == 1 {
+    if version == 1 && !tier.is_palette() {
         V1_GRID[tier as usize - 1]
     } else {
         tier_spec(tier).grid
@@ -206,7 +283,7 @@ pub fn grid_for(tier: GridTier, version: u8) -> usize {
 }
 
 pub fn tier_spec(t: GridTier) -> &'static TierSpec {
-    &TIERS[t as usize - 1]
+    &TIERS[t.slot()]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

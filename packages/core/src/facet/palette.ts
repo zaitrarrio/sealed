@@ -24,9 +24,20 @@ export const PALETTE_8: readonly Rgb[] = [
   [0xff, 0x9f, 0x0a], // amber
 ];
 
+/**
+ * Mono palette (tier 6): red / white. Sealed-tauri's Mono is black/white, but black is invisible on
+ * Sealed's near-black background (#0B0908), so black is replaced by the palette red — the widest
+ * linear-light separation from white in PALETTE_8 — keeping white at index 1 as in tauri.
+ */
+export const PALETTE_MONO: readonly Rgb[] = [PALETTE_8[4] as Rgb, PALETTE_8[3] as Rgb];
+
 export function paletteFor(tier: Tier): readonly Rgb[] {
   if (tier === 0) return [];
-  return tier === 1 ? PALETTE_8.slice(0, 4) : PALETTE_8;
+  if (tier === 6) return PALETTE_MONO;
+  // Quad (7) reuses T1's calibrated 4-colour set (cyan/magenta/yellow/white — tauri Quad's
+  // yellow/magenta/cyan plus white replacing black); Octal (8) reuses the calibrated 8-colour set
+  // instead of tauri's RGB cube, whose black/blue corners are too dark on the near-black background.
+  return tier === 1 || tier === 7 ? PALETTE_8.slice(0, 4) : PALETTE_8;
 }
 
 /** sRGB EOTF: code value in [0, 1] → linear light in [0, 1]. */

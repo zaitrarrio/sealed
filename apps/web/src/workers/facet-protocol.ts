@@ -1,5 +1,5 @@
 /** Messages between the capture page and the Facet decode worker. */
-import type { DemodKind, ReceiveProgress, Tier } from "@sealed/core";
+import type { DemodKind, FecLevel, ReceiveProgress, Tier } from "@sealed/core";
 
 export type DecodeMode = "airgap" | "broadcast";
 
@@ -25,6 +25,12 @@ export interface WorkerInit {
    * WASM decoder. v3 frames are still rejected cleanly when this is false.
    */
   apriltag?: boolean;
+  /**
+   * Negotiated FEC level for codec-v4 grid/palette streams (Mono/Quad/Octal, or T1–T3 at FEC-0/2).
+   * Default FEC-1 (parity 48, the historical level). Applied to the JavaScript receiver AND the
+   * native WASM decoder; a stream sent at another level will not decode.
+   */
+  fecLevel?: FecLevel;
   /** Air-gap: this device's keys (non-extractable CryptoKeys clone into the worker) and the reverse-key nonce. */
   airgap?: {
     agreementPrivate: CryptoKey;

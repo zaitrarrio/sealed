@@ -13,10 +13,10 @@
 use std::sync::OnceLock;
 
 use crate::apriltag::tag_dark;
-use crate::header::{APRILTAG_CODEC_VERSION, CODEC_VERSION};
+use crate::header::{APRILTAG_CODEC_VERSION, CODEC_VERSION, QUAD_FEC_CODEC_VERSION};
 use crate::palette::GRAY_RAMP;
 use crate::random::{SeedPart, Xorshift32, seed_from, shuffle_in_place};
-use crate::types::{GridTier, TIERS, grid_for, tier_spec};
+use crate::types::{DEFAULT_FEC_LEVEL, GridTier, TIERS, fec_rs_k, grid_for, symbol_size_for, tier_spec};
 
 pub const QUIET_CELLS: usize = 2;
 pub const ANCHOR_CELLS: usize = 8;
@@ -99,9 +99,13 @@ pub enum CellKind {
 pub struct GridLayout {
     pub tier: GridTier,
     /// Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors; 3 = v2 layout
-    /// with tag36h11 corner tags, Phase 4). Size alone identifies v1 only — v2/v3 share 120/152, so the
-    /// header version nibble is the authority.
+    /// with tag36h11 corner tags, Phase 4; 4 = v2 geometry, palette/FEC). Size alone identifies v1
+    /// only — v2/v3/v4 share 120/152, so the header version nibble is the authority.
     pub version: u8,
+    pub fec_level: u8,
+    pub colors: u8,
+    pub shape_bits: u8,
+    pub rs_k: usize,
     /// AprilTag code painted in the corner zones (v3 only; 0 = A, 1 = B).
     pub tag_code: u8,
     /// Tag IDs painted in the corners (v3 only; 0 otherwise), in TL, TR, BR, BL order.
@@ -131,7 +135,7 @@ pub struct GridLayout {
     pub symbol_size: usize,
 }
 
-fn build_layout(tier: GridTier, version: u8, tag_code: u8) -> GridLayout {
+fn build_layout(tier: GridTier, version: u8, tag_code: u8, fec_level: u8) -> GridLayout {
     let spec = tier_spec(tier);
     let n = grid_for(tier, version);
     let mut kind = vec![CellKind::Data as u8; n * n];
@@ -220,8 +224,10 @@ fn build_layout(tier: GridTier, version: u8, tag_code: u8) -> GridLayout {
         cells_used <= data_order.len(),
         "tier {tier:?}: {cells_used} cells needed"
     );
+    let rs_k = fec_rs_k(fec_level);
+    let symbol_size = symbol_size_for(tier, fec_level);
     debug_assert!(
-        spec.codewords * spec.rs_k >= spec.symbol_size,
+        spec.codewords * rs_k >= symbol_size,
         "tier {tier:?}: symbol does not fit"
     );
     let half = ANCHOR_CELLS as f64 / 2.0;
@@ -229,6 +235,10 @@ fn build_layout(tier: GridTier, version: u8, tag_code: u8) -> GridLayout {
     GridLayout {
         tier,
         version,
+        fec_level,
+        colors: spec.colors,
+        shape_bits: spec.shape_bits,
+        rs_k,
         tag_code,
         tag_ids,
         n,
@@ -252,43 +262,57 @@ fn build_layout(tier: GridTier, version: u8, tag_code: u8) -> GridLayout {
         codewords: spec.codewords,
         cells_used,
         stream_bytes,
-        systematic_bytes: spec.codewords * spec.rs_k,
-        symbol_size: spec.symbol_size,
+        systematic_bytes: spec.codewords * rs_k,
+        symbol_size,
     }
 }
 
-/// Slot of a (tier, version, tag_code) layout in the caches below: 0 = v1, 1 = v2, 2 = v3 code A, 3 = v3 code B.
-fn layout_slot(version: u8, tag_code: u8) -> usize {
+/// Slot of a (version, tag_code, fec_level) layout: 0 = v1, 1 = v2, 2 = v3 code A, 3 = v3 code B,
+/// 4..7 = v4 at FEC-0/1/2.
+fn layout_slot(version: u8, tag_code: u8, fec_level: u8) -> usize {
     match version {
         1 => 0,
         2 => 1,
         3 => 2 + (tag_code as usize & 1),
+        4 => 4 + (fec_level.min(2) as usize),
         _ => panic!("unknown codec version {version}"),
     }
 }
 
-/// The fixed layout of a grid tier, codec version and tag code, built once per combination.
-pub fn grid_layout_tagged(tier: GridTier, version: u8, tag_code: u8) -> &'static GridLayout {
+const LAYOUT_SLOTS: usize = 7;
+const GRID_TIER_SLOTS: usize = 6;
+
+/// The fixed layout of a grid tier, codec version, tag code and FEC level, built once per combination.
+/// Palette tiers exist only under v4; v1–v3 layouts are always FEC-1.
+pub fn grid_layout_fec(
+    tier: GridTier,
+    version: u8,
+    tag_code: u8,
+    fec_level: u8,
+) -> &'static GridLayout {
+    let version = if tier.is_palette() {
+        QUAD_FEC_CODEC_VERSION
+    } else {
+        version
+    };
+    let fec_level = if version == QUAD_FEC_CODEC_VERSION {
+        fec_level.min(2)
+    } else {
+        DEFAULT_FEC_LEVEL
+    };
     assert!(
-        version == 1 || version == 2 || version == 3,
+        (1..=4).contains(&version),
         "unknown codec version {version}"
     );
-    static CACHE: [OnceLock<GridLayout>; 12] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
-    CACHE[(tier as usize - 1) * 4 + layout_slot(version, tag_code)]
-        .get_or_init(|| build_layout(tier, version, tag_code))
+    static CACHE: [OnceLock<GridLayout>; GRID_TIER_SLOTS * LAYOUT_SLOTS] =
+        [const { OnceLock::new() }; GRID_TIER_SLOTS * LAYOUT_SLOTS];
+    CACHE[tier.slot() * LAYOUT_SLOTS + layout_slot(version, tag_code, fec_level)]
+        .get_or_init(|| build_layout(tier, version, tag_code, fec_level))
+}
+
+/// The fixed layout of a grid tier, codec version and tag code at FEC-1.
+pub fn grid_layout_tagged(tier: GridTier, version: u8, tag_code: u8) -> &'static GridLayout {
+    grid_layout_fec(tier, version, tag_code, DEFAULT_FEC_LEVEL)
 }
 
 /// The fixed layout of a grid tier and codec version, built once per (tier, version). v3 uses code A; use
@@ -302,8 +326,7 @@ pub fn grid_layout_tag(tier: GridTier, code: u8) -> &'static GridLayout {
     grid_layout_tagged(tier, APRILTAG_CODEC_VERSION, code)
 }
 
-/// The fixed layout of a grid tier at the current codec version (v2, ADR-0025). v1 layouts are
-/// `grid_layout_version(tier, 1)`.
+/// The fixed layout of a grid tier at the current codec version (v2, ADR-0025; v4 for palette tiers).
 pub fn grid_layout(tier: GridTier) -> &'static GridLayout {
     grid_layout_version(tier, CODEC_VERSION)
 }
@@ -312,9 +335,25 @@ pub fn grid_layout(tier: GridTier) -> &'static GridLayout {
 pub fn grid_tier_for_size(n: usize) -> Vec<GridTier> {
     TIERS
         .iter()
-        .filter(|s| s.grid == n || crate::types::V1_GRID[s.tier as usize - 1] == n)
+        .filter(|s| {
+            s.grid == n
+                || (!s.tier.is_palette() && crate::types::V1_GRID[s.tier as usize - 1] == n)
+        })
         .map(|s| s.tier)
         .collect()
+}
+
+/// Picture symbol for a packed cell value (colour-only tiers paint the full-cell glyph, shape 15).
+pub fn cell_value_to_picture(layout: &GridLayout, v: u8) -> i16 {
+    if layout.shape_bits == 0 {
+        v as i16 * 16 + 15
+    } else {
+        v as i16
+    }
+}
+/// Inverse of `cell_value_to_picture` for a decided picture symbol.
+pub fn picture_to_cell_value(layout: &GridLayout, sym: u8) -> u8 {
+    if layout.shape_bits == 0 { sym >> 4 } else { sym }
 }
 
 /// Position of codeword stream byte j: codeword j mod C at position floor(j / C), so the first C·207 stream bytes
@@ -445,7 +484,11 @@ fn build_calibration(tier: GridTier, version: u8, tag_code: u8) -> CalibrationLa
     ]));
     for i in 0..n * n {
         if layout.kind[i] == CellKind::Data as u8 && ramp[i] == -1 {
-            symbols[i] = rng.below(colors * 16) as i16;
+            symbols[i] = if layout.shape_bits == 0 {
+                (rng.below(colors) * 16 + 15) as i16
+            } else {
+                rng.below(colors * 16) as i16
+            };
         }
     }
     CalibrationLayout {
@@ -457,25 +500,18 @@ fn build_calibration(tier: GridTier, version: u8, tag_code: u8) -> CalibrationLa
 
 /// The calibration-frame layout of a grid tier, codec version and tag code, built once per combination.
 pub fn calibration_layout_tagged(tier: GridTier, version: u8, tag_code: u8) -> &'static CalibrationLayout {
+    let version = if tier.is_palette() {
+        QUAD_FEC_CODEC_VERSION
+    } else {
+        version
+    };
     assert!(
-        version == 1 || version == 2 || version == 3,
+        (1..=4).contains(&version),
         "unknown codec version {version}"
     );
-    static CACHE: [OnceLock<CalibrationLayout>; 12] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
-    CACHE[(tier as usize - 1) * 4 + layout_slot(version, tag_code)]
+    static CACHE: [OnceLock<CalibrationLayout>; GRID_TIER_SLOTS * LAYOUT_SLOTS] =
+        [const { OnceLock::new() }; GRID_TIER_SLOTS * LAYOUT_SLOTS];
+    CACHE[tier.slot() * LAYOUT_SLOTS + layout_slot(version, tag_code, DEFAULT_FEC_LEVEL)]
         .get_or_init(|| build_calibration(tier, version, tag_code))
 }
 

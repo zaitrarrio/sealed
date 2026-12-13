@@ -176,20 +176,20 @@ fn layout_v2_matches_typescript() {
             let got: Vec<u8> = grid_tier_for_size(*n).iter().map(|t| *t as u8).collect();
             assert_eq!(got, v.grid_tier_for_size[i]);
         }
-        // The v2 sizes identify their tiers too.
+        // The v2 sizes identify their tiers too (palette tiers share the 120/152 grids, codec v4).
         assert_eq!(
             grid_tier_for_size(120)
                 .iter()
                 .map(|t| *t as u8)
                 .collect::<Vec<_>>(),
-            vec![1, 2]
+            vec![1, 2, 6]
         );
         assert_eq!(
             grid_tier_for_size(152)
                 .iter()
                 .map(|t| *t as u8)
                 .collect::<Vec<_>>(),
-            vec![3]
+            vec![3, 7, 8]
         );
         assert_eq!(grid_version_for_size(112, None), Some(1));
         assert_eq!(grid_version_for_size(144, None), Some(1));
@@ -453,8 +453,16 @@ fn header_v2_matches_typescript_bytes() {
     let parsed_v3 = parse_frame_header(&v3).expect("v3 header parses");
     assert_eq!(parsed_v3.version, 3);
     assert_eq!(parsed_v3.stream_id, [1, 2, 3, 4]);
+    // Codec v4 (Quad/FEC port): widened byte-1 tier field; version 5 is still out of range.
+    let v4 = encode_frame_header_version(&h, &payload, 4).expect("v4 header encodes");
+    assert_eq!(v4[0], 0xf4);
+    assert_eq!(v4[1], (h.tier << 4) | (2 << 2));
+    assert_eq!(v4[2..10], want_v2[2..10]);
+    let parsed_v4 = parse_frame_header(&v4).expect("v4 header parses");
+    assert_eq!(parsed_v4.version, 4);
+    assert_eq!(parsed_v4.tier, h.tier);
     assert_eq!(
-        encode_frame_header_version(&h, &payload, 4),
+        encode_frame_header_version(&h, &payload, 5),
         Err(HeaderError::VersionOutOfRange)
     );
     assert_eq!(CODEC_VERSION, 2);
@@ -474,9 +482,13 @@ fn header_v2_matches_typescript_bytes() {
     let mut v3bytes = want_v2;
     v3bytes[0] = 0xf3;
     assert_eq!(parse_frame_header(&v3bytes).unwrap().version, 3);
-    // An unknown version (4) is rejected, not silently misread.
+    // Version 4 parses under the widened byte-1 layout (Quad/FEC port); an unknown version (5)
+    // is rejected, not silently misread. Old receivers reject v4 by this nibble before byte 1.
+    let mut v4bytes = want_v2;
+    v4bytes[0] = 0xf4;
+    assert_eq!(parse_frame_header(&v4bytes).unwrap().version, 4);
     let mut bad = want_v2;
-    bad[0] = 0xf4;
+    bad[0] = 0xf5;
     assert_eq!(parse_frame_header(&bad), None);
 }
 

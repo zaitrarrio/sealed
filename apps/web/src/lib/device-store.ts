@@ -50,6 +50,12 @@ export interface Settings {
    * only engages when the other side opted in too. The sealed tracker stays the default.
    */
   experimentalApriltagTracking?: boolean;
+  /**
+   * Negotiated inner-FEC level for grid/palette streams (codec v4): 0 = parity 32, 1 = parity 48
+   * (the historical level, and the default when absent), 2 = parity 64. Advertised in the reverse
+   * key code and used by this browser's sender, receiver and benchmark; both sides must match.
+   */
+  fecLevel?: 0 | 1 | 2;
 }
 
 /** Loads this browser's device keys, generating and persisting them on first use (receivers need no account). */

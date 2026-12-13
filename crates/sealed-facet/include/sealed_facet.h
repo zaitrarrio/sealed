@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define SEALED_FACET_ABI_VERSION 4u
+#define SEALED_FACET_ABI_VERSION 5u
 
 /* Pixel layouts for facet_decoder_push_format. */
 #define SEALED_FACET_RGBA8 0u
@@ -46,6 +46,8 @@ float facet_decoder_pixels_per_cell(const facet_decoder *dec);
 void facet_decoder_set_demod(facet_decoder *dec, uint32_t kind);
 /* AprilTag tracking experiment (ABI 4, opt-in, default off): 0 off, nonzero on. */
 void facet_decoder_set_apriltag(facet_decoder *dec, uint32_t enabled);
+/* Negotiated FEC level for codec-v4 streams (ABI 5): 0, 1 or 2 (parity 32/48/64); palette tiers 6-8 in the mask. */
+void facet_decoder_set_fec(facet_decoder *dec, uint32_t level);
 
 #ifdef __cplusplus
 }

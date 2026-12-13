@@ -11,9 +11,9 @@ use crate::decode::{DemodKind, LdaMode};
 use crate::receiver::GridDecoder;
 use crate::types::{PixelFormat, RgbaImage};
 
-/// ABI 4 adds `facet_decoder_set_apriltag` (Phase 4 AprilTag tracking experiment); all ABI 3 entry points are
-/// unchanged.
-pub const ABI_VERSION: u32 = 4;
+/// ABI 5 adds `facet_decoder_set_fec` (negotiated FEC level, codec v4) and palette tiers 6–8 in the
+/// tiers mask; all ABI 4 entry points are unchanged.
+pub const ABI_VERSION: u32 = 5;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn facet_abi_version() -> u32 {
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn facet_free(ptr: *mut u8, len: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn facet_decoder_new(tiers_mask: u32) -> *mut GridDecoder {
-    match GridDecoder::new(tiers_mask as u8) {
+    match GridDecoder::new(tiers_mask as u16) {
         Some(d) => Box::into_raw(Box::new(d)),
         None => std::ptr::null_mut(),
     }
@@ -151,4 +151,14 @@ pub unsafe extern "C" fn facet_decoder_set_apriltag(dec: *mut GridDecoder, enabl
     }
     // SAFETY: valid handle (the host's contract).
     unsafe { &mut *dec }.set_apriltag(enabled != 0);
+}
+
+/// Negotiated FEC level for codec-v4 streams (ABI 5): `level` 0/1/2 = parity 32/48/64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facet_decoder_set_fec(dec: *mut GridDecoder, level: u32) {
+    if dec.is_null() {
+        return;
+    }
+    // SAFETY: valid handle (the host's contract).
+    unsafe { &mut *dec }.set_fec(level as u8);
 }

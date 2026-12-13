@@ -465,7 +465,7 @@ fn ep_detect_matches() {
     let r = ep_detect(&problem, &DEFAULT_EP_OPTIONS, None).expect("ep");
     let gram_sums: Vec<f64> = grams.iter().map(|g| g / d.noise_variance).collect();
     let entry_classes: Vec<u8> = d.cells.iter().map(|&c| classes[c as usize]).collect();
-    let f = detect_from_stats(&r.stats, &gram_sums, &entry_classes, &centroids).expect("stats");
+    let f = detect_from_stats(&r.stats, &gram_sums, &entry_classes, &centroids, false).expect("stats");
     assert_decision(&f.sym, &f.margin, &d.from_stats, 1e-3, "from stats");
 
     // Bad input is refused, not panicked on.
@@ -491,7 +491,7 @@ fn ep_detect_matches() {
         )
         .is_none()
     );
-    assert!(detect_from_stats(&r.stats, &gram_sums, &[255], &centroids).is_none());
+    assert!(detect_from_stats(&r.stats, &gram_sums, &[255], &centroids, false).is_none());
 }
 
 #[test]
@@ -509,6 +509,7 @@ fn vamp_detect_matches() {
         centroids: &centroids,
         noise_variance: d.noise_variance,
         lda_log_prior: None,
+        color_only: false,
     };
     let r = vamp_detect(&problem, &DEFAULT_VAMP_OPTIONS, None).expect("vamp");
     assert_decision(&r.sym, &r.margin, &d.vamp, 1e-4, "vamp");

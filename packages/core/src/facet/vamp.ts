@@ -236,6 +236,8 @@ export interface VampProblem {
    * Shape is decided by LDA; colour only — the joint detector still owns shape.
    */
   readonly ldaLogPrior?: Float32Array;
+  /** Colour-only palette mode (Mono/Quad/Octal): hypotheses restricted to full-cell symbols (shape 15). */
+  readonly colorOnly?: boolean;
 }
 
 export interface VampOptions {
@@ -274,6 +276,7 @@ export function vampDetect(problem: VampProblem, opts: VampOptions = DEFAULT_VAM
   const count = cells.length;
   const K = centroids.length / 3;
   const S = K * 16;
+  const allowed: number[] = problem.colorOnly ? Array.from({ length: K }, (_, k) => k * 16 + 15) : Array.from({ length: S }, (_, sy) => sy);
   const fills = glyphFills(K);
   const gw = 1 / Math.max(problem.noiseVariance, 1e-12);
 
@@ -318,11 +321,11 @@ export function vampDetect(problem: VampProblem, opts: VampOptions = DEFAULT_VAM
   {
     const mu = new Float64Array(12);
     const sq = new Float64Array(12);
-    for (let sy = 0; sy < S; sy++) {
+    for (const sy of allowed) {
       for (let i = 0; i < 12; i++) {
         const v = X[sy * 12 + i] as number;
-        mu[i] = (mu[i] as number) + v / S;
-        sq[i] = (sq[i] as number) + (v * v) / S;
+        mu[i] = (mu[i] as number) + v / allowed.length;
+        sq[i] = (sq[i] as number) + (v * v) / allowed.length;
       }
     }
     for (let i = 0; i < 12; i++) {
@@ -387,7 +390,7 @@ export function vampDetect(problem: VampProblem, opts: VampOptions = DEFAULT_VAM
       let best = Infinity;
       let second = Infinity;
       let bestSym = 0;
-      for (let sy = 0; sy < S; sy++) {
+      for (const sy of allowed) {
         let dot = 0;
         const xo = sy * 12;
         for (let i = 0; i < 12; i++) dot += (X[xo + i] as number) * (rr[i] as number);
@@ -409,7 +412,7 @@ export function vampDetect(problem: VampProblem, opts: VampOptions = DEFAULT_VAM
       const mu = rr; // reuse as accumulator after reading
       const m1 = new Float64Array(12);
       const m2 = new Float64Array(12);
-      for (let sy = 0; sy < S; sy++) {
+      for (const sy of allowed) {
         const d = (scores[sy] as number) - best;
         if (d > 30) continue;
         const w = Math.exp(-d);

@@ -6,7 +6,7 @@
  * The module is optional: without the cross-compiled library (`task build:facet-ios` / `build:facet-android`)
  * `nativeFacetAvailable()` is false and the apps keep the JavaScript decoder.
  */
-import type { DemodKind, GridFrameDecoder, NativePixelFormat, RgbaImage } from "@sealed/core";
+import type { DemodKind, FecLevel, GridFrameDecoder, NativePixelFormat, RgbaImage } from "@sealed/core";
 import { requireOptionalNativeModule } from "expo";
 
 interface NativeModule {
@@ -19,6 +19,8 @@ interface NativeModule {
   setDemod(handle: number, kind: number): void;
   /** ABI 4: AprilTag tracking experiment (0 off, 1 on). */
   setApriltag(handle: number, enabled: number): void;
+  /** ABI 5: negotiated FEC level for codec-v4 streams (0/1/2). Absent on older modules. */
+  setFec?(handle: number, level: number): void;
 }
 
 const native = requireOptionalNativeModule<NativeModule>("SealedFacet");
@@ -45,7 +47,7 @@ export class NativeFacetDecoder implements GridFrameDecoder {
   constructor(tiers: readonly number[]) {
     if (!native) throw new Error("SealedFacet native module is not linked");
     let mask = 0;
-    for (const t of tiers) if (t >= 1 && t <= 4) mask |= 1 << t;
+    for (const t of tiers) if ((t >= 1 && t <= 4) || (t >= 6 && t <= 8)) mask |= 1 << t;
     this.handle = native.create(mask);
     if (!this.handle) throw new Error("SealedFacet: could not create a decoder (library missing or no grid tier)");
   }
@@ -80,6 +82,15 @@ export class NativeFacetDecoder implements GridFrameDecoder {
   setApriltag(enabled: boolean): void {
     if (!this.handle || !native || typeof native.setApriltag !== "function") return;
     native.setApriltag(this.handle, enabled ? 1 : 0);
+  }
+
+  /**
+   * Negotiated FEC level for codec-v4 palette/FEC streams (ABI 5). No-op when the linked module
+   * predates ABI 5 (it stays FEC-1 and rejects v4 streams cleanly).
+   */
+  setFec(level: FecLevel): void {
+    if (!this.handle || !native || typeof native.setFec !== "function") return;
+    native.setFec(this.handle, level);
   }
 
   dispose(): void {

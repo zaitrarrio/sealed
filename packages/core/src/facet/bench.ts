@@ -13,7 +13,7 @@ import { FacetReceiver } from "./receiver";
 import { openOpticalEnvelope, prepareBroadcastStream, type QrStreamOptions } from "./optical";
 import type { FacetSender } from "./sender";
 import { TIERS } from "./tiers";
-import type { ReceiveMetrics, RgbaImage, Tier } from "./types";
+import type { FecLevel, ReceiveMetrics, RgbaImage, Tier } from "./types";
 import type { GridFrameDecoder, NativePixelFormat } from "./native";
 import type { DemodKind, LdaMode } from "./demod-lda";
 import { PatchSender, PatchReceiver } from "./patch-stream";
@@ -137,30 +137,32 @@ export interface BenchmarkStream {
   seed: number;
   size: number;
   tier: Tier;
+  fecLevel: FecLevel;
   /** T0 only: bytes per QR code and display refreshes per frame at 60 Hz. */
   qr: { symbolSize: number; holdRefreshes60: number };
 }
 
 /** The sender side: a looping Broadcast stream of benchmark bytes. Incompressible, so size = bytes on screen. */
-export async function prepareBenchmarkStream(o: { size: number; tier: Tier; seed?: number; qr?: QrStreamOptions; apriltag?: boolean }): Promise<BenchmarkStream> {
+export async function prepareBenchmarkStream(o: { size: number; tier: Tier; seed?: number; qr?: QrStreamOptions; apriltag?: boolean; fecLevel?: FecLevel }): Promise<BenchmarkStream> {
   const seed = (o.seed ?? Math.floor(Math.random() * 0xffffffff)) >>> 0;
   const data = benchmarkPayload(seed, o.size);
   const qr = { symbolSize: o.qr?.symbolSize ?? TIERS[0].symbolSize, holdRefreshes60: o.qr?.holdRefreshes60 ?? TIERS[0].holdRefreshes60 };
   if (o.tier === 5) {
     const sender = new LearnedTransferSender(data, seed);
-    return { sender, seed, size: o.size, tier: 5, qr };
+    return { sender, seed, size: o.size, tier: 5, fecLevel: 1, qr };
   }
   if (o.tier === 4) {
     const sender = new PatchSender(data, seed);
-    return { sender, seed, size: o.size, tier: 4, qr };
+    return { sender, seed, size: o.size, tier: 4, fecLevel: 1, qr };
   }
   const { sender } = await prepareBroadcastStream({
     files: [{ path: benchmarkFileName(seed, o.size), mediaType: "application/octet-stream", size: o.size, data }],
     tier: o.tier,
     ...(o.tier === 0 ? { qr } : {}),
     ...(o.apriltag === true ? { apriltag: true } : {}),
+    ...(o.fecLevel !== undefined ? { fecLevel: o.fecLevel } : {}),
   });
-  return { sender, seed, size: o.size, tier: o.tier, qr };
+  return { sender, seed, size: o.size, tier: o.tier, fecLevel: o.fecLevel ?? 1, qr };
 }
 
 /** Where the run got to; the first stage that did not happen is where to look. */
@@ -230,13 +232,14 @@ export class BenchmarkMeter {
   /** Phase 3a aggregate of the Phase 0 metrics, accumulated in `track()` (see below). */
   private readonly metricAgg = emptyMetricsAggregate();
 
-  constructor(opts: (() => number) | { now?: () => number; demod?: DemodKind; ldaMode?: LdaMode; apriltag?: boolean } = {}) {
+  constructor(opts: (() => number) | { now?: () => number; demod?: DemodKind; ldaMode?: LdaMode; apriltag?: boolean; fecLevel?: FecLevel } = {}) {
     const now = typeof opts === "function" ? opts : (opts.now ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now())));
     this.now = now;
     this.receiver = new FacetReceiver({
       ...(typeof opts !== "function" && opts.demod ? { demod: opts.demod } : {}),
       ...(typeof opts !== "function" && opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
       ...(typeof opts !== "function" && opts.apriltag ? { apriltag: true } : {}),
+      ...(typeof opts !== "function" && opts.fecLevel !== undefined ? { fecLevel: opts.fecLevel } : {}),
     });
   }
 
@@ -252,6 +255,15 @@ export class BenchmarkMeter {
   setApriltag(enabled: boolean): void {
     this.receiver.setApriltag(enabled);
     this.native?.setApriltag?.(enabled);
+  }
+
+  /** Negotiated FEC level for codec-v4 streams; both the JS receiver and native decoder (ABI 5). */
+  setFecLevel(level: FecLevel): void {
+    this.receiver.setFecLevel(level);
+    this.native?.setFec?.(level);
+  }
+  get fecLevel(): FecLevel {
+    return this.receiver.fecLevel;
   }
 
   /** Phase 3a: the run's aggregated Phase 0 metrics, or null until a grid push has measured. */
@@ -451,6 +463,7 @@ export class BenchmarkMeter {
   /** Decodes colour-grid and T4 frames with the native module. T5 still uses the learned receiver. */
   useNative(decoder: GridFrameDecoder): void {
     this.native = decoder;
+    decoder.setFec?.(this.receiver.fecLevel);
     this.receiver.setGridFromImages(false);
   }
 

@@ -2,8 +2,8 @@
  * Facet optical codec (spec §7) and the optical transfer flows (spec §6.5–6.6).
  */
 export * from "./types";
-export { DEFAULT_QR_STREAM, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, gridVersionForSize, isDefaultQrStream, qrStreamSetting, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type GridTier, type TierSpec, type TierRequirement } from "./tiers";
-export { APRILTAG_CODEC_VERSION, CODEC_VERSION } from "./header";
+export { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, FEC_LEVELS, FEC_PARITY, FEC_RS_K, PALETTE_LABELS, PALETTE_MASK_ALL, PALETTE_TIERS, QR_HOLDS, QR_PROFILES, T0_MAX_SYMBOL, describeQrStream, erasureLadder, gridVersionForSize, isDefaultQrStream, isFecLevel, isPaletteTier, isTier, needsCodecV4, paletteMaskBit, parseFecLevel, qrStreamSetting, symbolSizeFor, type PaletteTier, type QrStreamSetting, TIERS, TIER_REQUIREMENTS, chooseTier, isT0SymbolSize, planStreamOti, type GridTier, type TierSpec, type TierRequirement } from "./tiers";
+export { APRILTAG_CODEC_VERSION, CODEC_VERSION, QUAD_FEC_CODEC_VERSION } from "./header";
 export {
   ALL_IDS,
   BIT_X,
@@ -51,8 +51,10 @@ export {
   prepareAirgapStream,
   prepareBroadcastStream,
   airgapReceiverSas,
+  negotiateOptical,
   openOpticalEnvelope,
   openOpticalEnvelopeToSink,
+  type OpticalNegotiation,
   opticalModemSetting,
   OpticalError,
   type BroadcastPublisher,
@@ -175,7 +177,7 @@ export {
   type MonitorTelemetry,
   type MonitorTimingSummary,
 } from "./monitor";
-export { BACKGROUND as FACET_BACKGROUND, PALETTE_8 as FACET_PALETTE } from "./palette";
+export { BACKGROUND as FACET_BACKGROUND, PALETTE_8 as FACET_PALETTE, PALETTE_MONO, paletteFor } from "./palette";
 export {
   MIN_PX_PER_MODULE,
   integerScale,

@@ -16,12 +16,13 @@ use std::sync::OnceLock;
 
 use crate::header::{CRC_PAYLOAD_BYTES, HEADER_BITS, frame_type_index, header_strip_bits, js_cmp};
 use crate::layout::{
-    CellKind, GridLayout, calibration_layout_tagged, cells_to_stream, stream_to_cells,
+    CellKind, GridLayout, calibration_layout_tagged, cell_value_to_picture, cells_to_stream,
+    stream_to_cells,
 };
 use crate::parallel::{par_rows, parts_for, worker_count};
 use crate::random::{SeedPart, Xorshift32, seed_from};
 use crate::rs::ReedSolomon;
-use crate::types::{FrameType, GridTier};
+use crate::types::{FrameType, GridTier, erasure_ladder};
 
 /// Picture codes for one grid cell: ≥ 0 is a glyph symbol (color · 16 + shape).
 pub const PIC_BG: i16 = -1;
@@ -70,7 +71,7 @@ pub fn frame_mask(layout: &GridLayout, id: &FrameIdentity) -> FrameMask {
 /// a wrong codeword with probability ≈ 256⁻⁸, so wrong symbols do not reach RaptorQ.
 ///
 /// Phase 1a (GMD deep rung): when a CRC check is supplied, a codeword that fails every ladder rung is retried
-/// once with `DEEP_ERASURES` least-confident bytes erased — the full radius n − k, where any word "decodes", so
+/// once with `max_erasures` least-confident bytes erased — the full radius n − k, where any word "decodes", so
 /// the margin guard cannot vouch for it. The retry is therefore accepted only provisionally: the assembled
 /// payload must pass the header CRC-16 (which binds the header to the first 64 payload bytes) or the codeword
 /// is reverted to failed. The deep rung is offered only to codewords that contribute at least one byte to the
@@ -81,18 +82,24 @@ pub fn frame_mask(layout: &GridLayout, id: &FrameIdentity) -> FrameMask {
 /// is a confident-but-wrong byte among the unerased positions, and if every covered byte of the codeword was
 /// left unerased (and correct), the wrong retry sails through the CRC unchanged. The deep erasure set therefore
 /// always includes the codeword's CRC-covered positions (systematic position 0, and position 1 when
-/// `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to `DEEP_ERASURES` total: a
+/// `c + codewords < CRC_PAYLOAD_BYTES`), filled with the least-confident bytes to `max_erasures` total: a
 /// wrong retry then recomputes a covered byte wrong with probability 255/256 per covered byte, so the
 /// frame-level CRC rejects the miscorrection instead of delivering it.
-const ERASURE_LADDER: [usize; 6] = [0, 8, 16, 24, 32, 40];
 const RS_SAFETY_MARGIN: usize = 8;
-/// Total erasures of the CRC-gated deep rung: the full RS(255,207) radius (n − k = 48).
-const DEEP_ERASURES: usize = 48;
 
-/// The inner RS(255,207) code, built once.
+/// The inner RS(255,k) code for an FEC level's k (223/207/191), built once each.
+pub fn inner_rs_k(k: usize) -> &'static ReedSolomon {
+    static RS0: OnceLock<ReedSolomon> = OnceLock::new();
+    static RS1: OnceLock<ReedSolomon> = OnceLock::new();
+    static RS2: OnceLock<ReedSolomon> = OnceLock::new();
+    match k {
+        223 => RS0.get_or_init(|| ReedSolomon::new(255, 223).expect("RS parameters valid")),
+        191 => RS2.get_or_init(|| ReedSolomon::new(255, 191).expect("RS parameters valid")),
+        _ => RS1.get_or_init(|| ReedSolomon::new(255, 207).expect("RS parameters valid")),
+    }
+}
 pub fn inner_rs() -> &'static ReedSolomon {
-    static RS: OnceLock<ReedSolomon> = OnceLock::new();
-    RS.get_or_init(|| ReedSolomon::new(255, 207).expect("RS(255,207) parameters are valid"))
+    inner_rs_k(207)
 }
 
 /// Encodes `payload` (≤ T bytes; zero-filled) into the whitened codeword stream. `None` if the payload exceeds T
@@ -102,7 +109,7 @@ pub fn encode_stream(layout: &GridLayout, payload: &[u8], mask: &[u8]) -> Option
         return None;
     }
     let c_n = layout.codewords;
-    let rs = inner_rs();
+    let rs = inner_rs_k(layout.rs_k);
     let mut stream = vec![0u8; layout.stream_bytes];
     let mut data = vec![0u8; rs.k];
     let mut cw = vec![0u8; rs.n];
@@ -197,7 +204,7 @@ pub fn data_picture(
     let mut pic = frame(layout, header)?;
     let cells = encode_data_cells(layout, id, payload)?;
     for (i, &c) in cells.iter().enumerate() {
-        pic[layout.data_order[i] as usize] = c as i16;
+        pic[layout.data_order[i] as usize] = cell_value_to_picture(layout, c);
     }
     Some(pic)
 }
@@ -258,7 +265,7 @@ pub fn decode_stream(
     crc_check: Option<&(dyn Fn(&[u8]) -> bool + Sync)>,
 ) -> Option<StreamDecodeResult> {
     let c_n = layout.codewords;
-    let rs = inner_rs();
+    let rs = inner_rs_k(layout.rs_k);
     let t_len = layout.symbol_size;
     let sb = layout.stream_bytes;
     if received.len() < sb || mask.len() < sb || byte_conf.len() < sb {
@@ -436,7 +443,7 @@ impl CodewordScratch {
 }
 
 /// Decodes codeword `c` of the stream with the erasure ladder and the miscorrection guard. When `deep_allowed`,
-/// a codeword that fails every ladder rung gets one final retry erasing the `DEEP_ERASURES` least-confident
+/// a codeword that fails every ladder rung gets one final retry erasing the `max_erasures` least-confident
 /// bytes (the full radius n − k); the margin guard cannot vouch for that retry, so it is flagged `deep` and the
 /// caller validates it against the header CRC.
 fn decode_codeword(
@@ -475,7 +482,7 @@ fn decode_codeword(
     let mut order: Vec<usize> = (0..rs.n).filter(|&p| !is_forced[p]).collect();
     order.sort_by(|&a, &b| js_cmp(conf[a], conf[b]));
     let mut erased: Vec<usize> = Vec::new();
-    for &extra in &ERASURE_LADDER {
+    for extra in erasure_ladder(max_erasures) {
         erased.clear();
         erased.extend_from_slice(&forced);
         erased.extend_from_slice(&order[..extra.min(order.len())]);
@@ -524,9 +531,9 @@ fn decode_codeword(
                 erased.push(p);
             }
         }
-        if erased.len() <= DEEP_ERASURES {
+        if erased.len() <= max_erasures {
             for &p in order.iter() {
-                if erased.len() >= DEEP_ERASURES {
+                if erased.len() >= max_erasures {
                     break;
                 }
                 if !erased.contains(&p) {

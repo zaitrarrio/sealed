@@ -21,11 +21,11 @@ import { reverseKeyCode, type ParsedCode } from "../protocol/codes";
 import { HEADER_LENGTH, decodeHeader, openEnvelopeToSink, sealEnvelope, type EnvelopeInput, type ExtractSink, type OpenedFile } from "../envelope/envelope";
 import type { Manifest } from "../envelope/manifest";
 import { encodeOti } from "../fec/index";
-import type { StreamDescriptor, Tier } from "./types";
+import type { FecLevel, StreamDescriptor, Tier } from "./types";
 import { FacetSender } from "./sender";
 import { LearnedTransferSender } from "./learned-transfer";
 import type { LearnedSeal } from "./learned-seal";
-import { isTier, planStreamOti } from "./tiers";
+import { DEFAULT_FEC_LEVEL, isFecLevel, isPaletteTier, isTier, paletteMaskBit, planStreamOti, symbolSizeFor } from "./tiers";
 
 const AIRGAP_TTL_SECONDS = 24 * 3600;
 // T0 (QR) by default: every phone and most browsers can read it with the platform's own detector, which keeps
@@ -66,12 +66,56 @@ export function createReverseKeyOffer(
   device: { agreement: AgreementKey },
   label: string,
   tier: Tier,
-  opts?: { apriltag?: boolean },
+  opts?: { apriltag?: boolean; fecLevel?: FecLevel; paletteMask?: number },
 ): { code: string; nonce: Uint8Array } {
   if (!isTier(tier)) throw new RangeError(`invalid capability tier ${String(tier)}`);
   const nonce = randomBytes(16);
-  const code = reverseKeyCode(origin, { receiverPublicKey: device.agreement.publicKey, nonce, tier, label, ...(opts?.apriltag ? { apriltag: true } : {}) });
+  const code = reverseKeyCode(origin, {
+    receiverPublicKey: device.agreement.publicKey,
+    nonce,
+    tier,
+    label,
+    ...(opts?.apriltag ? { apriltag: true } : {}),
+    ...(opts?.fecLevel !== undefined ? { fecLevel: opts.fecLevel } : {}),
+    ...(opts?.paletteMask ? { paletteMask: opts.paletteMask } : {}),
+  });
   return { code, nonce };
+}
+
+export interface OpticalNegotiation {
+  tier: Tier;
+  fecLevel: FecLevel;
+  /** True when the receiver did not advertise what was requested and the stream fell back cleanly. */
+  fallback: boolean;
+  reason: string | null;
+}
+
+/**
+ * Sender/receiver agreement for palette tiers + FEC levels. The receiver's advertised FEC level is
+ * authoritative for codec-v4 streams (its decoder is configured to it); a palette tier is used only
+ * when the receiver advertised that palette bit. Without the advertisement the stream falls back to
+ * the receiver's grid tier at FEC-1 / codec v2 — exactly what an older receiver can decode.
+ */
+export function negotiateOptical(
+  requestedTier: Tier,
+  requestedFec: FecLevel,
+  rk: { tier: number; fecLevel: number | null; paletteMask: number },
+): OpticalNegotiation {
+  const advertisedFec = isFecLevel(rk.fecLevel) ? rk.fecLevel : null;
+  if (isPaletteTier(requestedTier)) {
+    if (advertisedFec !== null && (rk.paletteMask & paletteMaskBit(requestedTier)) !== 0) {
+      return { tier: requestedTier, fecLevel: advertisedFec, fallback: advertisedFec !== requestedFec, reason: advertisedFec !== requestedFec ? `receiver advertised FEC-${advertisedFec}` : null };
+    }
+    const tier = (rk.tier >= 1 && rk.tier <= 3 ? rk.tier : 0) as Tier;
+    return { tier, fecLevel: DEFAULT_FEC_LEVEL, fallback: true, reason: "receiver did not advertise palette/FEC (codec v4); fell back to its grid tier at FEC-1" };
+  }
+  if (requestedTier >= 1 && requestedTier <= 3 && requestedFec !== DEFAULT_FEC_LEVEL) {
+    if (advertisedFec !== null) {
+      return { tier: requestedTier, fecLevel: advertisedFec, fallback: advertisedFec !== requestedFec, reason: advertisedFec !== requestedFec ? `receiver advertised FEC-${advertisedFec}` : null };
+    }
+    return { tier: requestedTier, fecLevel: DEFAULT_FEC_LEVEL, fallback: true, reason: "receiver did not advertise FEC levels (codec v4); fell back to FEC-1" };
+  }
+  return { tier: requestedTier, fecLevel: DEFAULT_FEC_LEVEL, fallback: false, reason: null };
 }
 
 /** The Envelope's manifest part (header ∥ sealed manifest). */
@@ -97,7 +141,8 @@ export function prepareAirgapStream(o: {
   tier: 5;
   qr?: QrStreamOptions;
   apriltag?: boolean;
-}): Promise<{ sender: LearnedTransferSender; sas: string; transferId: Uint8Array }>;
+  fecLevel?: FecLevel;
+}): Promise<{ sender: LearnedTransferSender; sas: string; transferId: Uint8Array; negotiation: OpticalNegotiation }>;
 export function prepareAirgapStream(o: {
   files: readonly EnvelopeInput[];
   reverseKey: Extract<ParsedCode, { kind: "reverse-key" }>;
@@ -106,7 +151,8 @@ export function prepareAirgapStream(o: {
   tier?: Tier;
   qr?: QrStreamOptions;
   apriltag?: boolean;
-}): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array }>;
+  fecLevel?: FecLevel;
+}): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array; negotiation: OpticalNegotiation }>;
 export async function prepareAirgapStream(o: {
   files: readonly EnvelopeInput[];
   reverseKey: Extract<ParsedCode, { kind: "reverse-key" }>;
@@ -120,11 +166,15 @@ export async function prepareAirgapStream(o: {
    * receiver advertised v3 in its reverse key (`rk.apriltag`); otherwise the stream stays at v2.
    */
   apriltag?: boolean;
-}): Promise<{ sender: FacetSender | LearnedTransferSender; sas: string; transferId: Uint8Array }> {
+  /** Sender's FEC preference; the receiver's advertised level wins for v4 streams (see negotiateOptical). */
+  fecLevel?: FecLevel;
+}): Promise<{ sender: FacetSender | LearnedTransferSender; sas: string; transferId: Uint8Array; negotiation: OpticalNegotiation }> {
   const rk = o.reverseKey;
   const requested = o.tier ?? (isTier(rk.tier) ? rk.tier : DEFAULT_AIRGAP_TIER);
+  const negotiation = negotiateOptical(requested, isFecLevel(o.fecLevel) ? o.fecLevel : DEFAULT_FEC_LEVEL, rk);
   // T5 is a different modem, not a higher colour-grid tier. Use it only when the receiver offered it.
-  const tier = (requested === 5 ? 5 : isTier(rk.tier) ? Math.min(requested, rk.tier) : requested) as Tier;
+  // Palette tiers are negotiated by mask (not by numeric tier order); other tiers cap at the receiver's.
+  const tier = (requested === 5 ? 5 : isPaletteTier(requested) || negotiation.fallback ? negotiation.tier : isTier(rk.tier) ? Math.min(requested, rk.tier) : requested) as Tier;
   if (tier === 5 && rk.tier !== 5) throw new OpticalError("this receiver did not offer the T5 learned modem");
   const streamId = randomBytes(4);
   const transferId = randomBytes(16);
@@ -149,7 +199,7 @@ export async function prepareAirgapStream(o: {
       senderLabel: o.senderLabel,
     });
     const sas = airgapSas(rk.nonce, streamId, rk.receiverPublicKey, senderAgreement.publicKey);
-    return { sender, sas, transferId };
+    return { sender, sas, transferId, negotiation };
   }
   const sender = new FacetSender({
     envelope: bytes,
@@ -159,9 +209,10 @@ export async function prepareAirgapStream(o: {
     ...(o.qr ? { qr: o.qr } : {}),
     // v3 only when both sides opted in (receiver advertisement + sender experiment); T0 ignores it.
     ...(o.apriltag === true && rk.apriltag === true ? { codecVersion: 3 as const } : {}),
+    fecLevel: negotiation.fecLevel,
   });
   const sas = airgapSas(rk.nonce, streamId, rk.receiverPublicKey, senderAgreement.publicKey);
-  return { sender, sas, transferId };
+  return { sender, sas, transferId, negotiation };
 }
 
 /** Receiver step 2 (§6.5): the SAS to compare, once a descriptor carrying the sender key has been decoded. */
@@ -190,6 +241,7 @@ export function prepareBroadcastStream(o: {
   interleaveCompatible?: boolean;
   qr?: QrStreamOptions;
   apriltag?: boolean;
+  fecLevel?: FecLevel;
 }): Promise<{ sender: LearnedTransferSender; transferId: Uint8Array }>;
 export function prepareBroadcastStream(o: {
   files: readonly EnvelopeInput[];
@@ -198,6 +250,7 @@ export function prepareBroadcastStream(o: {
   interleaveCompatible?: boolean;
   qr?: QrStreamOptions;
   apriltag?: boolean;
+  fecLevel?: FecLevel;
 }): Promise<{ sender: FacetSender; transferId: Uint8Array }>;
 export async function prepareBroadcastStream(o: {
   files: readonly EnvelopeInput[];
@@ -208,6 +261,8 @@ export async function prepareBroadcastStream(o: {
   qr?: QrStreamOptions;
   /** Phase 4: emit v3 (AprilTag corners) instead of v2. The sender's own experiment flag; receivers without it reject v3 cleanly. */
   apriltag?: boolean;
+  /** FEC level for the broadcast grid/palette stream (no reverse key: receivers must be set to match). */
+  fecLevel?: FecLevel;
 }): Promise<{ sender: FacetSender | LearnedTransferSender; transferId: Uint8Array }> {
   const tier = o.tier ?? DEFAULT_BROADCAST_TIER;
   if (!isTier(tier)) throw new RangeError(`invalid tier ${String(tier)}`);
@@ -230,7 +285,7 @@ export async function prepareBroadcastStream(o: {
     descriptor.publisherSigningKey = o.publisher.signing.publicKey;
     // The signature binds the OTI, which includes the symbol size, so it is computed with the same QR size.
     const t0Size = o.qr?.symbolSize;
-    descriptor.signature = await signObject(o.publisher.signing, "broadcast", broadcastObject(streamId, encodeOti(planStreamOti(bytes.length, tier, tier === 0 ? t0Size : undefined)), manifestDigest));
+    descriptor.signature = await signObject(o.publisher.signing, "broadcast", broadcastObject(streamId, encodeOti(planStreamOti(bytes.length, tier, tier === 0 ? t0Size : symbolSizeFor(tier, isFecLevel(o.fecLevel) ? o.fecLevel : DEFAULT_FEC_LEVEL))), manifestDigest));
     if (o.interleaveCompatible && tier !== 0) {
       compatibleSignature = await signObject(o.publisher.signing, "broadcast", broadcastObject(streamId, encodeOti(planStreamOti(bytes.length, 0, t0Size)), manifestDigest));
     }
@@ -255,6 +310,7 @@ export async function prepareBroadcastStream(o: {
     ...(compatibleSignature ? { compatibleSignature } : {}),
     ...(o.qr ? { qr: o.qr } : {}),
     ...(o.apriltag === true ? { codecVersion: 3 as const } : {}),
+    ...(isFecLevel(o.fecLevel) ? { fecLevel: o.fecLevel } : {}),
   });
   return { sender, transferId };
 }

@@ -27,9 +27,9 @@
  * 112/144 → v2 120/152) pays for the 4 × 36 lock cells: v2 spares are 1696 / 1938 / 2354 data cells for
  * T1/T2/T3 (v1 spares were 16 / 258 / 162, so a perimeter ring or extra 8 × 8 anchors did not fit).
  */
-import type { Tier } from "./types";
-import { APRILTAG_CODEC_VERSION, CODEC_VERSION } from "./header";
-import { TIERS, V1_GRID, type GridTier } from "./tiers";
+import type { FecLevel, Tier } from "./types";
+import { APRILTAG_CODEC_VERSION, CODEC_VERSION, QUAD_FEC_CODEC_VERSION } from "./header";
+import { DEFAULT_FEC_LEVEL, FEC_RS_K, TIERS, V1_GRID, isPaletteTier, symbolSizeFor, type GridTier } from "./tiers";
 import { Xorshift32, seedFrom, shuffleInPlace } from "./random";
 import { GRAY_RAMP } from "./palette";
 import { CODE_A_IDS, CODE_B_IDS, tagDark } from "./tag36h11";
@@ -112,8 +112,16 @@ export const enum CellKind {
 
 export interface GridLayout {
   readonly tier: GridTier;
-  /** Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors; 3 = v2 with AprilTag corners). */
-  readonly version: 1 | 2 | 3;
+  /** Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors; 3 = v2 with AprilTag corners; 4 = v2 geometry, palette/FEC). */
+  readonly version: 1 | 2 | 3 | 4;
+  /** Negotiated inner-FEC level (v4; FEC-1 for v1–v3). */
+  readonly fecLevel: FecLevel;
+  /** Palette size of this tier (2/4/8). */
+  readonly colors: number;
+  /** Shape bits per cell: 4 for T1–T3, 0 for colour-only Mono/Quad/Octal. */
+  readonly shapeBits: number;
+  /** Inner RS dimension k for this layout's FEC level. */
+  readonly rsK: number;
   /**
    * AprilTag code (0 = A, 1 = B) whose tag IDs are painted in the corner zones of a v3 layout; 0 for v1/v2
    * (no tags). The tag IDs at the corners, in TL, TR, BR, BL order.
@@ -154,12 +162,15 @@ const cache = new Map<string, GridLayout>();
  * `tagCode` selects A/B). The grid size alone identifies v1 only — v2 and v3 share 120/152, so the header
  * version nibble is the authority; `gridLayout(tier, gridVersionForSize(n, headerVersion), tagCode)`.
  */
-export function gridLayout(tier: GridTier, version: 1 | 2 | 3 = CODEC_VERSION, tagCode: 0 | 1 = 0): GridLayout {
-  const key = `${tier}v${version}${version === 3 ? (tagCode === 0 ? "A" : "B") : ""}`;
+export function gridLayout(tier: GridTier, version: 1 | 2 | 3 | 4 = CODEC_VERSION, tagCode: 0 | 1 = 0, fecLevel: FecLevel = DEFAULT_FEC_LEVEL): GridLayout {
+  // Palette tiers exist only under v4; v1–v3 layouts are always FEC-1.
+  if (isPaletteTier(tier)) version = QUAD_FEC_CODEC_VERSION;
+  if (version !== QUAD_FEC_CODEC_VERSION) fecLevel = DEFAULT_FEC_LEVEL;
+  const key = `${tier}v${version}${version === 3 ? (tagCode === 0 ? "A" : "B") : ""}${version === QUAD_FEC_CODEC_VERSION ? `f${fecLevel}` : ""}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const spec = TIERS[tier];
-  const n = version === 1 ? V1_GRID[tier] : spec.grid;
+  const n = version === 1 ? V1_GRID[tier as 1 | 2 | 3] : spec.grid;
   const kind = new Uint8Array(n * n);
   const anchorLight = new Uint8Array(n * n);
   const tagIds = (version === 3 ? (tagCode === 0 ? CODE_A_IDS : CODE_B_IDS) : [0, 0, 0, 0]) as readonly [
@@ -224,11 +235,17 @@ export function gridLayout(tier: GridTier, version: 1 | 2 | 3 = CODEC_VERSION, t
   const streamBytes = spec.codewords * spec.rsN;
   const cellsUsed = Math.ceil((streamBytes * 8) / bpc);
   if (cellsUsed > dataOrder.length) throw new Error(`tier ${tier}: ${cellsUsed} cells needed, ${dataOrder.length} available`);
-  if (spec.codewords * spec.rsK < spec.symbolSize) throw new Error(`tier ${tier}: symbol does not fit the codewords`);
+  const rsK = FEC_RS_K[fecLevel];
+  const symbolSize = symbolSizeFor(tier, fecLevel);
+  if (spec.codewords * rsK < symbolSize) throw new Error(`tier ${tier}: symbol does not fit the codewords`);
   const half = ANCHOR_CELLS / 2;
   const layout: GridLayout = {
     tier,
     version,
+    fecLevel,
+    colors: spec.colors,
+    shapeBits: spec.shapeBits,
+    rsK,
     tagCode,
     tagIds,
     n,
@@ -248,20 +265,29 @@ export function gridLayout(tier: GridTier, version: 1 | 2 | 3 = CODEC_VERSION, t
     codewords: spec.codewords,
     cellsUsed,
     streamBytes,
-    systematicBytes: spec.codewords * spec.rsK,
-    symbolSize: spec.symbolSize,
+    systematicBytes: spec.codewords * rsK,
+    symbolSize,
   };
   cache.set(key, layout);
   return layout;
 }
 
-/** Grid tiers whose v1 or v2 grid size is `n` (a size identifies both tier and codec version). */
+/** Grid tiers whose grid size is `n` (120 → T1/T2/Mono, 152 → T3/Quad/Octal; the header tier disambiguates). */
 export function gridTierForSize(n: number): GridTier[] {
-  return ([1, 2, 3] as const).filter((t) => TIERS[t].grid === n || V1_GRID[t] === n);
+  return ([1, 2, 3, 6, 7, 8] as const).filter((t) => TIERS[t].grid === n || (t <= 3 && V1_GRID[t as 1 | 2 | 3] === n));
 }
 
 export function isGridTier(t: Tier): t is GridTier {
-  return t === 1 || t === 2 || t === 3;
+  return t === 1 || t === 2 || t === 3 || t === 6 || t === 7 || t === 8;
+}
+
+/** Picture symbol for a packed cell value: colour+shape tiers pack colour·16+shape directly; colour-only palette tiers paint the full-cell glyph (shape 15). */
+export function cellValueToPicture(layout: GridLayout, v: number): number {
+  return layout.shapeBits === 0 ? v * 16 + 15 : v;
+}
+/** Inverse of `cellValueToPicture` for a decided picture symbol. */
+export function pictureToCellValue(layout: GridLayout, sym: number): number {
+  return layout.shapeBits === 0 ? sym >> 4 : sym;
 }
 
 /**
@@ -324,9 +350,10 @@ export const RAMP_PATCH = 3;
 
 export function calibrationLayout(
   tier: GridTier,
-  version: 1 | 2 | 3 = CODEC_VERSION,
+  version: 1 | 2 | 3 | 4 = CODEC_VERSION,
   tagCode: 0 | 1 = 0,
 ): CalibrationLayout {
+  if (isPaletteTier(tier)) version = QUAD_FEC_CODEC_VERSION;
   const key = `${tier}v${version}${version === 3 ? (tagCode === 0 ? "A" : "B") : ""}`;
   const hit = calCache.get(key);
   if (hit) return hit;
@@ -354,7 +381,10 @@ export function calibrationLayout(
   });
   const rng = new Xorshift32(seedFrom(new TextEncoder().encode("facet/v1/calibration"), tier));
   for (let i = 0; i < n * n; i++) {
-    if (layout.kind[i] === CellKind.Data && ramp[i] === -1) symbols[i] = rng.below(colors * 16);
+    if (layout.kind[i] === CellKind.Data && ramp[i] === -1) {
+      // Colour-only palette tiers calibrate full-cell colours only (shape 15).
+      symbols[i] = layout.shapeBits === 0 ? rng.below(colors) * 16 + 15 : rng.below(colors * 16);
+    }
   }
   const cal: CalibrationLayout = { symbols, ramp, rampCenters: centers };
   calCache.set(key, cal);

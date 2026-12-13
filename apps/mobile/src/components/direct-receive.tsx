@@ -2,7 +2,7 @@
  * One-button receive with no relay and no code. The camera reads a Send on the other screen;
  * the files appear here when the stream completes.
  */
-import { opticalModemSetting } from "@sealed/core";
+import { opticalModemSetting, parseFecLevel } from "@sealed/core";
 import { useEffect, useMemo, useState } from "react";
 import { CaptureStatus } from "./CaptureStatus";
 import { OpticalModemField } from "./optical-modem-field";
@@ -25,8 +25,15 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   const options = useMemo<DecodeSessionOptions>(
-    () => ({ mode: "broadcast", modem, ...(sink ? { sink } : {}), ...(s.settings.demod ? { demod: s.settings.demod } : {}) }),
-    [modem, sink, s.settings.demod],
+    () => ({
+      mode: "broadcast",
+      modem,
+      ...(sink ? { sink } : {}),
+      ...(s.settings.demod ? { demod: s.settings.demod } : {}),
+      apriltag: (s.settings.experimentalApriltagTracking ?? false) && parseFecLevel(s.settings.fecLevel) === 1,
+      fecLevel: parseFecLevel(s.settings.fecLevel),
+    }),
+    [modem, sink, s.settings.demod, s.settings.experimentalApriltagTracking, s.settings.fecLevel],
   );
 
   useEffect(() => {

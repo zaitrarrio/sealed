@@ -6,7 +6,7 @@
  * ABI (all integers u32 unless noted; pointers are byte offsets into `memory`):
  *   facet_abi_version()                                  → ABI_VERSION
  *   facet_alloc(len) / facet_free(ptr, len)              buffers owned by the caller
- *   facet_decoder_new(tiers_mask)                        bit t set allows grid tier t (1..4); 0 → null
+ *   facet_decoder_new(tiers_mask)                        bit t set allows grid tier t (1..4, 6..8); 0 → null
  *   facet_decoder_free(dec)
  *   facet_decoder_push(dec, ptr, width, height, stride)  RGBA frame → number of frames decoded from it
  *   facet_decoder_push_format(dec, ptr, w, h, stride, f) same for f: 0 RGBA, 1 BGRA, 2 RGB (3 bytes/pixel)
@@ -18,10 +18,10 @@
  *
  * Frames decoded by one push stay readable until the next push on the same decoder.
  */
-import type { RgbaImage } from "./types";
+import type { FecLevel, RgbaImage } from "./types";
 import type { DemodKind } from "./demod-lda";
 
-export const NATIVE_ABI_VERSION = 4;
+export const NATIVE_ABI_VERSION = 5;
 
 export interface NativeExports {
   memory: WebAssembly.Memory;
@@ -39,6 +39,8 @@ export interface NativeExports {
   facet_decoder_set_demod?(dec: number, kind: number): void;
   /** ABI 4: AprilTag tracking experiment (0 off, 1 on). Absent on ABI 3 modules. */
   facet_decoder_set_apriltag?(dec: number, enabled: number): void;
+  /** ABI 5: negotiated FEC level for codec-v4 streams (0/1/2). Absent on ABI 4 modules. */
+  facet_decoder_set_fec?(dec: number, level: number): void;
 }
 
 /** Pixel layouts a camera may deliver to `pushRaw`. */
@@ -59,6 +61,8 @@ export interface GridFrameDecoder {
   setDemod?(kind: DemodKind): void;
   /** AprilTag tracking experiment (Phase 4); optional — decoders without it stay on the sealed tracker. */
   setApriltag?(enabled: boolean): void;
+  /** Negotiated FEC level for codec-v4 palette/FEC streams; optional — decoders without it stay FEC-1. */
+  setFec?(level: FecLevel): void;
   dispose(): void;
 }
 
@@ -72,7 +76,7 @@ export class NativeGridDecoder implements GridFrameDecoder {
     tiers: readonly number[],
   ) {
     let mask = 0;
-    for (const t of tiers) if (t >= 1 && t <= 4) mask |= 1 << t;
+    for (const t of tiers) if ((t >= 1 && t <= 4) || (t >= 6 && t <= 8)) mask |= 1 << t;
     this.dec = x.facet_decoder_new(mask);
     if (!this.dec) throw new Error("native decoder: no grid tier allowed");
   }
@@ -125,6 +129,11 @@ export class NativeGridDecoder implements GridFrameDecoder {
    */
   setApriltag(enabled: boolean): void {
     this.x.facet_decoder_set_apriltag?.(this.dec, enabled ? 1 : 0);
+  }
+
+  /** Negotiated FEC level (ABI 5). No-op on older modules (they stay FEC-1 and reject v4 cleanly). */
+  setFec(level: FecLevel): void {
+    this.x.facet_decoder_set_fec?.(this.dec, level);
   }
 
   dispose(): void {

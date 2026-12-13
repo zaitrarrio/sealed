@@ -50,7 +50,7 @@ import { randomBytes } from "../crypto/primitives";
 import type { ChainState } from "../identity/sigchain";
 import type { BenchmarkReport, BenchmarkStage } from "./bench";
 import { isTier, QR_HOLDS, QR_PROFILES, type QrStreamSetting } from "./tiers";
-import type { Tier } from "./types";
+import type { FecLevel, Tier } from "./types";
 
 // ------------------------------------------------------------------ constants
 
@@ -203,13 +203,15 @@ export function timingSummaryFromBenchmarkReport(r: BenchmarkReport): MonitorTim
 export interface MonitorConfigPatch {
   tier?: Tier;
   tiers?: Tier[];
+  /** Negotiated FEC level (codec v4): 0/1/2 = parity 32/48/64. */
+  fecLevel?: FecLevel;
   qrSymbolSize?: number;
   qrCodesPerScreen?: 1 | 2 | 4;
   qrHoldRefreshes60?: number;
   decoder?: "auto" | "native" | "javascript";
 }
 
-export const MONITOR_PATCH_KEYS: readonly (keyof MonitorConfigPatch)[] = ["tier", "tiers", "qrSymbolSize", "qrCodesPerScreen", "qrHoldRefreshes60", "decoder"] as const;
+export const MONITOR_PATCH_KEYS: readonly (keyof MonitorConfigPatch)[] = ["tier", "tiers", "fecLevel", "qrSymbolSize", "qrCodesPerScreen", "qrHoldRefreshes60", "decoder"] as const;
 
 export type MonitorPatchResult = { ok: true; patch: MonitorConfigPatch } | { ok: false; reason: string };
 
@@ -228,18 +230,22 @@ export function validateMonitorPatch(patch: unknown): MonitorPatchResult {
   }
   const out: MonitorConfigPatch = {};
   if (p.tier !== undefined) {
-    if (!isInt(p.tier) || !isTier(p.tier)) return { ok: false, reason: "tier must be an integer 0–5" };
+    if (!isInt(p.tier) || !isTier(p.tier)) return { ok: false, reason: "tier must be an integer 0–8" };
     out.tier = p.tier;
   }
   if (p.tiers !== undefined) {
-    if (!Array.isArray(p.tiers) || p.tiers.length === 0 || p.tiers.length > 6) return { ok: false, reason: "tiers must be a non-empty list of at most 6 tiers" };
+    if (!Array.isArray(p.tiers) || p.tiers.length === 0 || p.tiers.length > 9) return { ok: false, reason: "tiers must be a non-empty list of at most 9 tiers" };
     const seen = new Set<number>();
     for (const t of p.tiers) {
-      if (!isInt(t) || !isTier(t)) return { ok: false, reason: "tiers must be integers 0–5" };
+      if (!isInt(t) || !isTier(t)) return { ok: false, reason: "tiers must be integers 0–8" };
       if (seen.has(t)) return { ok: false, reason: "tiers must not repeat a tier" };
       seen.add(t);
     }
     out.tiers = [...p.tiers];
+  }
+  if (p.fecLevel !== undefined) {
+    if (p.fecLevel !== 0 && p.fecLevel !== 1 && p.fecLevel !== 2) return { ok: false, reason: "fecLevel must be 0, 1 or 2" };
+    out.fecLevel = p.fecLevel;
   }
   if (p.qrSymbolSize !== undefined) {
     if (!isInt(p.qrSymbolSize) || !QR_PROFILES.some((q) => q.symbolSize === p.qrSymbolSize)) {

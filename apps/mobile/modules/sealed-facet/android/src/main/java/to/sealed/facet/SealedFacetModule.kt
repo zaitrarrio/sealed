@@ -5,7 +5,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.typedarray.Uint8Array
 
-private const val ABI_VERSION = 4
+private const val ABI_VERSION = 5
 
 /**
  * Sealed native grid decoder (ADR-0023): the Rust `sealed-facet` crate behind its C ABI, reached through the JNI
@@ -60,6 +60,12 @@ class SealedFacetModule : Module() {
     Function("setApriltag") { handle: Int, enabled: Int ->
       val dec = decoders[handle] ?: return@Function
       Native.setApriltag(dec, enabled)
+    }
+
+    /** Negotiated FEC level for codec-v4 streams (ABI 5): 0, 1 or 2 (parity 32/48/64). */
+    Function("setFec") { handle: Int, level: Int ->
+      val dec = decoders[handle] ?: return@Function
+      Native.setFec(dec, level)
     }
 
     OnDestroy {

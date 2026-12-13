@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::calibrate::{ChannelCalibration, WHITE_EXCESS, correct_features, set_source};
-use crate::demod_lda::{LdaDemod, cell_centres, lda_colour_log_prior, lda_ideal};
+use crate::demod_lda::{LdaDemod, cell_centres, lda_colour_log_prior, lda_ideal_fill};
 use crate::equalize::detect_from_stats;
 use crate::glyphs::mean_fill;
 use crate::grid::{
@@ -30,7 +30,7 @@ use crate::header::{
     FrameHeader, HEADER_BITS, HEADER_BYTES, decode_header_strip, header_crc_matches, js_min,
     parse_frame_header,
 };
-use crate::layout::{CellKind, GridLayout, cells_of_byte, cells_to_stream};
+use crate::layout::{CellKind, GridLayout, cell_value_to_picture, cells_of_byte, cells_to_stream, picture_to_cell_value};
 use crate::model::{
     EDGE_CLASSES, ResponseModel, SourceGrid, edge_class, new_source_grid, predict_features,
     predict_features_into, response_model, spread_grams,
@@ -169,7 +169,7 @@ pub fn header_strip_decisions(obs: &Observation) -> StripDecisions {
     let n = layout.n;
     let mut src = base_source(layout, &obs.centroids);
     let mean_color = mean_of(&obs.centroids);
-    let fill_mean = mean_fill(obs.centroids.len() / 3);
+    let fill_mean = if layout.shape_bits == 0 { 1.0 } else { mean_fill(obs.centroids.len() / 3) };
     for c in 0..n * n {
         if layout.kind[c] == CellKind::Data as u8 {
             set_mean_source(&mut src, c, fill_mean, &mean_color);
@@ -323,7 +323,7 @@ impl DataDecodeResult {
 /// Edge class index (cy · EDGE_CLASSES + cx) of every grid cell, built once per tier (a layout whose size
 /// disagrees with its tier's is computed afresh).
 fn cell_classes(layout: &GridLayout) -> Cow<'static, [u8]> {
-    static CACHE: [OnceLock<Vec<u8>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static CACHE: [OnceLock<Vec<u8>>; 6] = [const { OnceLock::new() }; 6];
     let n = layout.n;
     let build = || {
         let mut c = vec![0u8; n * n];
@@ -334,7 +334,7 @@ fn cell_classes(layout: &GridLayout) -> Cow<'static, [u8]> {
         }
         c
     };
-    let cached = CACHE[layout.tier as usize - 1].get_or_init(build);
+    let cached = CACHE[layout.tier.slot()].get_or_init(build);
     if cached.len() == n * n {
         Cow::Borrowed(cached.as_slice())
     } else {
@@ -471,7 +471,7 @@ pub fn decode_data_demod(
         if set_source(
             &mut src,
             cell as usize,
-            pad[p - used] as i16,
+            cell_value_to_picture(layout, pad[p - used]),
             &obs.centroids,
         )
         .is_err()
@@ -504,14 +504,15 @@ pub fn decode_data_demod(
     } else {
         None
     };
+    let lda_fill = if layout.shape_bits == 0 { Some(1.0f32) } else { None };
     let ideal = if lda_active {
-        Some(lda_ideal(&palette_excess(h.tier)))
+        Some(lda_ideal_fill(&palette_excess(h.tier), lda_fill))
     } else {
         None
     };
     let lda_class = match (&centres, &ideal, demod.as_ref()) {
         (Some(centres), Some(ideal), Some(d)) if d.kind == DemodKind::Lda => {
-            Some(d.lda.classify(centres, n, &obs.centroids, ideal))
+            Some(d.lda.classify_fill(centres, n, &obs.centroids, ideal, lda_fill))
         }
         _ => None,
     };
@@ -570,7 +571,7 @@ pub fn decode_data_demod(
                                   max_failures: Option<usize>|
              -> Option<StreamDecodeResult> {
                 for (i, &p) in positions.iter().enumerate() {
-                    sym_r[p] = a_sym[i];
+                    sym_r[p] = picture_to_cell_value(layout, a_sym[i]);
                     margin_r[p] = a_margin[i];
                 }
                 let (stream, conf) =
@@ -611,6 +612,7 @@ pub fn decode_data_demod(
                     } else {
                         Some(&lda_log_prior)
                     },
+                    color_only: layout.shape_bits == 0,
                 },
                 &VampOptions {
                     iterations: VAMP_ITERATIONS,
@@ -643,9 +645,9 @@ pub fn decode_data_demod(
                         if !cell_from_decoded_codewords(p, layout, &result.ok) {
                             continue;
                         }
-                        labels[order[p] as usize] = sym[p] >> 4;
+                        labels[order[p] as usize] = if layout.shape_bits == 0 { sym[p] } else { sym[p] >> 4 };
                     }
-                    d.lda.learn(centres, n, &labels, &obs.centroids, ideal);
+                    d.lda.learn_fill(centres, n, &labels, &obs.centroids, ideal, lda_fill);
                 }
             }
             payload = Some(p);
@@ -692,7 +694,7 @@ pub fn decode_data_demod(
             }
             known[p] = 1;
             sym[p] = cells_now[p];
-            if set_source(&mut src, order[p] as usize, sym[p] as i16, &obs.centroids).is_err() {
+            if set_source(&mut src, order[p] as usize, cell_value_to_picture(layout, sym[p]), &obs.centroids).is_err() {
                 return DataDecodeResult::FAILED;
             }
             gained += 1;
@@ -743,8 +745,9 @@ fn decode_from_stats(
     let entry_classes: Vec<u8> = (0..used)
         .map(|p| classes[layout.data_order[p] as usize])
         .collect();
-    let d = detect_from_stats(&stats.b, &stats.m, &entry_classes, centroids)?;
-    let (stream, conf) = cells_to_stream_with_conf(layout, &d.sym, &d.margin);
+    let d = detect_from_stats(&stats.b, &stats.m, &entry_classes, centroids, layout.shape_bits == 0)?;
+    let sym: Vec<u8> = d.sym.iter().map(|&v| picture_to_cell_value(layout, v)).collect();
+    let (stream, conf) = cells_to_stream_with_conf(layout, &sym, &d.margin);
     decode_stream(layout, &stream, mask, &conf, None, None, None, crc_check)
 }
 

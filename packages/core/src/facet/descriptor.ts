@@ -10,10 +10,10 @@
  * Field 6 (the Envelope's header ∥ sealed manifest) is included only when it fits in the frame; receivers
  * always also get it from the Envelope itself.
  */
-import { asMap, decodeCbor, encodeCbor, getBytes, getOptBytes, getOptText, getUint, type CborValue } from "../cbor";
+import { asMap, decodeCbor, encodeCbor, getBytes, getOptBytes, getOptText, getOptUint, getUint, type CborValue } from "../cbor";
 import { decodeOti } from "../fec/index";
-import type { StreamDescriptor, Tier } from "./types";
-import { isTier } from "./tiers";
+import type { FecLevel, StreamDescriptor, Tier } from "./types";
+import { isFecLevel, isTier } from "./tiers";
 import { Xorshift32, seedFrom } from "./random";
 
 const CEK_BYTES = 32;
@@ -31,6 +31,7 @@ function cborFields(d: StreamDescriptor, includeManifest: boolean): Record<strin
     10: d.publisherSigningKey,
     11: d.manifestDigest,
     12: d.senderLabel,
+    13: d.fecLevel,
   };
 }
 
@@ -83,6 +84,8 @@ export function decodeDescriptorPayload(payload: Uint8Array): StreamDescriptor |
     if (md) d.manifestDigest = md.slice();
     const label = getOptText(m, 12, "descriptor");
     if (label !== undefined) d.senderLabel = label;
+    const fec = getOptUint(m, 13, "descriptor");
+    if (isFecLevel(fec)) d.fecLevel = fec as FecLevel;
     return d;
   } catch {
     return null;

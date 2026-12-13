@@ -17,7 +17,19 @@ export type ParsedCode =
   | { kind: "claim"; origin: string; transferId: Uint8Array; claimSecret: Uint8Array }
   | { kind: "pair"; origin: string; fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string }
   | { kind: "add-device"; origin: string; agreementPublicKey: Uint8Array; signingPublicKey: Uint8Array; nonce: Uint8Array; label: string; protection: KeyProtection; cosig: Uint8Array }
-  | { kind: "reverse-key"; origin: string; receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag: boolean };
+  | {
+      kind: "reverse-key";
+      origin: string;
+      receiverPublicKey: Uint8Array;
+      nonce: Uint8Array;
+      tier: number;
+      label: string;
+      apriltag: boolean;
+      /** Advertised codec-v4 FEC level (field 6); null when the receiver did not advertise v4. */
+      fecLevel: number | null;
+      /** Advertised palette capability mask (field 7: Mono=1, Quad=2, Octal=4); 0 when not advertised. */
+      paletteMask: number;
+    };
 
 export class CodeError extends Error {
   constructor(message: string) {
@@ -68,10 +80,19 @@ export function addDeviceCode(origin: string, p: { agreementPublicKey: Uint8Arra
   return `${trimOrigin(origin)}/d#${toB64url(body)}`;
 }
 
-export function reverseKeyCode(origin: string, p: { receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag?: boolean }): string {
-  // Field 5 (AprilTag v3 advertisement, Phase 4) is omitted when false, so codes from receivers without the
-  // experiment are byte-identical to before.
-  const body = encodeCbor({ 1: compress(p.receiverPublicKey), 2: p.nonce, 3: p.tier, 4: p.label.slice(0, 40), ...(p.apriltag ? { 5: 1 } : {}) });
+export function reverseKeyCode(origin: string, p: { receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag?: boolean; fecLevel?: number; paletteMask?: number }): string {
+  // Field 5 (AprilTag v3 advertisement) is omitted when false; fields 6/7 (codec-v4 FEC level /
+  // palette mask) are omitted when not advertised, so codes from older receivers are byte-identical
+  // to before, and older senders ignore the unknown fields and fall back to v2/FEC-1 cleanly.
+  const body = encodeCbor({
+    1: compress(p.receiverPublicKey),
+    2: p.nonce,
+    3: p.tier,
+    4: p.label.slice(0, 40),
+    ...(p.apriltag ? { 5: 1 } : {}),
+    ...(p.fecLevel !== undefined ? { 6: p.fecLevel } : {}),
+    ...(p.paletteMask ? { 7: p.paletteMask } : {}),
+  });
   return `${trimOrigin(origin)}/k#${toB64url(body)}`;
 }
 
@@ -129,7 +150,17 @@ function parseAnyOrigin(text: string): ParsedCode {
         };
       }
       case "/k":
-        return { kind: "reverse-key", origin, receiverPublicKey: decompress(getBytes(m, 1, "reverse-key", 33)), nonce: getBytes(m, 2, "reverse-key", 16), tier: getUint(m, 3, "reverse-key"), label: getText(m, 4, "reverse-key"), apriltag: getOptUint(m, 5, "reverse-key") === 1 };
+        return {
+          kind: "reverse-key",
+          origin,
+          receiverPublicKey: decompress(getBytes(m, 1, "reverse-key", 33)),
+          nonce: getBytes(m, 2, "reverse-key", 16),
+          tier: getUint(m, 3, "reverse-key"),
+          label: getText(m, 4, "reverse-key"),
+          apriltag: getOptUint(m, 5, "reverse-key") === 1,
+          fecLevel: getOptUint(m, 6, "reverse-key") ?? null,
+          paletteMask: getOptUint(m, 7, "reverse-key") ?? 0,
+        };
       default:
         throw new CodeError("unknown code type");
     }

@@ -5,7 +5,11 @@
  *   byte 0      magic 0xF (high nibble) ∥ codec version (low nibble: 1 = corner anchors only,
  *               2 = corner anchors + mid-edge lock anchors, ADR-0025; 3 = v2 layout with the four
  *               8 × 8 corner zones painted as tag36h11 AprilTags, Phase 4 experiment; T0 QR frames stay at 1)
- *   byte 1      tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop flag (bit 1) ∥ signed flag (bit 0)
+ *   byte 1      v1–v3: tier (bits 7–5) ∥ frame type (bits 4–2) ∥ loop (bit 1) ∥ signed (bit 0)
+ *               v4:    tier (bits 7–4) ∥ frame type (bits 3–2) ∥ loop (bit 1) ∥ signed (bit 0)
+ *               (v4 widens tier to 4 bits for Mono/Quad/Octal tiers 6–8; only 4 frame types exist,
+ *               so the type field narrows 3→2 bits. v1–v3 byte layout is unchanged, and a v1–v3
+ *               receiver rejects v4 by the version nibble before ever reading byte 1.)
  *   bytes 2–5   stream_id
  *   byte 6      SBN
  *   bytes 7–9   ESI (big-endian)
@@ -34,6 +38,14 @@ export const LEGACY_CODEC_VERSION = 1;
  * misdecoding them.
  */
 export const APRILTAG_CODEC_VERSION = 3;
+/**
+ * Codec version 4 (sealed-tauri Quad/FEC port): v2 geometry (120/152 grids, mid-edge lock anchors,
+ * concentric corner anchors — the sealed tracker stays default) with the widened byte-1 layout above.
+ * Required for palette tiers 6–8 (Mono/Quad/Octal, colour-only) and for negotiated FEC levels other
+ * than FEC-1 (parity 32/64 instead of 48). A v1/v2/v3 receiver rejects v4 frames by this nibble,
+ * cleanly, never silently misdecoding them; a v4 receiver decodes v1–v3 unchanged.
+ */
+export const QUAD_FEC_CODEC_VERSION = 4;
 const MAGIC = 0xf;
 /** Payload bytes covered by the CRC. */
 export const CRC_PAYLOAD_BYTES = 64;
@@ -41,7 +53,7 @@ export const CRC_PAYLOAD_BYTES = 64;
 const FRAME_TYPES: readonly FrameType[] = ["calibration", "descriptor", "data", "end"];
 
 export interface FrameHeader {
-  /** Codec version from the header (1, 2 or 3); the grid size must agree with it — for 120/152 grids the nibble, not the size, decides between v2 and v3. */
+  /** Codec version from the header (1–4); the grid size must agree with it — for 120/152 grids the nibble, not the size, decides between v2, v3 and v4. */
   version: number;
   tier: Tier;
   type: FrameType;
@@ -79,11 +91,16 @@ export function encodeFrameHeader(h: Omit<FrameHeader, "version">, payload: Uint
   if (h.streamId.length !== 4) throw new RangeError("stream_id must be 4 bytes");
   if (!Number.isInteger(h.sbn) || h.sbn < 0 || h.sbn > 0xff) throw new RangeError("SBN out of range");
   if (!Number.isInteger(h.esi) || h.esi < 0 || h.esi > 0xffffff) throw new RangeError("ESI out of range");
-  if (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION && version !== APRILTAG_CODEC_VERSION) throw new RangeError(`unknown codec version ${version}`);
+  if (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION && version !== APRILTAG_CODEC_VERSION && version !== QUAD_FEC_CODEC_VERSION) throw new RangeError(`unknown codec version ${version}`);
+  if (!isTier(h.tier)) throw new RangeError(`unknown tier ${String(h.tier)}`);
+  if (version !== QUAD_FEC_CODEC_VERSION && h.tier > 5) throw new RangeError(`tier ${h.tier} requires codec v4`);
   const t = FRAME_TYPES.indexOf(h.type);
   const out = new Uint8Array(HEADER_BYTES);
   out[0] = (MAGIC << 4) | version;
-  out[1] = (h.tier << 5) | (t << 2) | (h.loop ? 2 : 0) | (h.signed ? 1 : 0);
+  out[1] =
+    version === QUAD_FEC_CODEC_VERSION
+      ? (h.tier << 4) | (t << 2) | (h.loop ? 2 : 0) | (h.signed ? 1 : 0)
+      : (h.tier << 5) | (t << 2) | (h.loop ? 2 : 0) | (h.signed ? 1 : 0);
   out.set(h.streamId, 2);
   out[6] = h.sbn;
   out[7] = (h.esi >>> 16) & 0xff;
@@ -97,19 +114,25 @@ export function encodeFrameHeader(h: Omit<FrameHeader, "version">, payload: Uint
 
 /**
  * Parse the header fields (magic, version, tier and type checked; CRC not checked). Null if malformed.
- * Versions 1, 2 and 3 are all accepted by the parser: a v2 receiver decodes v1 frames, a v3-capable receiver
- * decodes v3 frames, and a receiver that does not offer a version rejects its frames by the version check in
- * `decodeGrid` (version mismatch) instead of silently misdecoding them.
+ * Versions 1–4 are all accepted by the parser: a v2 receiver decodes v1 frames, a v3-capable receiver
+ * decodes v3 frames, a v4 receiver decodes palette/FEC frames, and a receiver that does not offer a
+ * version rejects its frames by the version check in `decodeGrid` (version mismatch) instead of
+ * silently misdecoding them. Palette tiers 6–8 are only valid under v4.
  */
 export function parseFrameHeader(b: Uint8Array): FrameHeader | null {
   if (b.length < HEADER_BYTES) return null;
   const b0 = b[0] as number;
   const b1 = b[1] as number;
   const version = b0 & 0xf;
-  if (b0 >> 4 !== MAGIC || (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION && version !== APRILTAG_CODEC_VERSION)) return null;
-  const tier = b1 >> 5;
-  const type = FRAME_TYPES[(b1 >> 2) & 7];
+  if (
+    b0 >> 4 !== MAGIC ||
+    (version !== CODEC_VERSION && version !== LEGACY_CODEC_VERSION && version !== APRILTAG_CODEC_VERSION && version !== QUAD_FEC_CODEC_VERSION)
+  )
+    return null;
+  const tier = version === QUAD_FEC_CODEC_VERSION ? b1 >> 4 : b1 >> 5;
+  const type = FRAME_TYPES[version === QUAD_FEC_CODEC_VERSION ? (b1 >> 2) & 3 : (b1 >> 2) & 7];
   if (!isTier(tier) || !type) return null;
+  if (version !== QUAD_FEC_CODEC_VERSION && tier > 5) return null;
   return {
     version,
     tier,

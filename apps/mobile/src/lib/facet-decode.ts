@@ -18,6 +18,7 @@ import {
   type CapabilityMeasurement,
   type DemodKind,
   type DeviceKeys,
+  type FecLevel,
   type ExtractSink,
   type FileEntry,
   type LdaMode,
@@ -67,6 +68,12 @@ export interface DecodeSessionOptions {
   ldaMode?: LdaMode;
   /** AprilTag tracking experiment (Phase 4, opt-in, default off). */
   apriltag?: boolean;
+  /**
+   * Negotiated FEC level for codec-v4 grid/palette streams (Mono/Quad/Octal, or T1–T3 at FEC-0/2).
+   * Default FEC-1 (parity 48, the historical level). The native decoder is set separately by
+   * OpticalCapture (setFec), mirroring demod/apriltag.
+   */
+  fecLevel?: FecLevel;
 }
 
 export class FacetDecodeSession {
@@ -82,7 +89,13 @@ export class FacetDecodeSession {
       ...(opts.demod ? { demod: opts.demod } : {}),
       ...(opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
       ...(opts.apriltag !== undefined ? { apriltag: opts.apriltag } : {}),
+      ...(opts.fecLevel !== undefined ? { fecLevel: opts.fecLevel } : {}),
     });
+  }
+
+  /** FEC level for codec-v4 streams; takes effect on the next frame (JavaScript receiver). */
+  setFecLevel(level: FecLevel): void {
+    this.receiver.setFecLevel(level);
   }
 
   get finished(): boolean {
@@ -94,6 +107,7 @@ export class FacetDecodeSession {
       ...(this.opts.demod ? { demod: this.opts.demod } : {}),
       ...(this.opts.ldaMode ? { ldaMode: this.opts.ldaMode } : {}),
       ...(this.opts.apriltag !== undefined ? { apriltag: this.opts.apriltag } : {}),
+      ...(this.opts.fecLevel !== undefined ? { fecLevel: this.opts.fecLevel } : {}),
     });
     this.learned = new LearnedTransferReceiver();
     this.framesSeen = 0;

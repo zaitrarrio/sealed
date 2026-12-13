@@ -27,15 +27,15 @@ use crate::detect::{
 };
 use crate::grid::calibration_picture;
 use crate::header::{
-    APRILTAG_CODEC_VERSION, FrameHeader, HEADER_BYTES, header_crc_matches,
+    APRILTAG_CODEC_VERSION, FrameHeader, HEADER_BYTES, QUAD_FEC_CODEC_VERSION, header_crc_matches,
 };
-use crate::layout::{grid_layout_tagged, grid_tier_for_size};
+use crate::layout::{grid_layout_fec, grid_tier_for_size};
 use crate::palette::palette_excess;
 use crate::refine::{anchor_points, refine_homography};
 use crate::tracking::{TrackSource, TrackingState, ZERO_TILE_LIMIT};
 use crate::types::{
-    FrameType, GridTier, Homography, LumaPlane, ReceiveMetrics, ReceiveStageTimes, RgbaImage,
-    grid_version_for_size,
+    DEFAULT_FEC_LEVEL, FrameType, GridTier, Homography, LumaPlane, ReceiveMetrics,
+    ReceiveStageTimes, RgbaImage, grid_version_for_size,
 };
 
 const MAX_FUSION: usize = 48;
@@ -96,7 +96,8 @@ fn lap(start: Option<Instant>, slot: Option<&mut f64>) {
 }
 
 pub struct GridDecoder {
-    allowed: u8,
+    allowed: u16,
+    fec_level: u8,
     timing: Option<StageTimes>,
     detector: GridDetector,
     stream_id: Option<[u8; 4]>,
@@ -129,14 +130,15 @@ pub struct GridDecoder {
 }
 
 impl GridDecoder {
-    /// `tiers_mask` has bit t set for each allowed grid tier (1..=4); none set → `None`.
-    pub fn new(tiers_mask: u8) -> Option<Self> {
-        let allowed = tiers_mask & 0b11110;
+    /// `tiers_mask` has bit t set for each allowed grid tier (1..=4, 6..=8); none set → `None`.
+    pub fn new(tiers_mask: u16) -> Option<Self> {
+        let allowed = tiers_mask & 0x1de; // bits 1–4 (grid/patch) and 6–8 (Mono/Quad/Octal)
         if allowed == 0 {
             return None;
         }
         Some(Self {
             allowed,
+            fec_level: DEFAULT_FEC_LEVEL,
             timing: None,
             detector: GridDetector::new(),
             stream_id: None,
@@ -175,11 +177,21 @@ impl GridDecoder {
     }
 
     fn allows(&self, t: GridTier) -> bool {
-        self.allowed & (1 << t as u8) != 0
+        self.allowed & (1u16 << t as u8) != 0
     }
 
     fn allows_tier4(&self) -> bool {
-        self.allowed & (1 << 4) != 0
+        self.allowed & (1u16 << 4) != 0
+    }
+
+    /// Negotiated FEC level for codec-v4 streams (ABI 5); takes effect on the next frame.
+    pub fn set_fec(&mut self, level: u8) {
+        if level <= 2 {
+            self.fec_level = level;
+        }
+    }
+    pub fn fec_level(&self) -> u8 {
+        self.fec_level
     }
 
     /// Frames decoded by the last `push`: header ∥ payload (payload empty for a calibration frame).
@@ -556,7 +568,7 @@ impl GridDecoder {
             .calibration
             .get(&tier)
             .map_or(DEFAULT_SIGMA, |c| c.channel.sigma);
-        let pts = anchor_points(grid_layout_tagged(tier, version, tag_code), sigma);
+        let pts = anchor_points(grid_layout_fec(tier, version, tag_code, self.fec_level), sigma);
         match refine_homography(luma, coarse, &pts) {
             Some(r) if r.rms < MAX_REFINE_RMS => r.h,
             _ => *coarse,
@@ -577,7 +589,7 @@ impl GridDecoder {
                 centroids: c.centroids.clone(),
             });
         }
-        let layout = grid_layout_tagged(tier, version, tag_code);
+        let layout = grid_layout_fec(tier, version, tag_code, self.fec_level);
         let fallback = anchor_calibration(img, h, layout, &default_calibration())?;
         Some(Calibration {
             channel: fallback,
@@ -616,7 +628,7 @@ impl GridDecoder {
         let Some(probe) = observe(
             img,
             h,
-            grid_layout_tagged(probe_tier, version, tag_code),
+            grid_layout_fec(probe_tier, version, tag_code, self.fec_level),
             &probe_cal.channel,
             &probe_cal.centroids,
         ) else {
@@ -631,7 +643,14 @@ impl GridDecoder {
         let candidates: Vec<HeaderCandidate> = decode_headers(&probe)
             .into_iter()
             .filter(|c| {
-                grid_version_for_size(n, Some(c.header.version)) == Some(version)
+                let hv = c.header.version;
+                let version_ok = if version == APRILTAG_CODEC_VERSION {
+                    hv == APRILTAG_CODEC_VERSION
+                } else {
+                    hv == version || (version == 2 && hv == QUAD_FEC_CODEC_VERSION)
+                };
+                version_ok
+                    && grid_version_for_size(n, Some(hv)) == Some(hv)
                     && GridTier::from_u8(c.header.tier).is_some_and(|t| tiers.contains(&t))
                     && self.stream_matches(&c.header)
             })
@@ -642,13 +661,13 @@ impl GridDecoder {
             let Some(tier) = GridTier::from_u8(cand.header.tier) else {
                 continue;
             };
-            let layout = grid_layout_tagged(tier, version, tag_code);
+            let layout = grid_layout_fec(tier, cand.header.version, tag_code, self.fec_level);
             if layout.n != n {
                 continue;
             }
             if cand.header.r#type == FrameType::Calibration {
                 let t = clock(self.timed());
-                let ok = self.calibrate(img, h, tier, &cand, version, tag_code);
+                let ok = self.calibrate(img, h, tier, &cand, cand.header.version, tag_code);
                 lap(t, self.timing.as_mut().map(|s| &mut s.calibrate));
                 if ok {
                     accepted += 1;
@@ -656,11 +675,11 @@ impl GridDecoder {
                 continue;
             }
             let (obs, owned);
-            if tier == probe_tier {
+            if std::ptr::eq(layout, probe.layout) {
                 obs = &probe;
             } else {
                 let t = clock(self.timed());
-                let Some(cal) = self.calib_for(tier, img, h, version, tag_code) else {
+                let Some(cal) = self.calib_for(tier, img, h, cand.header.version, tag_code) else {
                     continue;
                 };
                 let Some(o) = observe(img, h, layout, &cal.channel, &cal.centroids) else {
@@ -742,7 +761,7 @@ impl GridDecoder {
             self.note_crc_failure();
             return false;
         }
-        let layout = grid_layout_tagged(tier, version, tag_code);
+        let layout = grid_layout_fec(tier, version, tag_code, self.fec_level);
         let Some(pic) = calibration_picture(layout, &cand.bytes) else {
             return false;
         };

@@ -84,10 +84,10 @@ export function cellNeighbours(centres: Float32Array, n: number, c: number): Flo
   return out;
 }
 
-/** Expected per-cell mean of colour k: fitted centroid × mean glyph fill. */
-export function ldaRefs(centroids: Float32Array): Float32Array {
+/** Expected per-cell mean of colour k: fitted centroid × expected fill (mean glyph fill, or 1 for colour-only palette tiers). */
+export function ldaRefs(centroids: Float32Array, fill?: number): Float32Array {
   const k = centroids.length / 3;
-  const f = meanFill(k);
+  const f = fill ?? meanFill(k);
   const out = new Float32Array(k * 3);
   for (let i = 0; i < k * 3; i++) out[i] = (centroids[i] as number) * f;
   return out;
@@ -186,9 +186,9 @@ export class LdaDemod {
    * domain); `ideal` are the nominal palette excesses × mean fill (same layout). Before learning,
    * class means are the corrected refs; after `ready`, the learned means + Mahalanobis metric.
    */
-  classify(centres: Float32Array, n: number, centroids: Float32Array, ideal: Float32Array): LdaClassification {
+  classify(centres: Float32Array, n: number, centroids: Float32Array, ideal: Float32Array, fill?: number): LdaClassification {
     const p = centroids.length / 3;
-    const refs = ldaRefs(centroids);
+    const refs = ldaRefs(centroids, fill);
     const classMeans: Float32Array = new Float32Array(p * 3);
     if (this._ready) {
       for (let i = 0; i < p * 3; i++) classMeans[i] = this.means[i] as number;
@@ -247,10 +247,10 @@ export class LdaDemod {
    * from labelled equalised samples, plus a least-squares ISI residual fit (exponential blend α = 0.2).
    * `labels` is per grid cell, 255 = unknown. Call only with RS-passing codewords.
    */
-  learn(centres: Float32Array, n: number, labels: Uint8Array, centroids: Float32Array, ideal: Float32Array): void {
+  learn(centres: Float32Array, n: number, labels: Uint8Array, centroids: Float32Array, ideal: Float32Array, fill?: number): void {
     const p = centroids.length / 3;
     if (labels.length !== n * n) return;
-    const refs = ldaRefs(centroids);
+    const refs = ldaRefs(centroids, fill);
     const isiNum = new Float64Array(3 * NEIGH);
     const isiDen = new Float64Array(3 * NEIGH).fill(1e-3);
     for (let c = 0; c < n * n; c++) {
@@ -320,10 +320,10 @@ export function ldaColourLogPrior(colour: number, reliability: number, k: number
   return out;
 }
 
-/** Nominal per-cell means for a tier: palette excess × mean glyph fill (the LDA `ideal`). */
+/** Nominal per-cell means for a tier: palette excess × expected fill (the LDA `ideal`); colour-only tiers fill the whole cell. */
 export function ldaIdeal(tier: GridTier): Float32Array {
   const excess = paletteExcess(tier);
-  const f = meanFill(excess.length / 3);
+  const f = tier === 6 || tier === 7 || tier === 8 ? 1 : meanFill(excess.length / 3);
   const out = new Float32Array(excess.length);
   for (let i = 0; i < excess.length; i++) out[i] = (excess[i] as number) * f;
   return out;

@@ -3,6 +3,7 @@ import { describeQrStream, opticalModemSetting, prepareBroadcastStream, qrStream
 import { useMemo, useState } from "react";
 import { FacetStream } from "../../src/components/FacetStream";
 import { OpticalModemField } from "../../src/components/optical-modem-field";
+import { FecField, PaletteField, streamLabel, useFecLevel, type PaletteChoice } from "../../src/components/fec-field";
 import { FilePicker } from "../../src/components/FilePicker";
 import { SendModePicker } from "../../src/components/send-mode-picker";
 import { toEnvelopeInputs } from "../../src/lib/files";
@@ -20,9 +21,11 @@ export default function BroadcastSend() {
   const [error, setError] = useState<string | null>(null);
   const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
   const modem = opticalModemSetting(s.settings.opticalModem);
+  const [palette, setPalette] = useState<PaletteChoice>("auto");
+  const [fecLevel, setFecLevel] = useFecLevel();
 
   if (sender) {
-    const caption = sender.tier === 5 ? "broadcast · T5 learned · 64-byte symbols" : `broadcast · ${describeQrStream(qrStream)}`;
+    const caption = sender.tier === 5 ? "broadcast · T5 learned · 64-byte symbols" : sender.tier === 0 ? `broadcast · ${describeQrStream(qrStream)}` : `broadcast · ${streamLabel(sender.tier, fecLevel)}`;
     return (
       <Screen padded={false}>
         <FacetStream sender={sender} codesPerScreen={sender.tier === 0 ? qrStream.codesPerScreen : 1} caption={caption} onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
@@ -39,6 +42,11 @@ export default function BroadcastSend() {
         <P>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</P>
       </Card>
       <OpticalModemField />
+      <PaletteField value={palette} onChange={setPalette} />
+      {palette !== "auto" ? <P tone="subtle">Palette mode overrides the screen modem above for this broadcast.</P> : null}
+      {palette !== "auto" ? (
+        <FecField value={fecLevel} onChange={setFecLevel} hint="Broadcast has no negotiation: every receiver must be set to this same FEC level to read a palette stream." />
+      ) : null}
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <Toggle label="Sign as me" detail="Receivers who paired with you see “Signed by” your name." value={sign && s.active} onChange={(v) => setSign(v && s.active)} />
       <Toggle label="I understand anyone in view can receive these files" value={acknowledged} onChange={setAcknowledged} testID="broadcast-ack" />
@@ -53,7 +61,7 @@ export default function BroadcastSend() {
           setBusy(true);
           setError(null);
           const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: modem === "t5" ? 5 : 0, ...(modem === "qr" ? { qr: qrStream } : {}) })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: palette !== "auto" ? (Number(palette) as 6 | 7 | 8) : modem === "t5" ? 5 : 0, ...(palette === "auto" && modem === "qr" ? { qr: qrStream } : {}), fecLevel })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

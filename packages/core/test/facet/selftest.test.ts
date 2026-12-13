@@ -25,10 +25,18 @@ const wasmPath = resolve(__dirname, "../../wasm/sealed_facet.wasm");
 const noYield = () => Promise.resolve();
 
 describe("expandSelfTestMatrix", () => {
-  it("defaults to every tier, sealed demod, single code, v2", () => {
+  it("defaults to every tier incl. Mono/Quad/Octal, sealed demod, single code, FEC-1", () => {
     const rows = expandSelfTestMatrix(DEFAULT_SELFTEST_CONFIG);
-    expect(rows.map((r) => r.tier)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(rows.every((r) => !r.dual && !r.apriltag && r.demod === "sealed")).toBe(true);
+    expect(rows.map((r) => r.tier)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(rows.every((r) => !r.dual && !r.apriltag && r.demod === "sealed" && r.fecLevel === 1)).toBe(true);
+    expect(rows.find((r) => r.tier === 7)?.label).toContain("Quad");
+    expect(rows.find((r) => r.tier === 7)?.label).toContain("FEC-1 (parity 48)");
+  });
+
+  it("expands palette × FEC combos when fecLevels are selected", () => {
+    const rows = expandSelfTestMatrix({ ...DEFAULT_SELFTEST_CONFIG, tiers: [6, 7, 8], fecLevels: [0, 1, 2] });
+    expect(rows).toHaveLength(9);
+    expect(rows.filter((r) => r.tier === 7).map((r) => r.fecLevel)).toEqual([0, 1, 2]);
   });
 
   it("caps T0/T4/T5 payloads and says so; grid tiers take the selected payload", () => {
@@ -45,16 +53,17 @@ describe("expandSelfTestMatrix", () => {
 
   it("opt-ins add labelled rows for grid tiers only, without cross-multiplying", () => {
     const rows = expandSelfTestMatrix({ ...DEFAULT_SELFTEST_CONFIG, dual: true, apriltag: true, lda: true });
-    expect(rows).toHaveLength(6 + 3 + 3 + 3);
-    expect(rows.filter((r) => r.dual).map((r) => r.tier)).toEqual([1, 2, 3]);
+    expect(rows).toHaveLength(9 + 6 + 3 + 6);
+    expect(rows.filter((r) => r.dual).map((r) => r.tier)).toEqual([1, 2, 3, 6, 7, 8]);
+    expect(rows.filter((r) => r.apriltag).map((r) => r.tier)).toEqual([1, 2, 3]);
     expect(rows.filter((r) => r.apriltag).every((r) => r.label.includes("experimental"))).toBe(true);
-    expect(rows.filter((r) => r.demod === "lda")).toHaveLength(3);
+    expect(rows.filter((r) => r.demod === "lda")).toHaveLength(6);
     expect(rows.some((r) => r.dual && r.apriltag)).toBe(false);
   });
 
   it("respects a tier subset and deduplicates", () => {
     const rows = expandSelfTestMatrix({ ...DEFAULT_SELFTEST_CONFIG, tiers: [3, 1, 1], dual: true });
-    expect(rows.map((r) => r.id)).toEqual(["t1", "t3", "t1-dual", "t3-dual"]);
+    expect(rows.map((r) => r.id)).toEqual(["t1-fec1", "t3-fec1", "t1-fec1-dual", "t3-fec1-dual"]);
   });
 });
 
@@ -133,7 +142,7 @@ describe("runSelfTest loopback", () => {
       yieldControl: noYield,
       isCancelled: () => true,
     });
-    expect(report.summary.cancelled).toBe(6);
+    expect(report.summary.cancelled).toBe(9);
     expect(report.tests.every((t) => t.failureReason?.includes("cancelled"))).toBe(true);
   });
 

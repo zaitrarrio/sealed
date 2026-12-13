@@ -68,6 +68,12 @@ export interface Settings {
    * Persisted, default off.
    */
   experimentalApriltagTracking?: boolean;
+  /**
+   * Negotiated inner-FEC level for grid/palette streams (codec v4): 0 = parity 32, 1 = parity 48
+   * (the historical level, and the default when absent), 2 = parity 64. Advertised in the reverse
+   * key code and used by this phone's sender, receiver and benchmark; both sides must match.
+   */
+  fecLevel?: 0 | 1 | 2;
 }
 
 export function defaultDeviceLabel(): string {

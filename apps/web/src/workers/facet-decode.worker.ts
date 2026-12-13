@@ -6,7 +6,7 @@
  * On completion it unwraps (Air-gap) or reads the in-clear key (Broadcast), opens and verifies the Envelope, and
  * posts the files back.
  */
-import { EnvelopeReader, FacetReceiver, LearnedTransferReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, unwrapKey, type DemodKind, type DeviceKeys, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress, type Tier } from "@sealed/core";
+import { EnvelopeReader, FacetReceiver, LearnedTransferReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, parseFecLevel, unwrapKey, type DemodKind, type DeviceKeys, type FecLevel, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress, type Tier } from "@sealed/core";
 import { deviceKeysFromStored } from "../lib/webcrypto-keys";
 import { nativeWasmUrl } from "../lib/native-wasm";
 import type { FromWorker, OpenedFileMessage, ToWorker, WorkerInit } from "./facet-protocol";
@@ -30,10 +30,12 @@ let framesSeen = 0;
  */
 let demod: DemodKind = "sealed";
 let apriltag = false;
+/** Negotiated FEC level from the init message (default FEC-1); see the note on `demod` above. */
+let fecLevel: FecLevel = 1;
 
 /** The JavaScript receiver for the current capture, with the init message's tiers, demod and apriltag. */
 function makeReceiver(tiers: Tier[] | undefined): FacetReceiver {
-  return new FacetReceiver({ ...(tiers ? { tiers } : {}), demod, apriltag });
+  return new FacetReceiver({ ...(tiers ? { tiers } : {}), demod, apriltag, fecLevel });
 }
 
 /**
@@ -58,7 +60,7 @@ function loadNative(): Promise<NativeDecoderFactory | null> {
 async function setupNative(tiers: number[] | undefined): Promise<void> {
   native?.dispose();
   native = null;
-  nativeTiers = (tiers ?? [0, 1, 2, 3]).filter((t) => t >= 1 && t <= 3);
+  nativeTiers = (tiers ?? [0, 1, 2, 3, 6, 7, 8]).filter((t) => (t >= 1 && t <= 3) || (t >= 6 && t <= 8));
   if (nativeTiers.length === 0) return;
   const f = await loadNative();
   if (f) {
@@ -68,6 +70,7 @@ async function setupNative(tiers: number[] | undefined): Promise<void> {
     // JavaScript, so the Settings choice would be silently ignored on the path doing the real work.
     native.setDemod(demod);
     native.setApriltag(apriltag);
+    native.setFec(fecLevel);
     receiver.setGridFromImages(false);
     post({ type: "note", message: `native grid decoder ready for tiers ${nativeTiers.join(",")}` });
   }
@@ -257,6 +260,7 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
       // Only "lda" selects LDA; anything else (including an unknown stored value) stays sealed.
       demod = msg.demod === "lda" ? "lda" : "sealed";
       apriltag = msg.apriltag === true;
+      fecLevel = parseFecLevel(msg.fecLevel);
       receiver = makeReceiver(msg.tiers);
       learned = new LearnedTransferReceiver();
       framesSeen = 0;

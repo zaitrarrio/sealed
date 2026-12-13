@@ -56,3 +56,9 @@ JNIEXPORT void JNICALL Java_to_sealed_facet_Native_setApriltag(JNIEnv *env, jcla
   (void)env; (void)cls;
   facet_decoder_set_apriltag((facet_decoder *)(intptr_t)dec, (uint32_t)enabled);
 }
+
+/* Negotiated FEC level for codec-v4 streams (ABI 5): 0, 1 or 2 (parity 32/48/64). */
+JNIEXPORT void JNICALL Java_to_sealed_facet_Native_setFec(JNIEnv *env, jclass cls, jlong dec, jint level) {
+  (void)env; (void)cls;
+  facet_decoder_set_fec((facet_decoder *)(intptr_t)dec, (uint32_t)level);
+}

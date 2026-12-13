@@ -62,7 +62,7 @@ pub fn glyph_fills(colors: usize) -> &'static [f32; GLYPH_COUNT * 4] {
 }
 
 pub fn glyph_fills_for_tier(tier: u8) -> &'static [f32; GLYPH_COUNT * 4] {
-    glyph_fills(if tier == 1 { 4 } else { 8 })
+    glyph_fills(if tier == 1 || tier == 6 || tier == 7 { 4 } else { 8 })
 }
 
 /// Mean fill over glyphs and quadrants (expected level of an unknown data cell).

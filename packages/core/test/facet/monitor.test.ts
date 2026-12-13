@@ -92,12 +92,13 @@ describe("validateMonitorPatch (allowlist)", () => {
   });
   it("rejects out-of-range values", () => {
     const bad: unknown[] = [
-      { tier: 6 },
+      { tier: 9 },
       { tier: -1 },
       { tier: 1.5 },
       { tiers: [] },
       { tiers: [0, 0] },
-      { tiers: [0, 6] },
+      { tiers: [0, 9] },
+      { fecLevel: 3 },
       { tiers: [1, 2, 3, 4, 5, 0, 1] },
       { qrSymbolSize: 1000 },
       { qrCodesPerScreen: 3 },
@@ -105,6 +106,9 @@ describe("validateMonitorPatch (allowlist)", () => {
       { decoder: "lda" },
     ];
     for (const p of bad) expect(validateMonitorPatch(p).ok).toBe(false);
+    // Palette tiers and FEC levels are valid remote config (codec v4).
+    expect(validateMonitorPatch({ tier: 7, fecLevel: 2 }).ok).toBe(true);
+    expect(validateMonitorPatch({ tiers: [6, 7, 8] }).ok).toBe(true);
   });
   it("rejects empty and non-object patches", () => {
     for (const p of [{}, null, undefined, [], "tier", 3]) expect(validateMonitorPatch(p).ok).toBe(false);

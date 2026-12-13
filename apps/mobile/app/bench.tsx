@@ -17,7 +17,8 @@ import { PixelRatio, Platform, Share, Text, View, useWindowDimensions } from "re
 import { CodeCamera } from "../src/components/CodeCamera";
 import { MonitorTelemetryCard } from "../src/components/MonitorTelemetry";
 import { TorchWatcher } from "../src/components/TorchWatcher";
-import { TorchPlayer, type TorchMessage } from "@sealed/core";
+import { TorchPlayer, isPaletteTier, type TorchMessage } from "@sealed/core";
+import { FecField, PALETTE_OPTIONS, paletteLabel, streamLabel, useFecLevel } from "../src/components/fec-field";
 import type { LockResult } from "../src/lib/camera-lock";
 import { FacetStream } from "../src/components/FacetStream";
 import { PixelCamera, type RawFrame } from "../src/components/PixelCamera";
@@ -28,7 +29,7 @@ import { session, useSession } from "../src/lib/session";
 import { Button, Card, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage, fonts } from "../src/ui/kit";
 
 type Role = "show" | "film" | "selftest";
-type TierChoice = "0" | "1" | "2" | "3" | "4" | "5";
+type TierChoice = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8";
 
 function deviceLine(): string {
   return `${Device.manufacturer ?? ""} ${Device.modelName ?? "phone"} · ${Platform.OS} ${Device.osVersion ?? ""}`.replace(/\s+/g, " ").trim();
@@ -77,9 +78,15 @@ function ShowStream() {
   // tag36h11 corners (v3) and its filming meter locks them with the ported tauri tag tracker. The sealed
   // tracker stays the default; v3 only engages when the filming phone advertised it too.
   const [apriltag, setApriltag] = useState(s.settings.experimentalApriltagTracking ?? false);
+  // FEC level (codec v4), persisted in settings (default FEC-1 = current behaviour). Applies to
+  // T1–T3 and the palette modes Mono/Quad/Octal; the filming phone must match it.
+  const [fecLevel, setFecLevel] = useFecLevel();
   const { width: winW, height: winH } = useWindowDimensions();
   const dpr = PixelRatio.get();
   const gridTier = tier === "1" || tier === "2" || tier === "3" ? (Number(tier) as 1 | 2 | 3) : null;
+  const paletteTier = isPaletteTier(Number(tier) as Tier) ? (Number(tier) as 6 | 7 | 8) : null;
+  // AprilTag v3 cannot combine with palette/FEC v4: at FEC-0/2 (or a palette tier) v4 wins in core.
+  const apriltagBlocked = paletteTier !== null || fecLevel !== 1;
   const dualPath = nativeFacetAvailable() ? "native" : "js";
   const dualGate = gridTier ? dualFeasible(gridTier, Math.floor((winW - 16) * dpr), Math.floor(winH * 0.72 * dpr), dualPath) : { placement: null, why: null as string | null };
   const dualActive = dualCode && dualGate.placement !== null;
@@ -96,10 +103,10 @@ function ShowStream() {
           ? "T5 · Learned Optical Modem (Learned Grid)"
           : stream.tier === 4
             ? "T4 · Monochrome Patch Modem (Baseline)"
-            : `T${stream.tier}`;
+            : streamLabel(stream.tier, stream.fecLevel);
     return (
       <View style={{ gap: 12 }}>
-        <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? Number(codes) : 1} dualCode={dualActive} caption={`bench ${profile}${dualActive ? " · dual-code" : ""}${timingBench ? " · timing" : ""}${apriltag && gridTier ? " · apriltag v3" : ""} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? Number(codes) : 1} dualCode={dualActive} caption={`bench ${profile}${dualActive ? " · dual-code" : ""}${timingBench ? " · timing" : ""}${apriltag && gridTier && !apriltagBlocked ? " · apriltag v3" : ""} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} reduceMotion={s.settings.reduceMotion ?? false} />
         <TorchReadout />
         <P tone="subtle">The stream repeats until you stop it. The filming phone can start at any time.</P>
       </View>
@@ -138,6 +145,7 @@ function ShowStream() {
                 ["1", "T1 grid"],
                 ["2", "T2"],
                 ["3", "T3"],
+                ...PALETTE_OPTIONS.map((o) => [String(o.tier) as TierChoice, o.label] as const),
               ] as const)
         }
       />
@@ -171,11 +179,20 @@ function ShowStream() {
         </>
       ) : (
         <Notice>
-          {nativeFacetAvailable()
-            ? "Grid tiers are decoded by Sealed's native decoder on the filming phone; film one below to measure how fast."
-            : "Grid tiers carry more per frame, but this build decodes them in JavaScript (slow); film one below to measure it first."}
+          {paletteTier !== null
+            ? `${paletteLabel(paletteTier)} is a colour-only palette stream (codec v4, no shape bits). The filming phone must be set to the same FEC level below — the frame header carries the palette tier, not the FEC level.`
+            : nativeFacetAvailable()
+              ? "Grid tiers are decoded by Sealed's native decoder on the filming phone; film one below to measure how fast."
+              : "Grid tiers carry more per frame, but this build decodes them in JavaScript (slow); film one below to measure it first."}
         </Notice>
       )}
+      {gridTier || paletteTier ? (
+        <FecField
+          value={fecLevel}
+          onChange={setFecLevel}
+          hint="Inner error-correction parity per codeword. Higher parity survives more misread cells but carries fewer bytes per frame. The filming phone's FEC level must match this one."
+        />
+      ) : null}
       {gridTier ? (
         <>
           <Toggle
@@ -191,13 +208,17 @@ function ShowStream() {
           <Toggle
             label="AprilTag corners (experimental)"
             detail="Experimental: grid streams paint tag36h11 corners (v3) instead of plain anchor corners, and the filming phone locks them with the ported AprilTag tracker (pose prediction, ROI, 5-frame holdover). The sealed tracker stays the default; v3 only engages when the filming phone advertised it too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real phone."
-            value={apriltag}
+            value={apriltag && !apriltagBlocked}
             onChange={(v) => {
+              if (apriltagBlocked) return;
               setApriltag(v);
               void session.updateSettings({ experimentalApriltagTracking: v });
             }}
             testID="bench-apriltag"
           />
+          {apriltagBlocked && fecLevel !== 1 ? (
+            <P tone="subtle">{`AprilTag v3 cannot combine with FEC v4: at FEC-${fecLevel} the stream is codec v4 and AprilTag corners are not used. Set FEC-1 to re-enable AprilTag.`}</P>
+          ) : null}
           {dualCode && !dualActive ? <Notice>{dualBlockedReason(dualGate.why, gridTier, dualPath)}</Notice> : null}
         </>
       ) : null}
@@ -210,7 +231,7 @@ function ShowStream() {
         onPress={() => {
           setBusy(true);
           setError(null);
-          prepareBenchmarkStream({ size: Number(size), tier: Number(tier) as Tier, apriltag: gridTier ? apriltag : false, ...(tier === "0" ? { qr: { symbolSize: Number(qrSize), holdRefreshes60: Number(hold) } } : {}) })
+          prepareBenchmarkStream({ size: Number(size), tier: Number(tier) as Tier, apriltag: gridTier && !apriltagBlocked ? apriltag : false, ...(gridTier || paletteTier ? { fecLevel } : {}), ...(tier === "0" ? { qr: { symbolSize: Number(qrSize), holdRefreshes60: Number(hold) } } : {}) })
             .then(setStream)
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));
@@ -300,6 +321,9 @@ function FilmStream() {
   const [decoding, setDecoding] = useState(false);
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [offlineCopied, setOfflineCopied] = useState(false);
+  // FEC level (codec v4), persisted (default FEC-1). The header carries the tier — including
+  // Mono/Quad/Octal — but not the FEC level, so Film must be set to match Show by hand.
+  const [fecLevel, setFecLevel] = useFecLevel();
   const [torch, setTorch] = useState(false);
   const player = useMemo(() => new TorchPlayer(setTorch), []);
   useEffect(() => () => player.stop(), [player]);
@@ -332,11 +356,11 @@ function FilmStream() {
 
   const start = () => {
     const demod = s.settings.demod ?? "sealed";
-    const apriltag = s.settings.experimentalApriltagTracking ?? false;
-    meter.current = new BenchmarkMeter({ demod, apriltag });
+    const apriltag = (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1;
+    meter.current = new BenchmarkMeter({ demod, apriltag, fecLevel });
     // Colour-grid and T4 go through the native decoder (ADR-0023). T5 is not a native tier; the meter runs the learned receiver when native returns no frame.
     native.current?.dispose();
-    native.current = path === "pixels" ? createGridDecoder([1, 2, 3, 4]) : null;
+    native.current = path === "pixels" ? createGridDecoder([1, 2, 3, 4, 6, 7, 8]) : null;
     if (native.current) {
       meter.current.useNative(native.current);
       // The demodulator setting reaches the native decoder too (Phase 1b wired the JavaScript receiver
@@ -346,6 +370,9 @@ function FilmStream() {
       // Same for the AprilTag experiment (Phase 4): the native decoder needs the flag too, or a v3 run
       // would measure native-sealed + JS-tag-fallback.
       meter.current.setApriltag(apriltag);
+      // Same for the FEC level: setFecLevel forwards to the native decoder (setFec) as well as the
+      // JavaScript receiver, so a Mono/Quad/Octal or FEC-0/2 stream decodes on the native path.
+      meter.current.setFecLevel(fecLevel);
     }
     setReport(meter.current.report());
     setCopied(false);
@@ -382,7 +409,16 @@ function FilmStream() {
     setDecodeError(null);
     void decodeRecording(recorder.current, {
       demod: replayDemod,
-      ...(nativeFacetAvailable() ? { makeNative: () => createGridDecoder([1, 2, 3, 4]) } : {}),
+      fecLevel,
+      ...(nativeFacetAvailable()
+        ? {
+            makeNative: () => {
+              const d = createGridDecoder([1, 2, 3, 4, 6, 7, 8]);
+              d?.setFec?.(fecLevel);
+              return d;
+            },
+          }
+        : {}),
     })
       .then((r) => {
         setOffline(r);
@@ -432,6 +468,14 @@ function FilmStream() {
       />
       {path === "pixels" ? <P tone="subtle">Film a T5 stream on this path. The learned modem runs in JavaScript; colour-grid and T4 use the native decoder when this phone has it.</P> : null}
       {path === "pixels" ? (
+        <FecField
+          value={fecLevel}
+          onChange={setFecLevel}
+          label="FEC level — must match Show"
+          hint="For Mono/Quad/Octal palette streams and grid streams at FEC-0/2, set this to the same FEC level the showing phone selected. The frame header carries the tier, not the FEC level, so a mismatch will not decode. FEC-1 (parity 48) is the default and matches older streams."
+        />
+      ) : null}
+      {path === "pixels" ? (
         <Toggle
           label="Record frames, decode later"
           detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. Local only: recordings never leave this phone, and no audio is recorded."
@@ -447,13 +491,15 @@ function FilmStream() {
         <Toggle
           label="AprilTag tracking (experimental)"
           detail="Experimental: locks grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the sender must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real phone."
-          value={s.settings.experimentalApriltagTracking ?? false}
+          value={(s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1}
           onChange={(v) => {
+            if (fecLevel !== 1) return;
             void session.updateSettings({ experimentalApriltagTracking: v });
           }}
           testID="bench-apriltag-film"
         />
       ) : null}
+      {path === "pixels" && fecLevel !== 1 ? <P tone="subtle">{`AprilTag v3 cannot combine with palette/FEC v4, so it is off while FEC-${fecLevel} is selected.`}</P> : null}
       {!running ? <Button title={report ? "Film again" : "Start filming"} tone="primary" onPress={start} testID="bench-film" /> : null}
       {running ? (
         path === "codes" ? (

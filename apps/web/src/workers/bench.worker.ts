@@ -4,14 +4,14 @@
  * browser's BarcodeDetector (fast path) or raw camera frames (fallback: rasterized and decoded here, newest
  * frame wins while a decode is running). Posts a report four times a second and once more after verification.
  */
-import { BenchmarkMeter, loadNativeDecoder, type BenchmarkReport, type DemodKind, type NativeDecoderFactory } from "@sealed/core";
+import { BenchmarkMeter, loadNativeDecoder, parseFecLevel, type BenchmarkReport, type DemodKind, type FecLevel, type NativeDecoderFactory } from "@sealed/core";
 
 import { nativeWasmUrl } from "../lib/native-wasm";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 export type ToBenchWorker =
-  | { type: "start"; tiers?: number[]; demod?: DemodKind; apriltag?: boolean }
+  | { type: "start"; tiers?: number[]; demod?: DemodKind; apriltag?: boolean; fecLevel?: FecLevel }
   | { type: "code"; text: string }
   | { type: "frame"; frame: VideoFrame | ImageBitmap }
   | { type: "stop" };
@@ -103,16 +103,22 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
       // would measure sealed-native with only a JavaScript fallback.
       const demod: DemodKind = m.demod === "lda" ? "lda" : "sealed";
       const apriltag = m.apriltag === true;
-      const started = new BenchmarkMeter({ demod, apriltag });
+      // FEC level (codec v4): must match the showing device; the header carries the tier (incl.
+      // Mono/Quad/Octal) but not the FEC level, so the filming side is configured by hand.
+      const fecLevel = parseFecLevel(m.fecLevel);
+      const started = new BenchmarkMeter({ demod, apriltag, fecLevel });
       meter = started;
-      // Colour-grid and T4 through the native module when it is available (ADR-0023). T5 stays in the meter's learned receiver.
-      const grid = (m.tiers ?? [0, 1, 2, 3, 4]).filter((t) => t >= 1 && t <= 4);
+      // Colour-grid, palette (Mono/Quad/Octal) and T4 through the native module when it is available (ADR-0023). T5 stays in the meter's learned receiver.
+      const grid = (m.tiers ?? [0, 1, 2, 3, 4, 6, 7, 8]).filter((t) => (t >= 1 && t <= 4) || (t >= 6 && t <= 8));
       if (grid.length) {
         void loadNative().then((f) => {
           if (f && meter === started && running) {
             started.useNative(f.create(grid));
             started.setDemod(demod);
             started.setApriltag(apriltag);
+            // Re-assert the FEC level so it reaches the native decoder too (setFecLevel forwards
+            // to both the JavaScript receiver and the attached native decoder).
+            started.setFecLevel(fecLevel);
           }
         });
       }

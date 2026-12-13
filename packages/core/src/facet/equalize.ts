@@ -385,7 +385,7 @@ export function epDetect(problem: EpProblem, opts: EpOptions = DEFAULT_EP_OPTION
  * Hard decisions from fused sufficient statistics (temporal fusion, spec §7.6 step 8): Σ b/σ² over captures and the
  * per-class Gram sums Σ M/σ². Indexed like the statistics (count × 12) with `cellClasses[j]` the edge class of entry j.
  */
-export function detectFromStats(stats: Float32Array, gramSums: Float64Array, entryClasses: Uint8Array, centroids: Float32Array): { sym: Uint8Array; margin: Float32Array } {
+export function detectFromStats(stats: Float32Array, gramSums: Float64Array, entryClasses: Uint8Array, centroids: Float32Array, colorOnly = false): { sym: Uint8Array; margin: Float32Array } {
   const count = entryClasses.length;
   const K = centroids.length / 3;
   const S = K * 16;
@@ -416,6 +416,7 @@ export function detectFromStats(stats: Float32Array, gramSums: Float64Array, ent
     let bestSym = 0;
     const qo = (entryClasses[j] as number) * S;
     for (let sy = 0; sy < S; sy++) {
+      if (colorOnly && (sy & 15) !== 15) continue;
       let cross = 0;
       for (let i = 0; i < 12; i++) cross += (X[sy * 12 + i] as number) * (stats[j * 12 + i] as number);
       const v = 0.5 * (quad[qo + sy] as number) - cross;

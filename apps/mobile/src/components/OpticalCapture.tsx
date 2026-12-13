@@ -115,7 +115,7 @@ function CodeCapture({ options, onProgress, onComplete, onError, overlay, torch 
 function PixelCapture({ options, onProgress, onComplete, onError, overlay }: CaptureProps) {
   const { feed, done, reportError, isLocked, streamInfo } = useDecoder(options, onProgress, onComplete, onError);
   const learned = options.modem === "t5";
-  const native = useMemo(() => (learned ? null : createGridDecoder([1, 2, 3])), [learned]);
+  const native = useMemo(() => (learned ? null : createGridDecoder([1, 2, 3, 6, 7, 8])), [learned]);
   useEffect(() => () => native?.dispose(), [native]);
   // Cell classifier (Phase 1b): the user's demod setting reaches the native decoder too.
   useEffect(() => {
@@ -125,6 +125,11 @@ function PixelCapture({ options, onProgress, onComplete, onError, overlay }: Cap
   useEffect(() => {
     native?.setApriltag?.(options.apriltag ?? false);
   }, [native, options.apriltag]);
+  // Negotiated FEC level (codec v4): the setting reaches the native decoder too, or a Mono/Quad/Octal
+  // (or FEC-0/2) stream would fail its checks on the path doing the real work.
+  useEffect(() => {
+    native?.setFec?.(options.fecLevel ?? 1);
+  }, [native, options.fecLevel]);
   const onImage = useCallback((image: RgbaImage, at: number) => feed((s) => s.push(image, at)), [feed]);
   const onRaw = useCallback(
     (f: RawFrame, at: number) => feed((s) => pushRawFrame(s, native, f, at)),

@@ -23,6 +23,7 @@
 import { BenchmarkMeter, type BenchmarkReport } from "./bench";
 import type { DemodKind, LdaMode } from "./demod-lda";
 import type { GridFrameDecoder, NativePixelFormat } from "./native";
+import type { FecLevel } from "./types";
 
 /** Byte cap on native (mobile): 300 MB. At 1920×1080 RGB (~6.2 MB/frame) that is ~48 frames. */
 export const RECORD_CAP_BYTES_NATIVE = 300 * 1024 * 1024;
@@ -130,6 +131,8 @@ export function formatRecordingStats(s: RecorderStats): string {
 export interface RecordDecodeOptions {
   /** Cell classifier for the replay; defaults to `sealed`. Re-decoding with `lda` is the A/B. */
   demod?: DemodKind;
+  /** Negotiated FEC level the recording was made at (codec v4); defaults to FEC-1. Must match the sender. */
+  fecLevel?: FecLevel;
   ldaMode?: LdaMode;
   /**
    * Fresh native decoder for the replay, or null for a JavaScript-only replay. Called once per
@@ -166,7 +169,7 @@ export async function decodeRecording(recorder: FrameRecorder, opts: RecordDecod
   // The meter clock is the recorded capture clock, rebased: only the gaps between frames matter, so
   // the replay's elapsed/goodput match the live session's pacing regardless of clock domain.
   let clockMs = 1000;
-  const meter = new BenchmarkMeter({ now: () => clockMs, demod, ldaMode: opts.ldaMode });
+  const meter = new BenchmarkMeter({ now: () => clockMs, demod, ldaMode: opts.ldaMode, fecLevel: opts.fecLevel });
   const native = opts.makeNative?.() ?? null;
   try {
     if (native) {

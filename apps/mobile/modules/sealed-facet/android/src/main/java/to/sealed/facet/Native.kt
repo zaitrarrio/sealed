@@ -20,4 +20,5 @@ internal object Native {
   external fun pixelsPerCell(dec: Long): Float
   external fun setDemod(dec: Long, kind: Int)
   external fun setApriltag(dec: Long, enabled: Int)
+  external fun setFec(dec: Long, level: Int)
 }

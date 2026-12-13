@@ -5,7 +5,10 @@
 
 import type { TrackSource } from "./tracking";
 
-export type Tier = 0 | 1 | 2 | 3 | 4 | 5;
+export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+/** Negotiated inner-FEC level (codec v4): parity 32/48/64 bytes per RS(255,k) codeword. FEC-1 is the historical default. */
+export type FecLevel = 0 | 1 | 2;
 
 /** An RGBA image, 4 bytes per pixel, row-major, as produced by canvas getImageData or a camera frame. */
 export interface RgbaImage {
@@ -52,6 +55,8 @@ export interface FrameSender {
 export interface StreamDescriptor {
   streamId: Uint8Array; // 4 bytes
   tier: Tier;
+  /** Inner-FEC level of a codec-v4 grid stream (absent = FEC-1, the historical parity-48 default). */
+  fecLevel?: FecLevel;
   /** RaptorQ object transmission information, encoded (12 bytes). */
   oti: Uint8Array;
   /** Air-gap secure: sender agreement public key and HPKE wrap of the CEK to the receiver. */
