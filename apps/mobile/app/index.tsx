@@ -34,7 +34,6 @@ export default function Home() {
         <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
         <Stack>
           <Tile title="Set up an identity" desc="Optional. Pairing and codes use an identity. Send and Receive do not." onPress={() => router.push("/welcome")} />
-          <Tile title="Receive offline" desc="Show your key and read a stream from the sender's screen. No network needed." onPress={() => router.push("/offline/receive")} />
           <Tile title="No network — stream through the screen" desc="When neither device can reach the internet." onPress={() => router.push("/offline")} testID="action-offline" />
           <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />

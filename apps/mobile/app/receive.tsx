@@ -21,8 +21,7 @@ export default function Receive() {
         }}
       />
       <Row>
-        <Button title="Receive offline" tone="ghost" onPress={() => router.push("/offline/receive")} />
-        <Button title="Receive a broadcast" tone="ghost" onPress={() => router.push("/broadcast/receive")} />
+        <Button title="Only this phone" tone="ghost" onPress={() => router.push("/offline/receive")} />
       </Row>
     </Screen>
   );

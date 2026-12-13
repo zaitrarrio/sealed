@@ -1,14 +1,14 @@
 /**
- * Camera capture for Facet streams (spec §7.6, ADR-0010), two ways:
+ * Camera capture for Facet streams (spec §7.6, ADR-0010):
  *
- *   codes   (default) the platform QR detector reads each T0 frame and hands its text to FacetDecodeSession.
- *           Nothing is decoded in JavaScript, the code can be anywhere in view at any angle, and the detector
- *           keeps up with the sender's frame rate. This is what every offline transfer uses.
- *   pixels  raw camera frames go to the native grid decoder when the app was built with it (ADR-0023), else
- *           to the JavaScript decoder (colour-grid tiers T1–T3; ~0.5 s per frame).
+ *   auto    (receive) one camera. The platform QR detector reads T0, and the same frames go to the grid
+ *           decoder, which tries each FEC level until one accepts, then the T5 learned modem.
+ *   codes   the platform QR detector only.
+ *   pixels  raw frames to the native grid decoder (ADR-0023), else the JavaScript decoder.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RgbaImage } from "@sealed/core";
+import { feedAutoFrame, type FecProbe } from "../lib/auto-feed";
 import { FacetDecodeSession, type DecodeProgress, type DecodeResult, type DecodeSessionOptions } from "../lib/facet-decode";
 import { createGridDecoder } from "../lib/native-facet";
 import { pushRawFrame } from "../lib/pixel-fallback";
@@ -92,8 +92,64 @@ function useDecoder(options: DecodeSessionOptions, onProgress: CaptureProps["onP
   return { feed, done, reportError, isLocked, streamInfo };
 }
 
-export function OpticalCapture({ decode = "codes", ...props }: CaptureProps & { decode?: "codes" | "pixels" }) {
+export function OpticalCapture({ decode = "codes", ...props }: CaptureProps & { decode?: "auto" | "codes" | "pixels" }) {
+  if (decode === "auto") return <AutoCapture {...props} />;
   return decode === "codes" ? <CodeCapture {...props} /> : <PixelCapture {...props} />;
+}
+
+/** QR detector and raw frames together. Pixel work pauses once a T0 stream is actually decoding. */
+function AutoCapture({ options, onProgress, onComplete, onError, overlay, torch = false, keepAlive = false }: CaptureProps) {
+  const { feed, done, reportError, isLocked, streamInfo } = useDecoder(options, onProgress, onComplete, onError);
+  const learned = options.modem === "t5";
+  const native = useMemo(() => (learned ? null : createGridDecoder([1, 2, 3, 6, 7, 8])), [learned]);
+  useEffect(() => () => native?.dispose(), [native]);
+  useEffect(() => {
+    native?.setDemod?.(options.demod ?? "sealed");
+  }, [native, options.demod]);
+  const probe = useRef<FecProbe>({ level: null, misses: 0 });
+  const [pauseFrames, setPauseFrames] = useState(false);
+  const lastQr = useRef(0);
+
+  useEffect(() => {
+    if (!pauseFrames) return;
+    const t = setInterval(() => {
+      if (performance.now() - lastQr.current > 800) setPauseFrames(false);
+    }, 400);
+    return () => clearInterval(t);
+  }, [pauseFrames]);
+
+  const onCode = useCallback(
+    (text: string, at: number) =>
+      void feed(async (s) => {
+        const out = await s.pushCode(text, at);
+        const p = out.update.progress;
+        if (p.tier === 0 && p.framesDecoded > 0) {
+          lastQr.current = performance.now();
+          setPauseFrames(true);
+        }
+        return out;
+      }),
+    [feed],
+  );
+  const onRaw = useCallback(
+    (f: RawFrame, at: number) =>
+      feed((s) => feedAutoFrame(s, native, f, at, probe.current, options.apriltag ?? false)),
+    [feed, native, options.apriltag],
+  );
+  return (
+    <PixelCamera
+      onImage={() => Promise.resolve()}
+      onRaw={onRaw}
+      onCode={onCode}
+      pauseFrames={pauseFrames}
+      torch={torch}
+      active={!done || keepAlive}
+      onError={reportError}
+      isLocked={isLocked}
+      streamInfo={streamInfo}
+      {...(overlay ? { overlay } : {})}
+    />
+  );
 }
 
 function CodeCapture({ options, onProgress, onComplete, onError, overlay, torch = false, keepAlive = false }: CaptureProps) {

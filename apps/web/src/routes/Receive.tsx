@@ -23,10 +23,7 @@ export function ReceivePage() {
       />
       <div className="row">
         <Link to="/offline/receive" className="btn ghost">
-          Receive offline
-        </Link>
-        <Link to="/broadcast/receive" className="btn ghost">
-          Receive a broadcast
+          Only this phone
         </Link>
       </div>
     </div>

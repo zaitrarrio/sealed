@@ -33,7 +33,7 @@ export function OpticalCapture({
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [locked, setLocked] = useState<string[] | null>(null);
-  const [reader, setReader] = useState<"detector" | "frames" | null>(null);
+  const [reader, setReader] = useState<"detector" | "frames" | "both" | null>(null);
   const [nativeDecoder, setNativeDecoder] = useState(false);
   const [mirrored, setMirrored] = useState(true);
   const [lastUpdate, setLastUpdate] = useState<CaptureUpdate | null>(null);
@@ -89,23 +89,33 @@ export function OpticalCapture({
         const facing = track?.getSettings().facingMode;
         if (facing === "environment") setMirrored(false);
         if (track) cbs.current.onTorchSupport?.(torchSupported(track));
-        const learned = init.modem === "t5";
-        const qrOnly = !learned && init.tiers !== undefined && init.tiers.every((t) => t === 0);
-        const detector = qrOnly ? await qrDetector() : null;
+        const learnedOnly = init.modem === "t5";
+        const tiers = init.tiers;
+        const qrOnly = !learnedOnly && tiers !== undefined && tiers.every((t) => t === 0);
+        const wantQr = !learnedOnly && (tiers === undefined || tiers.includes(0));
+        const detector = wantQr ? await qrDetector() : null;
         if (cancelled) return;
+        const stops: Array<() => void> = [];
         if (detector) {
-          setReader("detector");
-          stopFeed = watchQrCodes(video, detector, (text, timestamp) => {
-            const msg: ToWorker = { type: "code", text, timestamp };
-            worker.postMessage(msg);
-          });
-        } else {
-          setReader("frames");
-          stopFeed = feedFrames(stream, video, (frame, timestamp) => {
-            const msg: ToWorker = { type: "frame", frame, timestamp };
-            worker.postMessage(msg, [frame as unknown as Transferable]);
-          });
+          stops.push(
+            watchQrCodes(video, detector, (text, timestamp) => {
+              const msg: ToWorker = { type: "code", text, timestamp };
+              worker.postMessage(msg);
+            }),
+          );
         }
+        if (!qrOnly || !detector) {
+          stops.push(
+            feedFrames(stream, video, (frame, timestamp) => {
+              const msg: ToWorker = { type: "frame", frame, timestamp };
+              worker.postMessage(msg, [frame as unknown as Transferable]);
+            }),
+          );
+        }
+        stopFeed = () => {
+          for (const stop of stops) stop();
+        };
+        setReader(detector && !qrOnly ? "both" : detector ? "detector" : "frames");
       } catch (e) {
         setCameraError(e instanceof CameraError ? e.message : "The camera could not start.");
       }
@@ -156,7 +166,7 @@ export function OpticalCapture({
       )}
       {reader && (
         <p className="subtle" data-testid="capture-reader" data-native={nativeDecoder ? "1" : "0"}>
-          {reader === "detector" ? "Reading with the browser's QR detector — the code can be anywhere in view." : init.modem === "t5" ? "Reading the T5 learned modem from camera frames. Hold the other screen close and steady." : `Reading camera frames in Sealed's ${nativeDecoder ? "native" : "JavaScript"} decoder; hold the other screen close and steady.`}
+          {reader === "detector" ? "Reading with the browser's QR detector — the code can be anywhere in view." : reader === "both" ? "Reading the screen. A QR stream, a colour grid, or palette frames are picked up on their own." : init.modem === "t5" ? "Reading the T5 learned modem from camera frames. Hold the other screen close and steady." : `Reading camera frames in Sealed's ${nativeDecoder ? "native" : "JavaScript"} decoder; hold the other screen close and steady.`}
         </p>
       )}
       {locked && <p className="subtle">{locked.length ? `Camera ${locked.join(", ")} locked for the stream.` : "This camera does not allow locking focus or exposure; hold steady."}</p>}

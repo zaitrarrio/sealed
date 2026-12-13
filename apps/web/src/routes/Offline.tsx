@@ -3,10 +3,10 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { PALETTE_MASK_ALL, compress, ctEqual, createReverseKeyOffer, describeQrStream, dualBlockedReason, dualFeasible, fromB64url, opticalModemSetting, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
+import { PALETTE_MASK_ALL, compress, ctEqual, createReverseKeyOffer, describeQrStream, dualBlockedReason, dualFeasible, opticalModemSetting, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
 import { FecSelect, PaletteSelect, streamLabel, useFecLevel, type PaletteChoice } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { FacetStream } from "../components/FacetStream";
 import { OpticalModemField } from "../components/optical-modem-field";
 import { FilePicker } from "../components/FilePicker";
@@ -72,13 +72,10 @@ export function OfflineHubPage() {
       </div>
       <div className="row">
         <Link to="/offline/receive" className="btn">
-          Receive offline
+          Only this phone
         </Link>
         <Link to="/bench" className="btn ghost" data-testid="open-bench">
           Benchmark
-        </Link>
-        <Link to="/broadcast/receive" className="btn ghost">
-          Receive a broadcast
         </Link>
         <Link to="/acoustic" className="btn ghost" data-testid="open-acoustic">
           Use sound instead
@@ -384,9 +381,8 @@ export function ReceiveOfflinePage() {
   // The tier offered is what this browser can decode: grid tier 1 with the native decoder (ADR-0023), else T0
   // QR frames read by the browser's QR detector (ADR-0018). Every sender can make either.
   const apriltag = s.settings.experimentalApriltagTracking ?? false;
-  // Advertised FEC level (persisted, default FEC-1) + palette capability: senders may then use
-  // Mono/Quad/Octal or FEC-0/2, negotiated to this level so this browser's decoder matches.
-  const [fecLevel, setFecLevel] = useFecLevel();
+  // Advertised FEC level (Settings, default FEC-1). The camera still probes other levels if the sender used one.
+  const [fecLevel] = useFecLevel();
   const makeOffer = async () => {
     if (!s.keys) return;
     const tier: Tier = opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : (await nativeDecoderAvailable()) ? 1 : 0;
@@ -439,22 +435,11 @@ export function ReceiveOfflinePage() {
         <div className="stack-lg" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" /> : <Spinner label="Preparing…" />}
           <p className="muted">They film this with Sealed → Share offline. It carries only this device's public key; nothing secret.</p>
-          <OpticalModemField />
           {offer && (
             <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-              {offer.tier === 5 ? "This browser films the T5 learned modem." : offer.tier === 0 ? "This browser reads QR frames." : "This browser decodes colour-grid frames natively (faster)."}
+              When you switch, the camera reads a QR stream, a colour grid, or palette frames on its own.
             </p>
           )}
-          <p className="subtle" style={{ margin: 0 }}>
-            Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation{apriltag ? " · AprilTag tracking (experimental)" : ""} — change in Settings.
-          </p>
-          <FecSelect
-            value={fecLevel}
-            onChange={setFecLevel}
-            label="FEC level (advertised to the sender)"
-            testId="airgap-receive-fec"
-            hint="This browser advertises Mono (1 bit/cell), Quad (2 bits/cell) and Octal (3 bits/cell) palette modes at this FEC level. The sender negotiates to it, so both sides match. FEC-1 · parity 48 is the default."
-          />
           <label className="toggle">
             <input
               type="checkbox"
@@ -484,9 +469,7 @@ export function ReceiveOfflinePage() {
             init={{
               type: "init",
               mode: "airgap",
-              // Palette tiers stay readable even when QR was offered: a sender may negotiate
-              // Mono/Quad/Octal from the advertised palette mask.
-              ...(offer.tier === 5 ? { modem: "t5" as const } : offer.tier === 0 ? { tiers: [0, 6, 7, 8] as Tier[] } : {}),
+              tiers: [0, 1, 2, 3, 6, 7, 8],
               fecLevel,
               // The demodulator and AprilTag choices reach the decode worker's JavaScript receiver AND its
               // native WASM decoder (the worker sets both), so the Settings choice is honoured on the path
@@ -627,119 +610,11 @@ export function BroadcastSendPage() {
   );
 }
 
-interface PublisherView {
-  verified: "pinned" | "self" | "signature-only" | "invalid" | "unsigned";
-  name?: string;
-}
-
+/** Old route. Open screen streams are read by Receive, which detects the format. */
 export function BroadcastReceivePage() {
-  const s = useSession();
-  const [capturing, setCapturing] = useState(true);
-  const [update, setUpdate] = useState<CaptureUpdate | null>(null);
-  const [result, setResult] = useState<{ files: ReceivedFile[]; publisher: PublisherView } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const key = useRef(0);
-  const modem = opticalModemSetting(s.settings.opticalModem);
-  const [fecLevel, setFecLevel] = useFecLevel();
-
-  const classify = async (r: CaptureResult): Promise<PublisherView> => {
-    const p = r.publisher;
-    if (!p) return { verified: "unsigned" };
-    if (!p.signatureValid) return { verified: "invalid" };
-    const fp = p.fingerprint;
-    if (s.chain && ctEqual(fp, s.chain.fingerprint)) {
-      const own = [...s.chain.devices.values()].some((d) => d.revokedSeq === undefined && ctEqual(compress(d.signingPublicKey), compress(p.signingKey)));
-      return own ? { verified: "self", name: "you" } : { verified: "invalid" };
-    }
-    for (const c of await listContacts()) {
-      if (!ctEqual(fromB64url(c.id), fp) || c.blocked) continue;
-      const chain = cachedChain(c);
-      const signer = chain && [...chain.devices.values()].some((d) => d.revokedSeq === undefined && ctEqual(compress(d.signingPublicKey), compress(p.signingKey)));
-      if (signer) return { verified: "pinned", name: c.displayName };
-    }
-    return { verified: "signature-only" };
-  };
-
-  if (result) {
-    const v = result.publisher;
-    return (
-      <div className="stack-lg" data-testid="broadcast-done">
-        <PageTitle eyebrow="Broadcast received">{result.files.length === 1 ? "Your file is here" : `${result.files.length} files are here`}</PageTitle>
-        {v.verified === "pinned" || v.verified === "self" ? (
-          <Notice tone="ok">Signed by {v.name}</Notice>
-        ) : v.verified === "signature-only" ? (
-          <Notice>Signature present, publisher not verified. You have not paired with this publisher.</Notice>
-        ) : v.verified === "invalid" ? (
-          <Notice tone="danger">The broadcast carries a signature that does not verify. Treat these files as unsigned and untrusted.</Notice>
-        ) : (
-          <Notice>Unsigned broadcast. Anyone could have produced it.</Notice>
-        )}
-        <ReceivedFiles files={result.files} />
-        <Link to="/" className="btn ghost">
-          Done
-        </Link>
-      </div>
-    );
-  }
-
-  return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Receive a broadcast">Point your camera at the screen</PageTitle>
-      <p className="muted">You can start at any moment; the stream repeats. Keep the whole pattern in view until the progress reaches 100%.</p>
-      <OpticalModemField />
-      <FecSelect
-        value={fecLevel}
-        onChange={(level) => {
-          setFecLevel(level);
-          key.current++;
-        }}
-        label="FEC level — must match the broadcast"
-        testId="broadcast-receive-fec"
-        hint="For Mono/Quad/Octal palette broadcasts (and grid broadcasts at FEC-0/2), set this to the sender's FEC level. FEC-1 · parity 48 is the default."
-      />
-      {error && <Notice tone="danger">{error}</Notice>}
-      {capturing ? (
-        <>
-          <OpticalCapture
-            key={`${key.current}-${modem}-${fecLevel}`}
-            init={{
-              type: "init",
-              mode: "broadcast",
-              // QR plus palette tiers: a palette broadcast is read from the same camera frames.
-              ...(modem === "t5" ? { modem: "t5" as const } : { tiers: [0, 6, 7, 8] as Tier[] }),
-              demod: s.settings.demod ?? "sealed",
-              apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
-              fecLevel,
-            }}
-            onProgress={setUpdate}
-            onComplete={(r) => {
-              void classify(r).then((publisher) =>
-                setResult({
-                  files: memoryFiles(r.files.map((f) => ({ entry: { path: f.path, size: f.size, mediaType: f.mediaType, sha256: new Uint8Array(32), ...(f.mtime !== undefined ? { mtime: f.mtime } : {}) }, data: f.data }))),
-                  publisher,
-                }),
-              );
-            }}
-            onError={setError}
-          />
-          <CaptureStatus update={update} />
-          <button type="button" className="btn ghost" onClick={() => setCapturing(false)}>
-            Stop
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            key.current++;
-            setUpdate(null);
-            setCapturing(true);
-          }}
-        >
-          Start camera
-        </button>
-      )}
-    </div>
-  );
+  const navigate = useNavigate();
+  useEffect(() => {
+    navigate("/inbox?listen=1", { replace: true });
+  }, [navigate]);
+  return null;
 }

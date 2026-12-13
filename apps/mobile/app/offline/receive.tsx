@@ -7,8 +7,7 @@
  * The safety code appears once the first frames are read; files are stored encrypted at rest on completion and
  * kept only after the user confirms the codes matched.
  */
-import { PALETTE_MASK_ALL, createReverseKeyOffer, opticalModemSetting, type Tier } from "@sealed/core";
-import { FecField, PALETTE_OPTIONS, useFecLevel } from "../../src/components/fec-field";
+import { PALETTE_MASK_ALL, createReverseKeyOffer, opticalModemSetting, parseFecLevel, type Tier } from "@sealed/core";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -17,7 +16,7 @@ import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { Steps } from "../../src/components/Steps";
-import { decodePathFor, tierForMeasurement } from "../../src/lib/capability";
+import { tierForMeasurement } from "../../src/lib/capability";
 import { codeOrigin } from "../../src/lib/config";
 import type { DecodeProgress, DecodeSessionOptions } from "../../src/lib/facet-decode";
 import { formatBytes } from "../../src/lib/bytes";
@@ -26,7 +25,7 @@ import { describeSender, type SenderView } from "../../src/lib/sender-check";
 import { nativeFacetAvailable } from "../../src/lib/native-facet";
 import { session, useSession } from "../../src/lib/session";
 import { useTorchSignal } from "../../src/lib/torch-signal";
-import { Button, Card, CheckCode, Disclosure, Notice, P, Progress, Row, Screen, Segmented, Spinner, Title, errorMessage, fonts } from "../../src/ui/kit";
+import { Button, Card, CheckCode, Notice, P, Progress, Row, Screen, Spinner, Title, errorMessage, fonts } from "../../src/ui/kit";
 
 const STEPS = ["You show, they film", "Switch: they show, you film"] as const;
 
@@ -34,7 +33,7 @@ const NOOP = () => undefined;
 
 export default function ReceiveOffline() {
   const s = useSession();
-  const [tier, setTier] = useState<Tier>(() => (opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable())));
+  const tier: Tier = opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable());
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
@@ -43,9 +42,9 @@ export default function ReceiveOffline() {
   const lastUpdate = useRef<DecodeProgress | null>(null);
   // Advertised FEC level (persisted, default FEC-1) + palette capability: senders may then use
   // Mono/Quad/Octal or FEC-0/2, negotiated to this level so this phone's decoder matches.
-  const [fecLevel, setFecLevel] = useFecLevel();
+  const fecLevel = parseFecLevel(s.settings.fecLevel);
   // Torch back-channel: only the QR path keeps the camera's object output running while the torch plays.
-  const signal = useTorchSignal(decodePathFor(tier) === "codes");
+  const signal = useTorchSignal(true);
 
   // One offer per tier choice: the nonce shown in the code must be the one kept for the safety code.
   useEffect(() => {
@@ -69,7 +68,6 @@ export default function ReceiveOffline() {
       offer && s.keys && sink
         ? {
             mode: "airgap",
-            modem: tier === 5 ? "t5" : "qr",
             airgap: { device: s.keys, nonce: offer.nonce },
             sink,
             ...(s.settings.demod ? { demod: s.settings.demod } : {}),
@@ -77,12 +75,12 @@ export default function ReceiveOffline() {
             fecLevel,
           }
         : null,
-    [offer, s.keys, sink, tier, fecLevel, s.settings.demod, s.settings.experimentalApriltagTracking],
+    [offer, s.keys, sink, fecLevel, s.settings.demod, s.settings.experimentalApriltagTracking],
   );
 
   const rememberPixelSpeed = () => {
     const m = lastUpdate.current?.measurement;
-    if (decodePathFor(tier) === "pixels" && m && m.decodeMsPerFrame > 0) void session.updateSettings({ opticalMeasurement: { captureFps: m.captureFps, decodeMsPerFrame: m.decodeMsPerFrame, at: Date.now() } });
+    if (m && m.decodeMsPerFrame > 0) void session.updateSettings({ opticalMeasurement: { captureFps: m.captureFps, decodeMsPerFrame: m.decodeMsPerFrame, at: Date.now() } });
   };
 
   if (result) {
@@ -129,40 +127,14 @@ export default function ReceiveOffline() {
         <View style={{ gap: 16 }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testID="reverse-key-code" /> : <Spinner label="Preparing…" />}
           <P>They film this with Sealed → Share offline. It carries only this phone's public key; nothing secret.</P>
-          <FecField
-            value={fecLevel}
-            onChange={setFecLevel}
-            label="FEC level (advertised to the sender)"
-            hint="This phone advertises Mono (1 bit/cell), Quad (2 bits/cell) and Octal (3 bits/cell) palette modes at this FEC level. The sender negotiates to it, so both sides match. FEC-1 · parity 48 is the default. If the sender picks a palette mode, choose it under Advanced below before filming so this phone reads pixels, not QR codes."
-          />
-          {fecLevel !== 1 ? <P tone="subtle">{`AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised while FEC-${fecLevel} is selected.`}</P> : null}
+          <P tone="subtle">Point the camera at their screen when you switch. A QR stream, a colour grid, or palette frames are read on their own.</P>
           <Button title="They have it — switch to my camera" tone="primary" disabled={!offer} onPress={() => setCapturing(true)} testID="start-capture" />
-          <Disclosure title="Advanced: stream type">
-            <Segmented
-              label="Stream type"
-              value={String(tier) as "0" | "1" | "2" | "3" | "5" | "6" | "7" | "8"}
-              onChange={(v) => {
-                const next = Number(v) as Tier;
-                setTier(next);
-                void session.updateSettings({ opticalModem: next === 5 ? "t5" : "qr" });
-              }}
-              options={[
-                ["0", "T0 QR"],
-                ["5", "T5 learned"],
-                ["1", "T1 grid"],
-                ["2", "T2"],
-                ["3", "T3"],
-                ...PALETTE_OPTIONS.map((o) => [String(o.tier), o.label] as const),
-              ]}
-            />
-            <P tone="subtle">{tier === 5 ? "T5 is the learned 4-level modem. The sender films this code, then this phone films their screen." : nativeFacetAvailable() ? "T0 is read by the phone's own QR detector. Grid tiers are decoded by Sealed's native decoder on this phone; the Benchmark measures how fast." : "T0 is read by the phone's own QR detector and works on every phone. Grid tiers carry more per frame but this build decodes them in JavaScript (slow); measure them with the Benchmark first."}</P>
-          </Disclosure>
         </View>
       ) : null}
       {capturing && options ? (
         <View style={{ gap: 12 }}>
           <OpticalCapture
-            decode={decodePathFor(tier)}
+            decode="auto"
             options={options}
             overlay={<LiveStatus update={update} signal={signal.last} />}
             torch={signal.torch}

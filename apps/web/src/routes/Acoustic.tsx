@@ -18,7 +18,7 @@ import {
   type ParsedCode,
 } from "@sealed/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
 import { QrCode } from "../components/QrCode";
@@ -70,10 +70,7 @@ export function AcousticHubPage() {
       </div>
       <div className="row">
         <Link to="/acoustic/receive" className="btn">
-          Receive over sound
-        </Link>
-        <Link to="/acoustic/broadcast/receive" className="btn ghost">
-          Receive a sound broadcast
+          Listen
         </Link>
         <Link to="/offline" className="btn ghost">
           Use the screen instead
@@ -303,8 +300,8 @@ export function AcousticReceivePage() {
 
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow="Receive over sound">Listen for a secure transfer</PageTitle>
-      <p className="muted">Show this key code to the sender. After they scan it, tap Listen — the microphone stays off until then.</p>
+      <PageTitle eyebrow="Receive over sound">Listen</PageTitle>
+      <p className="muted">Tap Listen and the microphone reads an open tone stream. For a transfer only this device can open, show this key code to the sender first — the microphone stays off until you tap Listen.</p>
       {offer && (
         <div className="stack" data-testid="acoustic-reverse-key">
           <QrCode text={offer.code} label="Your key code" />
@@ -425,62 +422,11 @@ export function AcousticBroadcastSendPage() {
   );
 }
 
+/** Old route. Listen reads an open tone stream and a stream sealed to this device. */
 export function AcousticBroadcastReceivePage() {
-  const [listening, setListening] = useState(false);
-  const [fraction, setFraction] = useState(0);
-  const [files, setFiles] = useState<ReceivedFile[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const startListen = useCallback(async () => {
-    abortRef.current?.abort();
-    const ctl = new AbortController();
-    abortRef.current = ctl;
-    const receiver = new AcousticReceiver(0);
-    setListening(true);
-    setError(null);
-    try {
-      await captureAcousticReceiver(receiver, 0, {
-        signal: ctl.signal,
-        onProgress: () => setFraction(receiver.progress.fraction),
-      });
-      const opened = await openAcousticEnvelope(receiver, {});
-      setFiles(memoryFiles(opened.files));
-    } catch (e) {
-      if ((e as Error).name !== "AbortError") setError(errorMessage(e));
-    } finally {
-      setListening(false);
-    }
-  }, []);
-
-  useEffect(() => () => abortRef.current?.abort(), []);
-
-  if (files) {
-    return (
-      <div className="stack-lg" data-testid="acoustic-broadcast-received">
-        <PageTitle eyebrow="Received">Broadcast arrived over sound</PageTitle>
-        <ReceivedFiles files={files} />
-      </div>
-    );
-  }
-
-  return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Receive a sound broadcast">Listen for an open stream</PageTitle>
-      <p className="muted">The microphone turns on only while you listen. Anyone nearby who is also listening can receive the same files.</p>
-      {listening ? (
-        <>
-          <Progress fraction={fraction} label="Listening…" />
-          <button type="button" className="btn ghost" onClick={() => abortRef.current?.abort()}>
-            Stop
-          </button>
-        </>
-      ) : (
-        <button type="button" className="btn primary" data-testid="acoustic-broadcast-listen" onClick={() => void startListen()}>
-          Listen
-        </button>
-      )}
-      {error && <Notice tone="danger">{error}</Notice>}
-    </div>
-  );
+  const navigate = useNavigate();
+  useEffect(() => {
+    navigate("/acoustic/receive", { replace: true });
+  }, [navigate]);
+  return null;
 }

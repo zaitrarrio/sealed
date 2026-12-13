@@ -6,7 +6,7 @@
  * On completion it unwraps (Air-gap) or reads the in-clear key (Broadcast), opens and verifies the Envelope, and
  * posts the files back.
  */
-import { EnvelopeReader, FacetReceiver, LearnedTransferReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, parseFecLevel, unwrapKey, type DemodKind, type DeviceKeys, type FecLevel, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress, type Tier } from "@sealed/core";
+import { EnvelopeReader, FacetReceiver, LearnedTransferReceiver, airgapReceiverSas, loadNativeDecoder, openOpticalEnvelope, parseFecLevel, unwrapKey, type DemodKind, type DeviceKeys, type FecLevel, type FileEntry, type NativeDecoderFactory, type NativeGridDecoder, type ReceiveProgress, type RgbaImage, type Tier } from "@sealed/core";
 import { deviceKeysFromStored } from "../lib/webcrypto-keys";
 import { nativeWasmUrl } from "../lib/native-wasm";
 import type { FromWorker, OpenedFileMessage, ToWorker, WorkerInit } from "./facet-protocol";
@@ -32,6 +32,10 @@ let demod: DemodKind = "sealed";
 let apriltag = false;
 /** Negotiated FEC level from the init message (default FEC-1); see the note on `demod` above. */
 let fecLevel: FecLevel = 1;
+/** Default first, then the other codec-v4 levels. Locked once a grid frame decodes. */
+const FEC_PROBE: readonly FecLevel[] = [1, 0, 2];
+let fecLock: FecLevel | null = null;
+let probeCursor = 0;
 
 /** The JavaScript receiver for the current capture, with the init message's tiers, demod and apriltag. */
 function makeReceiver(tiers: Tier[] | undefined): FacetReceiver {
@@ -139,16 +143,39 @@ async function tryManifest(): Promise<void> {
   }
 }
 
+/** T5 owns the capture once it has packets and the grid receiver has not. */
+function useLearned(): boolean {
+  return init?.modem === "t5" || (learned.progress.packetsReceived > 0 && receiver.progress.framesDecoded === 0);
+}
+
 function currentSas(): string | null {
   if (!init?.airgap) return null;
-  const source = init.modem === "t5" ? learned : receiver;
+  const source = useLearned() ? learned : receiver;
   return airgapReceiverSas(source, init.airgap.nonce, init.airgap.agreementPublic);
+}
+
+/** Tries each unlocked FEC level on one image. Locks the level that returns frames. */
+function takeNative(image: RgbaImage): Uint8Array[] {
+  if (!native) return [];
+  const order = fecLock !== null ? [fecLock] : FEC_PROBE;
+  for (const level of order) {
+    native.setApriltag(apriltag && level === 1);
+    native.setFec(level);
+    receiver.setFecLevel(level);
+    const frames = native.push(image);
+    if (frames.length > 0) {
+      fecLock = level;
+      fecLevel = level;
+      return frames;
+    }
+  }
+  return [];
 }
 
 async function complete(): Promise<void> {
   finished = true;
   try {
-    const source = init?.modem === "t5" ? learned : receiver;
+    const source = useLearned() ? learned : receiver;
     const opened = await openOpticalEnvelope(source, device ? { device } : {});
     const files: OpenedFileMessage[] = opened.files.map((f) => ({
       path: f.entry.path,
@@ -187,7 +214,7 @@ async function pump(): Promise<void> {
       }
       if (!img) continue;
       const image = { width: img.width, height: img.height, data: img.data };
-      if (init?.modem === "t5") {
+      if (useLearned()) {
         framesSeen++;
         learned.pushImage(image, item.timestamp);
         if (learned.progress.verified === false) {
@@ -210,12 +237,46 @@ async function pump(): Promise<void> {
       }
       let progress: ReceiveProgress;
       if (native) {
-        // Grid frames natively; the receiver then only looks for QR codes in the image (when tier 0 is allowed).
-        const frames = native.push(image);
+        // Every FEC level on this frame; the receiver then only looks for QR codes when none accept.
+        const frames = takeNative(image);
         for (const f of frames) receiver.pushFrameBytes(f, item.timestamp);
-        progress = frames.length > 0 ? receiver.progress : receiver.push(image, item.timestamp);
+        if (frames.length > 0) progress = receiver.progress;
+        else if (receiver.progress.framesDecoded === 0 && learned.pushImage(image, item.timestamp)) {
+          framesSeen++;
+          const learnedProgress = learned.facetProgress(framesSeen);
+          const now = performance.now();
+          if (learnedProgress.complete || now - lastPost > 100) {
+            lastPost = now;
+            post({ type: "progress", progress: learnedProgress, sas: currentSas(), senderLabel: learned.descriptor?.senderLabel ?? null, files: manifestFiles, queue: queue.length, measurement: { captureFps: 0, pixelsPerCell: 0, decodeMsPerFrame: 0 }, nativeDecoder: native !== null });
+          }
+          if (learnedProgress.complete) {
+            for (const q of queue) closeFrame(q.frame);
+            queue = [];
+            await complete();
+          }
+          continue;
+        } else progress = receiver.push(image, item.timestamp);
       } else {
+        const level = fecLock ?? FEC_PROBE[probeCursor % FEC_PROBE.length]!;
+        if (fecLock === null) probeCursor++;
+        receiver.setFecLevel(level);
         progress = receiver.push(image, item.timestamp);
+        if (progress.framesDecoded > 0) fecLock = level;
+        else if (learned.pushImage(image, item.timestamp)) {
+          framesSeen++;
+          const learnedProgress = learned.facetProgress(framesSeen);
+          const now = performance.now();
+          if (learnedProgress.complete || now - lastPost > 100) {
+            lastPost = now;
+            post({ type: "progress", progress: learnedProgress, sas: currentSas(), senderLabel: learned.descriptor?.senderLabel ?? null, files: manifestFiles, queue: queue.length, measurement: { captureFps: 0, pixelsPerCell: 0, decodeMsPerFrame: 0 }, nativeDecoder: false });
+          }
+          if (learnedProgress.complete) {
+            for (const q of queue) closeFrame(q.frame);
+            queue = [];
+            await complete();
+          }
+          continue;
+        }
       }
       await tryManifest();
       const now = performance.now();
@@ -261,6 +322,8 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
       demod = msg.demod === "lda" ? "lda" : "sealed";
       apriltag = msg.apriltag === true;
       fecLevel = parseFecLevel(msg.fecLevel);
+      fecLock = null;
+      probeCursor = 0;
       receiver = makeReceiver(msg.tiers);
       learned = new LearnedTransferReceiver();
       framesSeen = 0;
@@ -275,6 +338,8 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
     case "reset":
       for (const q of queue) closeFrame(q.frame);
       queue = [];
+      fecLock = null;
+      probeCursor = 0;
       receiver = makeReceiver(init?.tiers);
       learned = new LearnedTransferReceiver();
       framesSeen = 0;

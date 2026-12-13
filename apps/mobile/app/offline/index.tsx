@@ -17,8 +17,7 @@ export default function OfflineHub() {
         <Tile title="Anyone watching" desc="Loop the file for everyone in view. Use only for material meant for all of them." onPress={() => router.push("/broadcast")} testID="broadcast-send" />
       </Stack>
       <Row>
-        <Button title="Receive offline" onPress={() => router.push("/offline/receive")} />
-        <Button title="Receive a broadcast" tone="ghost" onPress={() => router.push("/broadcast/receive")} />
+        <Button title="Receive — only this phone" onPress={() => router.push("/offline/receive")} />
         <Button title="Benchmark" tone="ghost" onPress={() => router.push("/bench")} />
         <Button title="Use sound instead" tone="ghost" onPress={() => router.push("/acoustic")} testID="open-acoustic" />
       </Row>

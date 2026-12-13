@@ -81,8 +81,8 @@ test("Broadcast receive: looping open stream decodes and is labeled unsigned", a
   const payload = randomBytes(12_000);
   const { sender } = await prepareBroadcastStream({ files: [{ path: "map.bin", mediaType: "application/octet-stream", size: payload.length, data: new Uint8Array(payload) }], tier: 0 });
   writeFacetY4m(video, sender, { width: W, height: H, codePx: CODE_PX, frames: 300, fps: 10 });
-  await page.goto("/broadcast/receive");
-  await expect(page.getByTestId("broadcast-done")).toBeVisible({ timeout: 120_000 });
+  await page.goto("/inbox?listen=1");
+  await expect(page.getByTestId("direct-received")).toBeVisible({ timeout: 120_000 });
   await expect(page.getByText("Unsigned broadcast")).toBeVisible();
   const got = await saveDownload(page, "save-0");
   expect(sha256(got)).toBe(sha256(payload));

@@ -17,7 +17,7 @@ export default function AcousticHub() {
         <Tile title="Anyone listening" desc="Anyone who can hear this can receive it — including through an open door." onPress={() => router.push("/acoustic/broadcast")} testID="acoustic-broadcast-send" />
       </Stack>
       <Row>
-        <Button title="Receive over sound" onPress={() => router.push("/acoustic/receive")} />
+        <Button title="Listen" onPress={() => router.push("/acoustic/receive")} />
         <Button title="Use the screen instead" tone="ghost" onPress={() => router.push("/offline")} />
       </Row>
     </Screen>

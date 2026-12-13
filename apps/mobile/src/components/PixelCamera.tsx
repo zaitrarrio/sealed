@@ -11,7 +11,7 @@ import { color, radius } from "@sealed/tokens";
 import { useIsFocused } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
-import { Camera, useCameraDevice, useCameraPermission, useFrameOutput, type CameraRef, type Frame } from "react-native-vision-camera";
+import { Camera, useCameraDevice, useCameraPermission, useFrameOutput, useObjectOutput, type CameraRef, type Frame, type ScannedObject, type ScannedObjectType } from "react-native-vision-camera";
 import { createSynchronizable, scheduleOnRN } from "react-native-worklets";
 import { useAppActive } from "../lib/app-state";
 import { applyScreenBias, lockOnScreen, unlock, SCREEN_READER_CONSTRAINTS, type LockResult } from "../lib/camera-lock";
@@ -21,6 +21,8 @@ import { CameraOverlay, type StreamInfo } from "./camera-overlay";
 
 // Stable references: VisionCamera rebuilds the frame output (and its worklet runtime) when these change.
 const TARGET_RESOLUTION = { width: 1920, height: 1080 } as const;
+const QR_TYPES: ScannedObjectType[] = ["qr"];
+const RECENT = 16;
 const NOOP = () => undefined;
 /** With no frame for this long, the lock is released so auto focus can search again. */
 const QUIET_MS = 2500;
@@ -38,6 +40,12 @@ export interface PixelCameraProps {
   onImage: (image: RgbaImage, at: number) => Promise<void>;
   /** When set, frames are delivered raw (no RGBA conversion in JavaScript) and `onImage` is not called. */
   onRaw?: (frame: RawFrame, at: number) => Promise<void>;
+  /** Platform QR detector on the same camera, so a T0 stream is read without a second capture mode. */
+  onCode?: (value: string, at: number) => void;
+  /** Skip copying frames while a QR stream is already decoding. The object output keeps running. */
+  pauseFrames?: boolean;
+  /** Torch on/off for the back-channel (ADR-0022). */
+  torch?: boolean;
   active?: boolean;
   label?: string;
   overlay?: ReactNode;
@@ -52,6 +60,9 @@ export interface PixelCameraProps {
 export function PixelCamera({
   onImage,
   onRaw,
+  onCode,
+  pauseFrames = false,
+  torch = false,
   active = true,
   label = "Camera view of the other screen",
   overlay,
@@ -71,8 +82,16 @@ export function PixelCamera({
   const [tapPoint, setTapPoint] = useState<{ x: number; y: number } | null>(null);
 
   const busy = useMemo(() => createSynchronizable(false), []);
+  const pause = useMemo(() => createSynchronizable(false), []);
+  const recent = useRef<string[]>([]);
+  const codeCb = useRef(onCode);
+  codeCb.current = onCode;
   const cb = useRef({ onImage, onRaw, onError });
   cb.current = { onImage, onRaw, onError };
+
+  useEffect(() => {
+    pause.setBlocking(pauseFrames);
+  }, [pause, pauseFrames]);
   const lockCb = useRef(onLock);
   lockCb.current = onLock;
   const fpsCb = useRef(onCameraFps);
@@ -136,6 +155,7 @@ export function PixelCamera({
     (frame: Frame) => {
       "worklet";
       try {
+        if (pause.getDirty()) return;
         if (busy.getDirty()) return;
         if (frame.isPlanar || !frame.hasPixelBuffer) return;
         busy.setBlocking(true);
@@ -146,8 +166,24 @@ export function PixelCamera({
         frame.dispose();
       }
     },
-    [busy, deliver],
+    [busy, pause, deliver],
   );
+
+  const codes = useObjectOutput({
+    types: QR_TYPES,
+    onObjectsScanned: (objects: ScannedObject[]) => {
+      const report = codeCb.current;
+      if (!report) return;
+      const at = performance.now();
+      for (const o of objects) {
+        const value = (o as { value?: string }).value;
+        if (!value || recent.current.includes(value)) continue;
+        recent.current.push(value);
+        if (recent.current.length > RECENT) recent.current.shift();
+        report(value, at);
+      }
+    },
+  });
 
   const output = useFrameOutput({
     pixelFormat: "rgb",
@@ -157,7 +193,7 @@ export function PixelCamera({
     // Drops while a frame is being processed are expected; do not log each one.
     onFrameDropped: NOOP,
   });
-  const outputs = useMemo(() => [output], [output]);
+  const outputs = useMemo(() => (onCode ? [output, codes] : [output]), [output, codes, onCode]);
 
   // Release lock on quiet spell
   useEffect(() => {
@@ -212,6 +248,7 @@ export function PixelCamera({
           isActive={active && focused && appActive}
           outputs={outputs}
           constraints={SCREEN_READER_CONSTRAINTS}
+          torchMode={torch ? "on" : "off"}
           resizeMode="cover"
           onSessionConfigSelected={(c) => {
             fpsCb.current?.(c.selectedFPS ?? null);

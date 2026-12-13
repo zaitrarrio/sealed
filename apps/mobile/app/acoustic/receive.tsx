@@ -72,8 +72,8 @@ export default function AcousticReceive() {
 
   return (
     <Screen>
-      <Title eyebrow="Receive over sound">Listen for a secure transfer</Title>
-      <P tone="muted">Show this key code to the sender. After they scan it, tap Listen — the microphone stays off until then.</P>
+      <Title eyebrow="Receive over sound">Listen</Title>
+      <P tone="muted">Tap Listen and the microphone reads an open tone stream. For a transfer only this phone can open, show this key code to the sender first — the microphone stays off until you tap Listen.</P>
       {offer ? <QrCode text={offer.code} label="Your key code" testID="acoustic-reverse-key" /> : null}
       {sas ? <CheckCode value={sas} label="Safety code — must match the sender's screen" testID="acoustic-receiver-sas" /> : null}
       {listening ? (

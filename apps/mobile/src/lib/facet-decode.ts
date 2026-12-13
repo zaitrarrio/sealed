@@ -79,6 +79,8 @@ export interface DecodeSessionOptions {
 export class FacetDecodeSession {
   private receiver: FacetReceiver;
   private learned = new LearnedTransferReceiver();
+  /** Set once a frame yields a valid T5 packet, so later frames stay on that modem. */
+  private usingLearned = false;
   private framesSeen = 0;
   private manifestFiles: { path: string; size: number }[] | null = null;
   private manifestTried: object | null = null;
@@ -110,20 +112,38 @@ export class FacetDecodeSession {
       ...(this.opts.fecLevel !== undefined ? { fecLevel: this.opts.fecLevel } : {}),
     });
     this.learned = new LearnedTransferReceiver();
+    this.usingLearned = false;
     this.framesSeen = 0;
     this.manifestFiles = null;
     this.manifestTried = null;
     this.done = false;
   }
 
+  /** True once this capture is reading the T5 learned modem. */
+  get prefersLearned(): boolean {
+    return this.opts.modem === "t5" || this.usingLearned;
+  }
+
   /** Feeds one camera frame (pixel path). Returns the progress, and the result once the stream is complete. */
   async push(image: RgbaImage, timestampMs: number): Promise<{ update: DecodeProgress; result?: DecodeResult }> {
-    if (this.opts.modem === "t5") {
+    if (this.prefersLearned) {
       this.framesSeen++;
       this.learned.pushImage(image, timestampMs);
       return this.afterLearned();
     }
     return this.after(this.receiver.push(image, timestampMs));
+  }
+
+  /**
+   * Tries the learned modem on a frame the grid decoder did not accept. Returns null when the frame
+   * carried no valid T5 packet, leaving the grid receiver in charge.
+   */
+  async considerLearned(image: RgbaImage, timestampMs: number): Promise<{ update: DecodeProgress; result?: DecodeResult } | null> {
+    if (this.done || this.prefersLearned) return null;
+    if (!this.learned.pushImage(image, timestampMs)) return null;
+    this.usingLearned = true;
+    this.framesSeen++;
+    return this.afterLearned();
   }
 
   /** Feeds frames decoded by the native grid decoder (ADR-0023) as header ∥ payload bytes. */
@@ -159,7 +179,7 @@ export class FacetDecodeSession {
   private sas(): string | null {
     const a = this.opts.airgap;
     if (!a) return null;
-    const source = this.opts.modem === "t5" ? this.learned : this.receiver;
+    const source = this.prefersLearned ? this.learned : this.receiver;
     return airgapReceiverSas(source, a.nonce, a.device.agreement.publicKey);
   }
 

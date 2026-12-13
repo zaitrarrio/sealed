@@ -1,39 +1,39 @@
 /**
- * One-button receive with no relay and no code. The camera reads a Send on the other screen;
- * the files appear here when the stream completes.
+ * One-button receive with no relay and no code. The camera reads whatever the other screen is
+ * showing — QR, colour grid, palette, or the T5 modem — and the files appear here when the stream completes.
  */
-import { opticalModemSetting, parseFecLevel } from "@sealed/core";
+import { compress, ctEqual, fromB64url, parseFecLevel } from "@sealed/core";
+import { router } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { CaptureStatus } from "./CaptureStatus";
-import { OpticalModemField } from "./optical-modem-field";
 import { OpticalCapture } from "./OpticalCapture";
 import { ReceivedFiles } from "./ReceivedFiles";
-import type { DecodeProgress, DecodeSessionOptions } from "../lib/facet-decode";
+import type { DecodeProgress, DecodeResult, DecodeSessionOptions } from "../lib/facet-decode";
+import { cachedChain, listContacts } from "../lib/contacts-store";
 import { ReceiveSink, type ReceivedFile } from "../lib/received";
 import { useSession } from "../lib/session";
-import { Button, Card, Notice, P } from "../ui/kit";
+import { Button, Card, Notice, P, Row } from "../ui/kit";
 
 export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const s = useSession();
   const [capturing, setCapturing] = useState(autoStart);
   const [attempt, setAttempt] = useState(0);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
-  const [batches, setBatches] = useState<ReceivedFile[][]>([]);
+  const [batches, setBatches] = useState<{ files: ReceivedFile[]; note: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const modem = opticalModemSetting(s.settings.opticalModem);
+  const fecLevel = parseFecLevel(s.settings.fecLevel);
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   const options = useMemo<DecodeSessionOptions>(
     () => ({
       mode: "broadcast",
-      modem,
       ...(sink ? { sink } : {}),
       ...(s.settings.demod ? { demod: s.settings.demod } : {}),
-      apriltag: (s.settings.experimentalApriltagTracking ?? false) && parseFecLevel(s.settings.fecLevel) === 1,
-      fecLevel: parseFecLevel(s.settings.fecLevel),
+      apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
+      fecLevel,
     }),
-    [modem, sink, s.settings.demod, s.settings.experimentalApriltagTracking, s.settings.fecLevel],
+    [sink, s.settings.demod, s.settings.experimentalApriltagTracking, fecLevel],
   );
 
   useEffect(() => {
@@ -42,29 +42,37 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
 
   return (
     <>
-      {batches.map((files, i) => (
+      {batches.map((batch, i) => (
         <Card key={i}>
-          <ReceivedFiles files={files} />
+          <Notice tone={batch.note.startsWith("Signed by") ? "ok" : undefined}>{batch.note}</Notice>
+          <ReceivedFiles files={batch.files} />
         </Card>
       ))}
       {capturing ? (
         <>
-          <OpticalModemField />
           <OpticalCapture
-            key={`${attempt}-${modem}`}
-            decode={modem === "t5" ? "pixels" : "codes"}
+            key={attempt}
+            decode="auto"
             options={options}
             onProgress={setUpdate}
-            onComplete={() => {
+            onComplete={(r) => {
               if (!sink) {
                 setError("This phone's keys are not ready yet.");
                 setCapturing(false);
                 return;
               }
-              // Files were streamed into the sink during open; the result carries no file bytes.
-              setBatches((prev) => [[...sink.files], ...prev]);
-              setCapturing(false);
-              setUpdate(null);
+              const files = [...sink.files];
+              void publisherNote(r, s)
+                .then((note) => {
+                  setBatches((prev) => [{ files, note }, ...prev]);
+                })
+                .catch(() => {
+                  setBatches((prev) => [{ files, note: "Received." }, ...prev]);
+                })
+                .finally(() => {
+                  setCapturing(false);
+                  setUpdate(null);
+                });
             }}
             onError={setError}
           />
@@ -85,7 +93,32 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
         />
       )}
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!capturing && batches.length === 0 ? <P tone="subtle">Tap Receive and point the camera at their screen. The file shows up here. Nothing is uploaded.</P> : null}
+      {!capturing && batches.length === 0 ? <P tone="subtle">Point the camera at their screen. A QR stream, a colour grid, or palette frames are read on their own. Nothing is uploaded.</P> : null}
+      {!capturing ? (
+        <Row>
+          <Button title="Only this phone" tone="ghost" onPress={() => router.push("/offline/receive")} />
+          <Button title="Listen for sound" tone="ghost" onPress={() => router.push("/acoustic/receive")} />
+        </Row>
+      ) : null}
     </>
   );
+}
+
+/** What to say about an open stream's signature. Unsigned is the ordinary case. */
+async function publisherNote(r: DecodeResult, s: ReturnType<typeof useSession>): Promise<string> {
+  const p = r.publisher;
+  if (!p) return "Unsigned. Anyone who could see their screen can open this.";
+  if (!p.signatureValid) return "The stream carries a signature that does not verify. Treat these files as unsigned.";
+  const fp = p.fingerprint;
+  if (s.chain && ctEqual(fp, s.chain.fingerprint)) {
+    const own = [...s.chain.devices.values()].some((d) => d.revokedSeq === undefined && ctEqual(compress(d.signingPublicKey), compress(p.signingKey)));
+    return own ? "Signed by you" : "The stream carries a signature that does not verify. Treat these files as unsigned.";
+  }
+  for (const c of await listContacts()) {
+    if (!ctEqual(fromB64url(c.id), fp) || c.blocked) continue;
+    const chain = cachedChain(c);
+    const signer = chain && [...chain.devices.values()].some((d) => d.revokedSeq === undefined && ctEqual(compress(d.signingPublicKey), compress(p.signingKey)));
+    if (signer) return `Signed by ${c.displayName}`;
+  }
+  return "Signature present. You have not paired with this publisher.";
 }

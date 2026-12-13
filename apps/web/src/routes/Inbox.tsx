@@ -28,7 +28,7 @@ interface Opened {
 export function InboxPage() {
   const s = useSession();
   const location = useLocation();
-  const listenNow = Boolean((location.state as { listen?: boolean } | null)?.listen);
+  const listenNow = Boolean((location.state as { listen?: boolean } | null)?.listen) || new URLSearchParams(location.search).get("listen") === "1";
   const inbox = useInbox();
   const [names, setNames] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
