@@ -10,7 +10,7 @@ use sealed_facet::detect::{
     CornerSet, GridDetector, anchor_center_points, grid_homography, grid_sizes_for, linear_luma,
     pixels_per_cell, sample_luma,
 };
-use sealed_facet::layout::grid_layout;
+use sealed_facet::layout::grid_layout_version;
 use sealed_facet::refine::{
     RefinePoints, RefineResult, anchor_points, refine_homography, refine_points,
 };
@@ -145,6 +145,10 @@ mod unit {
             points: s.points.as_slice().try_into().expect("four points"),
             unit: s.unit,
             score: s.score,
+            mids: [None; 4],
+            version: 0,
+            tag_code: 0,
+            tag_corner_error_px: None,
         }
     }
 
@@ -295,7 +299,7 @@ mod refine {
     fn check_tier(tier: GridTier) {
         let v: Vectors = load(&format!("refine-t{}", tier as u8));
         assert_eq!(v.tier, tier as u8);
-        let layout = grid_layout(tier);
+        let layout = grid_layout_version(tier, 1);
         assert_eq!(layout.n, v.n);
         // anchorPoints rounds σ to 1/50 (0.35 · 50 = 17.5 rounds up to σ = 0.36) and caches per (grid, σ).
         let a = anchor_points(layout, v.sigma);
@@ -378,7 +382,7 @@ mod refine {
 
     #[test]
     fn refine_homography_rejects_bad_input() {
-        let layout = grid_layout(GridTier::T1);
+        let layout = grid_layout_version(GridTier::T1, 1);
         let pts = anchor_points(layout, 0.35);
         let h: Homography = [4.0, 0.0, 10.0, 0.0, 4.0, 10.0, 0.0, 0.0, 1.0];
         let short = LumaPlane {
@@ -509,7 +513,7 @@ mod e2e {
             );
             assert_eq!(grid_sizes_for(got), want.sizes, "set[{i}] sizes");
             for hs in &want.hs {
-                let h = grid_homography(got, hs.n, luma);
+                let h = grid_homography(got, hs.n, luma, 1);
                 match (&h, &hs.h) {
                     (Some(h), Some(w)) => {
                         assert_rel(h, w, 1e-9, &format!("set[{i}] gridHomography({})", hs.n));
@@ -520,10 +524,10 @@ mod e2e {
                 }
             }
         }
-        let coarse = grid_homography(&sets[0], v.n, luma).expect("coarse homography");
+        let coarse = grid_homography(&sets[0], v.n, luma, 1).expect("coarse homography");
         assert_rel(&coarse, &v.coarse, 1e-9, "coarse");
         let tier = GridTier::from_u8(v.tier).expect("grid tier");
-        let pts = anchor_points(grid_layout(tier), v.sigma);
+        let pts = anchor_points(grid_layout_version(tier, 1), v.sigma);
         assert_refined(
             refine_homography(luma, &coarse, &pts),
             &v.refined,
@@ -633,7 +637,7 @@ mod e2e {
             let msets = mdet.detect(&mimg);
             assert!(!msets.is_empty(), "mirrored: expected at least 1 corner set");
             let mluma = mdet.luma.as_ref().unwrap();
-            let mh = grid_homography(&msets[0], v.n, mluma);
+            let mh = grid_homography(&msets[0], v.n, mluma, 1);
             assert!(mh.is_some(), "mirrored: grid_homography should succeed");
         }
     }
@@ -756,12 +760,12 @@ mod fixtures {
                 &format!("{name} detect"),
             );
             // Coarse homography.
-            let coarse = grid_homography(first, f.n, luma)
+            let coarse = grid_homography(first, f.n, luma, 1)
                 .unwrap_or_else(|| panic!("{name}: no homography"));
             assert_rel(&coarse, &f.coarse, 1e-9, &format!("{name} coarse"));
             // Model-based refinement from the coarse pose.
             let tier = GridTier::from_u8(f.tier).expect("grid tier");
-            let pts = anchor_points(grid_layout(tier), f.calibration_in.sigma);
+            let pts = anchor_points(grid_layout_version(tier, 1), f.calibration_in.sigma);
             let refined = refine_homography(luma, &coarse, &pts);
             match (&refined, &f.refine) {
                 (Some(r), Some(w)) => {

@@ -84,6 +84,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       "expo-secure-store",
       "expo-sharing",
       [
+        "expo-splash-screen",
+        {
+          image: "./assets/splash.png",
+          resizeMode: "contain",
+          backgroundColor: "#14110F",
+        },
+      ],
+      [
         "expo-audio",
         {
           microphonePermission: "Sealed listens through the microphone only while you receive a sound transfer or join a call.",

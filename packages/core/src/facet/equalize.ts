@@ -20,7 +20,7 @@
  * The 4 × 4 quadrant coupling inside a cell is handled exactly in step 2; the Gaussian stage uses a diagonal prior
  * per component, the standard EP approximation.
  */
-import { glyphFills } from "./glyphs";
+import { glyphFills, meanFill } from "./glyphs";
 import { adjointFeatures, NormalOperator, type ResponseModel } from "./model";
 
 const operatorCache = new Map<string, NormalOperator>();
@@ -53,6 +53,12 @@ export interface EpProblem {
   readonly centroids: Float32Array;
   /** Noise variance per feature component (units of y²). */
   readonly noiseVariance: number;
+  /**
+   * Optional LDA colour decisions per unknown cell (indexed like `cells`): the initial Gaussian
+   * prior mean is mixed toward the LDA colour's expected source and its variance shrunk, by the
+   * per-cell confidence. Colour only — shape stays uniform.
+   */
+  readonly ldaPriors?: { readonly colour: Uint8Array; readonly confidence: Float32Array };
 }
 
 export interface EpOptions {
@@ -143,11 +149,28 @@ export function epDetect(problem: EpProblem, opts: EpOptions = DEFAULT_EP_OPTION
         q0[i] = (q0[i] as number) + (v * v) / S;
       }
     }
+    const fillMean = meanFill(K);
     for (let j = 0; j < count; j++) {
       const c = cells[j] as number;
       for (let i = 0; i < 12; i++) {
         mPri[c * 12 + i] = m0[i] as number;
         vPri[c * 12 + i] = Math.max((q0[i] as number) - (m0[i] as number) * (m0[i] as number), opts.minVariance);
+      }
+      // LDA colour prior: mix the uniform prior mean toward the LDA colour's expected source
+      // (mean fill × centroid, same in every quadrant — shape stays unknown) and shrink the variance.
+      if (problem.ldaPriors) {
+        const w = Math.min(0.85, Math.max(0, problem.ldaPriors.confidence[j] as number));
+        const lk = problem.ldaPriors.colour[j] as number;
+        if (w > 0 && lk < K) {
+          for (let q = 0; q < 4; q++) {
+            for (let ch = 0; ch < 3; ch++) {
+              const idx = c * 12 + q * 3 + ch;
+              const lm = fillMean * (centroids[lk * 3 + ch] as number);
+              mPri[idx] = (1 - w) * (mPri[idx] as number) + w * lm;
+              vPri[idx] = Math.max((vPri[idx] as number) * (1 - 0.8 * w), opts.minVariance);
+            }
+          }
+        }
       }
     }
   }

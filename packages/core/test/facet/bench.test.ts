@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { BenchmarkMeter, benchmarkFileName, benchmarkPayload, formatBenchmarkReport, parseBenchmarkFileName, prepareBenchmarkStream } from "../../src/facet/bench";
+import type { GridFrameDecoder, RgbaImage } from "../../src/facet/index";
+
+/** A native decoder that finds nothing in any frame (Part A: the phone's native decoder missing frames). */
+const blindNative: GridFrameDecoder = {
+  push(_image: RgbaImage): Uint8Array[] {
+    return [];
+  },
+  pushRaw(): Uint8Array[] {
+    return [];
+  },
+  get pixelsPerCell(): number {
+    return 0;
+  },
+  dispose(): void {},
+};
 
 /** A fake clock the meter reads: each detector read advances it by `stepMs`. */
 function clock(stepMs: number) {
@@ -112,6 +127,34 @@ describe("optical benchmark", () => {
     expect(r.verified).toBe(true);
     expect(r.payloadBytes).toBe(size);
     expect(r.tier).toBe(4);
+  });
+
+  it("pushRaw falls back to the JavaScript grid decoder when native returns no frames (Part A)", { timeout: 240_000 }, async () => {
+    // Regression: before the fix, pushRaw dropped every frame the native decoder missed — including the
+    // rare calibration (1/64) and descriptor (1/32) frames — so the meter could sit at valid frames > 0
+    // with symbols 0/0 and goodput 0 indefinitely. With a blind native decoder the JavaScript fallback
+    // must carry the run to verified on its own.
+    const c = clock(100);
+    const meter = new BenchmarkMeter(c.now);
+    meter.useNative(blindNative);
+
+    const { sender, size } = await prepareBenchmarkStream({ size: 16 * 1024, tier: 1, seed: 4242 });
+    for (let i = 0; i < 120 && !meter.complete; i++) {
+      const frame = sender.next();
+      const img = sender.render(frame, 768);
+      meter.pushRaw(img.data as Uint8Array, img.width, img.height, img.width * 4, "rgba");
+      c.tick();
+      if (i === 5) expect(meter.report().symbolsNeeded).toBeGreaterThan(0);
+    }
+
+    expect(meter.complete).toBe(true);
+    await meter.finished();
+    const r = meter.report();
+    expect(r.stage).toBe("verified");
+    expect(r.verified).toBe(true);
+    expect(r.payloadBytes).toBe(size);
+    expect(r.tier).toBe(1);
+    expect(r.goodputBytesPerSecond).toBeGreaterThan(0);
   });
 
   it("streams and verifies Tier 5 Learned Optical Modem through BenchmarkMeter", async () => {

@@ -4,7 +4,7 @@ import { P256 } from "./primitives";
 import type { SigningKey } from "./keys";
 
 /** Domain-separated signature types (spec §5.5). */
-export type SignatureType = "manifest" | "link" | "prekey" | "signal" | "broadcast" | "request" | "approval" | "mailbox" | "contact";
+export type SignatureType = "manifest" | "link" | "prekey" | "signal" | "broadcast" | "request" | "approval" | "mailbox" | "contact" | "monitor";
 
 /** The exact bytes ECDSA-SHA256 is computed over: "sealed/v1/sig/" ∥ type ∥ 0x00 ∥ canonical CBOR. */
 export function signingInput(type: SignatureType, object: CborValue): Uint8Array {

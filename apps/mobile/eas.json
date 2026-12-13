@@ -46,6 +46,7 @@
       }
     },
     "production": {
+      "distribution": "store",
       "autoIncrement": true,
       "channel": "production",
       "env": {
@@ -55,7 +56,11 @@
     }
   },
   "submit": {
-    "production": {},
+    "production": {
+      "ios": {
+        "ascAppId": "6828164646"
+      }
+    },
     "preview:testflight": {
       "ios": {
         "ascAppId": "6828164646"

@@ -3,14 +3,14 @@ import {
   AcousticReceiver,
   airgapAcousticReceiverSas,
   createReverseKeyOffer,
-  openAcousticEnvelope,
+  openAcousticEnvelopeToSink,
 } from "@sealed/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { captureAcousticReceiver } from "../../src/lib/acoustic-audio";
 import { codeOrigin } from "../../src/lib/config";
-import { storeOpened, type ReceivedFile } from "../../src/lib/received";
+import { ReceiveSink, type ReceivedFile } from "../../src/lib/received";
 import { useSession } from "../../src/lib/session";
 import { Button, CheckCode, Notice, P, Progress, Screen, Title, errorMessage } from "../../src/ui/kit";
 
@@ -46,9 +46,11 @@ export default function AcousticReceive() {
           if (next) setSas(next);
         },
       });
-      const opened = await openAcousticEnvelope(receiver, { device: s.keys });
-      const stored = await storeOpened(s.keys.agreement, opened.files);
-      setFiles(stored);
+      // Stream the Envelope straight into the sink: the plaintext never exists as a whole file in
+      // memory, which is what keeps iOS from terminating the app at completion.
+      const sink = new ReceiveSink(s.keys.agreement);
+      await openAcousticEnvelopeToSink(receiver, { device: s.keys }, sink);
+      setFiles([...sink.files]);
     } catch (e) {
       if ((e as Error).message !== "aborted") setError(errorMessage(e));
     } finally {

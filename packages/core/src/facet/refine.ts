@@ -128,6 +128,14 @@ export function refinePoints(layout: GridLayout, sigma: number, strips: Uint8Arr
     [n - A, n - A, n + q, n + q],
     [-q, n - A, A, n + q],
   ];
+  // Codec v2 mid-edge lock anchors (ADR-0025): each 6 × 6 anchor plus its margin, so the refinement that fits
+  // the homography also sees the directly measured edge positions. (The `levels` table already marks mid cells
+  // from `anchorLight`; only the sample regions are new.)
+  for (const [cx, cy] of layout.midCenters) {
+    const ox = cx - 3;
+    const oy = cy - 3;
+    regions.push([ox - q, oy - q, ox + 6 + q, oy + 6 + q]);
+  }
   if (strips) {
     regions.push([A, -q, n - A, 2], [A, n - 2, n - A, n + q]);
   }
@@ -137,9 +145,9 @@ export function refinePoints(layout: GridLayout, sigma: number, strips: Uint8Arr
 
 const pointCache = new Map<string, RefinePoints>();
 
-/** Anchor-only points, cached per (grid, σ). */
+/** Anchor-only points, cached per (grid, version, σ). */
 export function anchorPoints(layout: GridLayout, sigma: number): RefinePoints {
-  const key = `${layout.n}/${Math.round(sigma * 50)}`;
+  const key = `${layout.n}v${layout.version}/${Math.round(sigma * 50)}`;
   let p = pointCache.get(key);
   if (!p) {
     p = refinePoints(layout, Math.round(sigma * 50) / 50, null);

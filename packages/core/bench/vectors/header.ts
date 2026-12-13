@@ -18,8 +18,11 @@ const payloads = [new Uint8Array(0), rand(10), rand(64), rand(200)];
 
 const enc = headers.map((h, i) => {
   const payload = payloads[i % payloads.length] as Uint8Array;
-  const header = encodeFrameHeader(h, payload);
+  // Pinned to codec v1: the committed Rust parity vectors stay valid for the v1 Rust decoder (ADR-0025).
+  const header = encodeFrameHeader(h, payload, 1);
   const parsed = parseFrameHeader(header)!;
+  // The Rust parity struct has no version field: emit the v1 shape (ADR-0025).
+  const { version: _version, ...parsedV1 } = parsed;
   const strip = headerStripBits(header);
   // Corruptions: flip bits in the strip; with and without confidence.
   const flips: { positions: number[]; conf: number[] | null; decoded: string | null }[] = [];
@@ -43,12 +46,18 @@ const enc = headers.map((h, i) => {
     header: { ...h, streamId: bytes(h.streamId) },
     payload: bytes(payload),
     encoded: bytes(header),
-    parsed: { ...parsed, streamId: bytes(parsed.streamId) },
+    parsed: { ...parsedV1, streamId: bytes(parsed.streamId) },
     crcMatches: headerCrcMatches(header, payload),
     crcMismatch: headerCrcMatches(header, Uint8Array.from(payload.length ? [payload[0]! ^ 1, ...payload.subarray(1)] : [1])),
     strip: Array.from(strip).join(""),
     flips,
   };
 });
-const badHeaders = [bytes(new Uint8Array(11)), bytes(Uint8Array.from([0xf0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xe1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xf1, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xf1, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))].map((b) => ({ bytes: b, parsed: parseFrameHeader(Buffer.from(b, "base64")) !== null }));
+// Pinned to the v1 Rust decoder's contract (ADR-0025): version 1 only, grid tiers 0-3. The TS parser is
+// lenient (it also accepts tiers 4/5 via isTier and version 2), so its raw verdict would drift from the
+// committed vectors — e.g. the tier-4 entry [0xf1, 0x80, ...] parses in TS but not in Rust.
+const badHeaders = [bytes(new Uint8Array(11)), bytes(Uint8Array.from([0xf0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xe1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xf1, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), bytes(Uint8Array.from([0xf1, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))].map((b) => {
+  const p = parseFrameHeader(Buffer.from(b, "base64"));
+  return { bytes: b, parsed: p !== null && p.version === 1 && p.tier <= 3 };
+});
 print({ crcCheck, crcParts, crcEmpty, headers: enc, badHeaders });

@@ -16,6 +16,9 @@
   "workers_dev": true,
   "observability": { "enabled": true },
 
+  // Custom domain (DNS record created 2026-10-30; kept in config so redeploys keep it attached).
+  "routes": [{ "pattern": "sealed-relay.gialabs.sh", "custom_domain": true }],
+
   "durable_objects": {
     "bindings": [
       { "name": "TRANSFER", "class_name": "TransferDO" },

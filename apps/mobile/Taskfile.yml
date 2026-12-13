@@ -42,6 +42,12 @@ tasks:
     cmds:
       - task: export
 
+  build:facet-ios:
+    desc: Cross-compile the Rust grid decoder into the iOS xcframework (macOS with Xcode; alias for the repo-root task)
+    dir: ../..
+    cmds:
+      - tools/build-facet-native.sh ios
+
   build:eas:ios:
     desc: Trigger an EAS development build for physical iOS devices
     cmds:

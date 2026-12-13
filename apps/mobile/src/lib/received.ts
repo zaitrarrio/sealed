@@ -200,18 +200,15 @@ export class ReceiveSink implements ExtractSink {
   }
 }
 
-/** Stores whole in-memory files (optical receives) the same way. */
-export async function storeOpened(deviceKey: AgreementKey, opened: readonly { entry: FileEntry; data: Uint8Array }[], from?: string): Promise<ReceivedFile[]> {
-  const sink = new ReceiveSink(deviceKey, from);
-  for (const { entry, data } of opened) {
-    sink.onFileStart();
-    for (let off = 0; off < data.length || off === 0; off += CHUNK) {
-      await sink.onFileData(entry, data.subarray(off, off + CHUNK));
-      if (data.length === 0) break;
-    }
-    await sink.onFileEnd(entry);
-  }
-  return sink.files;
+/**
+ * Sets the `from` label on files already stored (in memory and in the index). Streaming receives cannot
+ * know the sender's display name until the Envelope is open — the sink records files before that — so the
+ * completion handler patches it afterwards instead of passing it at construction.
+ */
+export async function setReceivedFrom(files: readonly ReceivedFile[], from: string): Promise<void> {
+  for (const f of files) f.from = from;
+  const ids = new Set(files.map((f) => f.id));
+  await updateIndex((list) => list.map((r) => (ids.has(r.id) ? { ...r, from } : r)));
 }
 
 export function baseName(path: string): string {

@@ -1,5 +1,5 @@
 /** Stage timings of the JavaScript grid decoder on simulated captures (`pnpm bench:profile`). */
-import { prepareBenchmarkStream, type Tier } from "../src/index";
+import { TIERS, prepareBenchmarkStream, type Tier } from "../src/index";
 import { cellSizeFor } from "../src/facet/render";
 import { CameraChannel } from "../test/facet/channel";
 import { GridDetector, gridHomography, gridSizesFor } from "../src/facet/detect";
@@ -11,7 +11,7 @@ import { observe, decodeHeaders, decodeData } from "../src/facet/decode";
 import { FacetReceiver } from "../src/facet/receiver";
 
 const tier = Number(process.argv[2] ?? "1") as Tier;
-const n = tier === 3 ? 144 : 112;
+const n = TIERS[tier].grid;
 const { sender } = await prepareBenchmarkStream({ size: 64 * 1024, tier, seed: 1 });
 const channel = new CameraChannel({ seed: 31, blurCells: 0.3, maxRotationDeg: 15, dropRate: 0 });
 const cellPx = cellSizeFor(1000, n);

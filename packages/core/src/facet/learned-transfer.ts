@@ -10,7 +10,7 @@
  *   probabilistic neural equalization, 2D deconvolution, local pilot contrast estimation,
  *   calibrated soft LLR generation, glare erasure tracking, and RaptorQ block reconstruction.
  */
-import { RaptorQEncoder, RaptorQDecoder, encodeOti, planOti, type Oti } from "../fec/index";
+import { RaptorQEncoder, RaptorQDecoder, encodeOti, planOtiForLength, type Oti } from "../fec/index";
 import { SymbolSchedule } from "./sender";
 import { GridDetector, gridHomography, type LumaPlane } from "./detect";
 import {
@@ -59,7 +59,7 @@ export class LearnedTransferSender {
     this.seed = seed >>> 0;
     this.dataLength = data.length;
     this.dataHash = sha256(data);
-    this.oti = planOti(data.length, this.symbolSize, 256);
+    this.oti = planOtiForLength(data.length, this.symbolSize);
     this.encoder = new RaptorQEncoder(data, this.oti);
     this.totalSymbols = Math.ceil(data.length / this.symbolSize);
     this.schedule = new SymbolSchedule(this.encoder, true, 1.0);
@@ -187,7 +187,7 @@ export class LearnedTransferReceiver {
     this.receiver = new ProbabilisticLearnedReceiver(options);
     if (expectedDataLength) {
       this.payloadBytes = expectedDataLength;
-      this.oti = planOti(expectedDataLength, LEARNED_PAYLOAD_BYTES, 256);
+      this.oti = planOtiForLength(expectedDataLength, LEARNED_PAYLOAD_BYTES);
       this.decoder = new RaptorQDecoder(this.oti);
     }
     this.expectedHash = expectedHash ?? null;
@@ -344,7 +344,7 @@ export class LearnedTransferReceiver {
 
     this.payloadBytes = dataLength;
     this.expectedHash = hash;
-    this.oti = planOti(dataLength, LEARNED_PAYLOAD_BYTES, 256);
+    this.oti = planOtiForLength(dataLength, LEARNED_PAYLOAD_BYTES);
     this.decoder = new RaptorQDecoder(this.oti);
 
     // Flush any pending data symbols

@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RgbaImage } from "@sealed/core";
 import { FacetDecodeSession, type DecodeProgress, type DecodeResult, type DecodeSessionOptions } from "../lib/facet-decode";
-import { createGridDecoder, nativeFormat } from "../lib/native-facet";
+import { createGridDecoder } from "../lib/native-facet";
+import { pushRawFrame } from "../lib/pixel-fallback";
 import type { StreamInfo } from "./camera-overlay";
 import { CodeCamera } from "./CodeCamera";
 import { PixelCamera, type RawFrame } from "./PixelCamera";
@@ -116,13 +117,17 @@ function PixelCapture({ options, onProgress, onComplete, onError, overlay }: Cap
   const learned = options.modem === "t5";
   const native = useMemo(() => (learned ? null : createGridDecoder([1, 2, 3])), [learned]);
   useEffect(() => () => native?.dispose(), [native]);
+  // Cell classifier (Phase 1b): the user's demod setting reaches the native decoder too.
+  useEffect(() => {
+    native?.setDemod?.(options.demod ?? "sealed");
+  }, [native, options.demod]);
+  // AprilTag tracking experiment (Phase 4): the flag reaches the native decoder too.
+  useEffect(() => {
+    native?.setApriltag?.(options.apriltag ?? false);
+  }, [native, options.apriltag]);
   const onImage = useCallback((image: RgbaImage, at: number) => feed((s) => s.push(image, at)), [feed]);
   const onRaw = useCallback(
-    (f: RawFrame, at: number) =>
-      feed((s) => {
-        const frames = native ? native.pushRaw(f.data, f.width, f.height, f.bytesPerRow, nativeFormat(f.format)) : [];
-        return s.pushFrameBytes(frames, at);
-      }),
+    (f: RawFrame, at: number) => feed((s) => pushRawFrame(s, native, f, at)),
     [feed, native],
   );
   return (

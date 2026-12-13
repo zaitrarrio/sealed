@@ -6,11 +6,13 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FacetReceiver, loadNativeDecoder } from "../../src/facet/index";
+import { FacetReceiver, FacetSender, TIERS, loadNativeDecoder } from "../../src/facet/index";
+import { cellSizeFor } from "../../src/facet/render";
+import { CameraChannel, Rng } from "./channel";
 import { renderPatchField, type PatchPacket, TOTAL_PATCHES, PATCH_PAYLOAD_BYTES } from "../../src/facet/patch-modem";
 
 const wasmPath = resolve(__dirname, "../../wasm/sealed_facet.wasm");
-const fixtureDir = resolve(__dirname, "../../../crates/sealed-facet/fixtures");
+const fixtureDir = resolve(__dirname, "../../../../crates/sealed-facet/fixtures");
 const ready = existsSync(wasmPath) && existsSync(fixtureDir);
 
 interface Fixture {
@@ -66,6 +68,36 @@ describe.skipIf(!ready)("native grid decoder (wasm)", () => {
       native.dispose();
     });
   }
+  it("accepts v2 frames (codec v2, ADR-0025) and decodes them natively", { timeout: 120_000 }, async () => {
+    // The Rust decoder now implements the v2 layout (mid-edge lock anchors, grids 120/152), so a v2 frame
+    // must decode natively to the frame the sender emitted — never yield nothing for the JavaScript decoder
+    // to pick up. The stream completes here from native frames alone (fed via pushFrameBytes), which also
+    // proves the native bytes are correct (header CRC + RaptorQ).
+    const factory = await loadNativeDecoder(readFileSync(wasmPath));
+    const native = factory.create([1]);
+    const rng = new Rng(23);
+    const envelope = rng.bytes(4 * 1024);
+    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) } });
+    const receiver = new FacetReceiver();
+    const channel = new CameraChannel({ seed: 71, width: 576, height: 576, blurCells: 0.3, maxRotationDeg: 5, dropRate: 0, scale: [0.9, 1.0] });
+    const sizePx = 580;
+    let nativeDataFrames = 0;
+    let nativeFrames = 0;
+    for (let i = 0; i < 60 && !receiver.progress.complete; i++) {
+      const frame = sender.next();
+      const cap = channel.capture(sender.render(frame, sizePx), cellSizeFor(sizePx, TIERS[1].grid)).image;
+      const frames = native.push(cap);
+      nativeFrames += frames.length;
+      if (frame.type === "data" && frames.length > 0) nativeDataFrames++;
+      for (const f of frames) receiver.pushFrameBytes(f);
+    }
+    expect(nativeDataFrames, "native must decode v2 data frames itself").toBeGreaterThan(0);
+    expect(nativeFrames).toBeGreaterThan(0);
+    expect(receiver.progress.complete).toBe(true);
+    expect(Buffer.from(receiver.result()!)).toEqual(Buffer.from(envelope));
+    native.dispose();
+  });
+
   it("feeds native frames into FacetReceiver.pushFrameBytes", async () => {
     const factory = await loadNativeDecoder(readFileSync(wasmPath));
     const native = factory.create([1]);

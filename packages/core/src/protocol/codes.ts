@@ -9,7 +9,7 @@
  *   /k#<cbor>                            Air-gap reverse key code (§6.5)
  */
 import { fromB64url, toB64url } from "../bytes";
-import { asMap, decodeCbor, encodeCbor, getBytes, getText, getUint } from "../cbor";
+import { asMap, decodeCbor, encodeCbor, getBytes, getOptUint, getText, getUint } from "../cbor";
 import { compress, decompress } from "../crypto/keyid";
 import type { KeyProtection } from "../crypto/keys";
 
@@ -17,7 +17,7 @@ export type ParsedCode =
   | { kind: "claim"; origin: string; transferId: Uint8Array; claimSecret: Uint8Array }
   | { kind: "pair"; origin: string; fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string }
   | { kind: "add-device"; origin: string; agreementPublicKey: Uint8Array; signingPublicKey: Uint8Array; nonce: Uint8Array; label: string; protection: KeyProtection; cosig: Uint8Array }
-  | { kind: "reverse-key"; origin: string; receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string };
+  | { kind: "reverse-key"; origin: string; receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag: boolean };
 
 export class CodeError extends Error {
   constructor(message: string) {
@@ -68,8 +68,10 @@ export function addDeviceCode(origin: string, p: { agreementPublicKey: Uint8Arra
   return `${trimOrigin(origin)}/d#${toB64url(body)}`;
 }
 
-export function reverseKeyCode(origin: string, p: { receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string }): string {
-  const body = encodeCbor({ 1: compress(p.receiverPublicKey), 2: p.nonce, 3: p.tier, 4: p.label.slice(0, 40) });
+export function reverseKeyCode(origin: string, p: { receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag?: boolean }): string {
+  // Field 5 (AprilTag v3 advertisement, Phase 4) is omitted when false, so codes from receivers without the
+  // experiment are byte-identical to before.
+  const body = encodeCbor({ 1: compress(p.receiverPublicKey), 2: p.nonce, 3: p.tier, 4: p.label.slice(0, 40), ...(p.apriltag ? { 5: 1 } : {}) });
   return `${trimOrigin(origin)}/k#${toB64url(body)}`;
 }
 
@@ -127,7 +129,7 @@ function parseAnyOrigin(text: string): ParsedCode {
         };
       }
       case "/k":
-        return { kind: "reverse-key", origin, receiverPublicKey: decompress(getBytes(m, 1, "reverse-key", 33)), nonce: getBytes(m, 2, "reverse-key", 16), tier: getUint(m, 3, "reverse-key"), label: getText(m, 4, "reverse-key") };
+        return { kind: "reverse-key", origin, receiverPublicKey: decompress(getBytes(m, 1, "reverse-key", 33)), nonce: getBytes(m, 2, "reverse-key", 16), tier: getUint(m, 3, "reverse-key"), label: getText(m, 4, "reverse-key"), apriltag: getOptUint(m, 5, "reverse-key") === 1 };
       default:
         throw new CodeError("unknown code type");
     }

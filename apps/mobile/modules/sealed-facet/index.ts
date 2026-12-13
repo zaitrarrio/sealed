@@ -6,7 +6,7 @@
  * The module is optional: without the cross-compiled library (`task build:facet-ios` / `build:facet-android`)
  * `nativeFacetAvailable()` is false and the apps keep the JavaScript decoder.
  */
-import type { GridFrameDecoder, NativePixelFormat, RgbaImage } from "@sealed/core";
+import type { DemodKind, GridFrameDecoder, NativePixelFormat, RgbaImage } from "@sealed/core";
 import { requireOptionalNativeModule } from "expo";
 
 interface NativeModule {
@@ -15,6 +15,10 @@ interface NativeModule {
   destroy(handle: number): void;
   push(handle: number, pixels: Uint8Array, width: number, height: number, stride: number, format: number): string[];
   pixelsPerCell(handle: number): number;
+  /** ABI 3: cell classifier for grid tiers (0 sealed, 1 LDA). */
+  setDemod(handle: number, kind: number): void;
+  /** ABI 4: AprilTag tracking experiment (0 off, 1 on). */
+  setApriltag(handle: number, enabled: number): void;
 }
 
 const native = requireOptionalNativeModule<NativeModule>("SealedFacet");
@@ -58,6 +62,24 @@ export class NativeFacetDecoder implements GridFrameDecoder {
 
   get pixelsPerCell(): number {
     return this.handle && native ? native.pixelsPerCell(this.handle) : 0;
+  }
+
+  /**
+   * Cell classifier for grid tiers (Phase 1b): `sealed` is the VAMP-only default, `lda` the ported
+   * tauri LDA colour demodulator. No-op when the linked module predates ABI 3.
+   */
+  setDemod(kind: DemodKind): void {
+    if (!this.handle || !native || typeof native.setDemod !== "function") return;
+    native.setDemod(this.handle, kind === "lda" ? 1 : 0);
+  }
+
+  /**
+   * AprilTag tracking experiment (Phase 4, ABI 4): on enables the ported tauri tag tracker in the
+   * native decoder. No-op when the linked module predates ABI 4.
+   */
+  setApriltag(enabled: boolean): void {
+    if (!this.handle || !native || typeof native.setApriltag !== "function") return;
+    native.setApriltag(this.handle, enabled ? 1 : 0);
   }
 
   dispose(): void {

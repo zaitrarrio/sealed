@@ -7,10 +7,13 @@
 #![allow(unsafe_code)]
 #![allow(clippy::missing_safety_doc)]
 
+use crate::decode::{DemodKind, LdaMode};
 use crate::receiver::GridDecoder;
 use crate::types::{PixelFormat, RgbaImage};
 
-pub const ABI_VERSION: u32 = 2;
+/// ABI 4 adds `facet_decoder_set_apriltag` (Phase 4 AprilTag tracking experiment); all ABI 3 entry points are
+/// unchanged.
+pub const ABI_VERSION: u32 = 4;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn facet_abi_version() -> u32 {
@@ -126,4 +129,26 @@ pub unsafe extern "C" fn facet_decoder_pixels_per_cell(dec: *const GridDecoder) 
     }
     // SAFETY: valid handle (the host's contract).
     unsafe { &*dec }.pixels_per_cell()
+}
+
+/// Cell classifier for grid tiers (Phase 1b): `kind` 0 = sealed (VAMP only, default), 1 = LDA colour
+/// demod (priors mode). Unknown values select sealed. Takes effect on the next push.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facet_decoder_set_demod(dec: *mut GridDecoder, kind: u32) {
+    if dec.is_null() {
+        return;
+    }
+    // SAFETY: valid handle (the host's contract).
+    unsafe { &mut *dec }.set_demod(DemodKind::from_u8(kind as u8), LdaMode::Priors);
+}
+
+/// AprilTag tracking experiment (Phase 4, opt-in, default off): `enabled` 0 = off, nonzero = on. Takes
+/// effect on the next push; disabling resets the tracking state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn facet_decoder_set_apriltag(dec: *mut GridDecoder, enabled: u32) {
+    if dec.is_null() {
+        return;
+    }
+    // SAFETY: valid handle (the host's contract).
+    unsafe { &mut *dec }.set_apriltag(enabled != 0);
 }

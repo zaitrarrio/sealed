@@ -11,7 +11,7 @@ import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { cachedChain, listContacts } from "../../src/lib/contacts-store";
 import type { DecodeProgress, DecodeResult, DecodeSessionOptions } from "../../src/lib/facet-decode";
-import { storeOpened, type ReceivedFile } from "../../src/lib/received";
+import { ReceiveSink, setReceivedFrom, type ReceivedFile } from "../../src/lib/received";
 import { useSession } from "../../src/lib/session";
 import { Button, Notice, P, Screen, Title, errorMessage } from "../../src/ui/kit";
 
@@ -28,7 +28,10 @@ export default function BroadcastReceive() {
   const [result, setResult] = useState<{ files: ReceivedFile[]; publisher: PublisherView } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const modem = opticalModemSetting(s.settings.opticalModem);
-  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast", modem }), [attempt, modem]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
+  // never exists as a whole file in memory (iOS terminates the app if it does at completion).
+  const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options = useMemo<DecodeSessionOptions>(() => ({ mode: "broadcast", modem, ...(sink ? { sink } : {}) }), [modem, sink]);
 
   const classify = async (r: DecodeResult): Promise<PublisherView> => {
     const p = r.publisher;
@@ -82,10 +85,14 @@ export default function BroadcastReceive() {
             options={options}
             onProgress={setUpdate}
             onComplete={(r) => {
-              if (!s.keys) return;
-              const keys = s.keys;
+              if (!sink) return;
               void classify(r)
-                .then(async (publisher) => setResult({ files: await storeOpened(keys.agreement, r.files, publisher.name ?? "a broadcast"), publisher }))
+                .then(async (publisher) => {
+                  // Files were streamed into the sink during open; the result carries no file bytes.
+                  const files = [...sink.files];
+                  await setReceivedFrom(files, publisher.name ?? "a broadcast");
+                  setResult({ files, publisher });
+                })
                 .catch((e: unknown) => setError(errorMessage(e)));
             }}
             onError={setError}

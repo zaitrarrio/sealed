@@ -84,6 +84,66 @@ export function decodeOti(b: Uint8Array): Oti {
 }
 
 /**
+ * Smallest per-block symbol cap (K'max) that keeps the OTI's 8-bit source-block
+ * count Z <= 255 for an object of `transferLength` bytes at `symbolSize`, never
+ * below `base`.
+ *
+ * Why this exists: some transports fix the symbol size to the packet (the T4/T5
+ * patch modems carry one 48-byte symbol per patch packet; acoustic profiles carry
+ * 32/64-byte symbols), so a large object at the usual cap of 256 symbols/block
+ * needs more than 255 source blocks — and Z is an 8-bit field on the wire, so
+ * `planOti` must throw. Raising the symbol size is not an option there: the
+ * symbol would no longer fit its packet. But the RaptorQ codec itself supports
+ * up to K_PRIME_MAX (56403) source symbols per block (RFC 6330 tables) — the 256
+ * cap is a planner choice, not a codec or wire limit. Raising K'max just enough
+ * is therefore the minimal fix: same symbol size, same packet format, Z <= 255.
+ *
+ * Deterministic in (transferLength, symbolSize, base): the patch/learned paths
+ * do not carry the OTI on the wire — sender and receiver each recompute it from
+ * the descriptor's data length — so both sides must agree without communicating.
+ * This function is that agreement: for every length at or below the old limit
+ * it returns `base` unchanged, so small transfers plan byte-identical OTIs to
+ * before (old builds interoperate exactly); it only grows past `base` for
+ * lengths that threw on old builds anyway.
+ *
+ * Throws when even K'max = MAX_SOURCE_SYMBOLS_PER_BLOCK cannot fit the object
+ * in 255 blocks (F > 255 * K_PRIME_MAX * T) — genuinely out of format.
+ */
+export function sourceSymbolsPerBlockFor(transferLength: number, symbolSize: number, base = 256): number {
+  checkInt(transferLength, "transferLength", 1, MAX_TRANSFER_LENGTH);
+  checkInt(symbolSize, "symbolSize", 1, 0xffff);
+  checkInt(base, "baseMaxSourceSymbolsPerBlock", 1, MAX_SOURCE_SYMBOLS_PER_BLOCK);
+  const kt = Math.ceil(transferLength / symbolSize);
+  const required = Math.ceil(kt / 255);
+  const kMax = Math.max(base, required);
+  if (kMax > MAX_SOURCE_SYMBOLS_PER_BLOCK) {
+    throw new RangeError(
+      `object needs ${Math.ceil(kt / MAX_SOURCE_SYMBOLS_PER_BLOCK)} source blocks (> 255) even at K'max = ${MAX_SOURCE_SYMBOLS_PER_BLOCK}; object too large for one RaptorQ object at symbolSize ${symbolSize}`,
+    );
+  }
+  return kMax;
+}
+
+/**
+ * `planOti` with the per-block cap raised (never lowered) just enough that
+ * Z <= 255. Same wire format, same symbol size — only the block partitioning
+ * changes, and only for objects that `planOti` with the base cap would reject.
+ */
+export function planOtiForLength(
+  transferLength: number,
+  symbolSize: number,
+  baseMaxSourceSymbolsPerBlock = 256,
+  alignment = 8,
+): Oti {
+  return planOti(
+    transferLength,
+    symbolSize,
+    sourceSymbolsPerBlockFor(transferLength, symbolSize, baseMaxSourceSymbolsPerBlock),
+    alignment,
+  );
+}
+
+/**
  * Plan an OTI with N = 1: Kt = ceil(F/T), Z = ceil(Kt / maxSourceSymbolsPerBlock).
  */
 export function planOti(transferLength: number, symbolSize: number, maxSourceSymbolsPerBlock: number, alignment = 8): Oti {

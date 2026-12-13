@@ -35,6 +35,7 @@ import { adjointFeatures, edgeClass, EDGE_CLASSES, newSourceGrid, predictFeature
 import type { GridTier } from "./tiers";
 import { detectFromStats, epDetect } from "./equalize";
 import { vampDetect } from "./vamp";
+import { cellCentres, ldaColourLogPrior, ldaIdeal, type DemodKind, type LdaDemod, type LdaMode } from "./demod-lda";
 const VAMP_ITERATIONS = Number((globalThis as any).process?.env?.VIT ?? 12);
 const VAMP_DAMPING = Number((globalThis as any).process?.env?.VD ?? 0.5);
 
@@ -220,6 +221,8 @@ export interface DataDecodeResult {
   readonly stats: FusionStats | null;
   /** Fraction of codewords that decoded. */
   readonly codewordFraction: number;
+  /** Codewords recovered only by the CRC-gated deep rung (48 erasures). */
+  readonly deepRecovered: number;
 }
 
 /** Edge class index (cy * EDGE_CLASSES + cx) of every grid cell. */
@@ -255,10 +258,23 @@ const EP_CG_TOLERANCE = 1e-6;
 const EP_CHECKPOINTS: readonly number[] = [6, 10, 14, 18];
 
 /**
+ * Cell-classifier choice for the data region (Phase 1b). `sealed` is the existing VAMP-only path.
+ * `lda` classifies colour with the ported tauri LDA demodulator and feeds it into VAMP — as colour
+ * log-priors on the denoiser (`priors`, default) or as an LDA-corrected residual (`features`) — and
+ * learns decision-directed from RS-passing codewords through the supplied stateful `lda` instance
+ * (one per tier, owned by the receiver; omit it and `lda` behaves as `sealed`).
+ */
+export interface DemodOptions {
+  readonly kind: DemodKind;
+  readonly ldaMode?: LdaMode;
+  readonly lda?: LdaDemod;
+}
+
+/**
  * Decodes the data region of a frame (data, descriptor or end) under `header`. `prior` holds fusion statistics
  * from earlier failed captures of the same frame.
  */
-export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: FusionStats | null): DataDecodeResult {
+export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: FusionStats | null, demod?: DemodOptions): DataDecodeResult {
   const layout = obs.layout;
   const n = layout.n;
   const h = candidate.header;
@@ -289,6 +305,16 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
   let okFraction = 0;
   let decoded: DecodedCodewords | null = null;
   let payload: Uint8Array | null = null;
+  let deepRecovered = 0;
+  // LDA colour classification is static per frame (it reads the observation, not the turbo state):
+  // classify once, then feed it into every round as priors or feature corrections.
+  const ldaMode = demod?.ldaMode ?? "priors";
+  const centres = demod?.kind === "lda" && demod.lda ? cellCentres(obs.feat, n) : null;
+  const ldaIdealVec = centres ? ldaIdeal(tier) : null;
+  const ldaClass = centres && demod?.lda ? demod.lda.classify(centres, n, obs.centroids, ldaIdealVec as Float32Array) : null;
+  // Header CRC gate for the deep erasure rung: a deep-retry codeword is trusted only when the assembled
+  // payload matches the header it was decoded under.
+  const crcCheck = (p: Uint8Array): boolean => headerCrcMatches(candidate.bytes, p);
 
   for (let round = 0; round <= TURBO_ROUNDS; round++) {
     const positions: number[] = [];
@@ -300,6 +326,35 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
       const v = (obs.feat[i] as number) - (pred[i] as number);
       y[i] = v === v ? v : 0;
     }
+    if (ldaClass && ldaMode === "features") {
+      // LDA-corrected features: force each unknown cell's residual mean to agree with LDA's
+      // equalised colour estimate — expected residual mean = equalised source mean − predicted
+      // known contribution. The shift is common-mode across quadrants, so shape information in
+      // the residual's quadrant structure is untouched.
+      for (let j = 0; j < positions.length; j++) {
+        const cell = cells[j] as number;
+        for (let ch = 0; ch < 3; ch++) {
+          let yMean = 0;
+          let predMean = 0;
+          for (let q = 0; q < 4; q++) {
+            yMean += (y[cell * 12 + q * 3 + ch] as number) / 4;
+            predMean += (pred[cell * 12 + q * 3 + ch] as number) / 4;
+          }
+          const delta = (ldaClass.equalised[cell * 3 + ch] as number) - predMean - yMean;
+          for (let q = 0; q < 4; q++) y[cell * 12 + q * 3 + ch] = (y[cell * 12 + q * 3 + ch] as number) + delta;
+        }
+      }
+    }
+    // LDA colour priors for this round's unknown cells (positions shrink across turbo rounds).
+    let ldaLogPrior: Float32Array | undefined;
+    if (ldaClass && ldaMode === "priors") {
+      const K = obs.centroids.length / 3;
+      ldaLogPrior = new Float32Array(positions.length * K);
+      for (let j = 0; j < positions.length; j++) {
+        const cell = cells[j] as number;
+        ldaLogPrior.set(ldaColourLogPrior(ldaClass.colour[cell] as number, ldaClass.reliability[cell] as number, K), j * K);
+      }
+    }
     let res: StreamDecodeResult | null = null;
     const tryDecode = (aSym: Uint8Array, aMargin: Float32Array, maxFailures: number): StreamDecodeResult => {
       for (let i = 0; i < positions.length; i++) {
@@ -308,10 +363,10 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
         margin[p] = aMargin[i] as number;
       }
       const { stream, conf } = cellsToStreamWithConf(layout, sym, knownMargins(margin, known));
-      return decodeStream(layout, stream, mask, conf, undefined, decoded ?? undefined, maxFailures);
+      return decodeStream(layout, stream, mask, conf, undefined, decoded ?? undefined, maxFailures, crcCheck);
     };
     const ep = vampDetect(
-      { n, model: obs.model, y, cells, centroids: obs.centroids, noiseVariance: s2 },
+      { n, model: obs.model, y, cells, centroids: obs.centroids, noiseVariance: s2, ...(ldaLogPrior ? { ldaLogPrior } : {}) },
       {
         iterations: VAMP_ITERATIONS,
         damping: VAMP_DAMPING,
@@ -328,6 +383,17 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     okFraction = result.ok.reduce((a, v) => a + v, 0) / layout.codewords;
     if (result.payload) {
       payload = result.payload;
+      deepRecovered = result.deepRecovered;
+      if (ldaClass && centres && demod?.lda && ldaIdealVec) {
+        // Decision-directed learning from RS-passing codewords only: a cell's colour label is
+        // trusted when every codeword its bits come from decoded.
+        const labels = new Uint8Array(n * n).fill(255);
+        for (let p = 0; p < used; p++) {
+          if (!cellFromDecodedCodewords(p, layout, result.ok)) continue;
+          labels[order[p] as number] = (sym[p] as number) >> 4;
+        }
+        demod.lda.learn(centres, n, labels, obs.centroids, ldaIdealVec);
+      }
       break;
     }
 
@@ -340,8 +406,8 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
       lastStats = { b, m, captures: 1 };
       if (prior && prior.b.length === b.length && prior.m.length === m.length) {
         const fused = fuseStats(prior, lastStats);
-        const out = decodeFromStats(layout, fused, obs.centroids, mask);
-        if (out) return { payload: out, stats: null, codewordFraction: 1 };
+        const out = decodeFromStats(layout, fused, obs.centroids, mask, crcCheck);
+        if (out?.payload) return { payload: out.payload, stats: null, codewordFraction: 1, deepRecovered: out.deepRecovered };
         lastStats = fused;
       }
     }
@@ -359,8 +425,8 @@ export function decodeData(obs: Observation, candidate: HeaderCandidate, prior: 
     decoded = { ok: result.ok, stream: result.stream };
     if (gained === 0) break;
   }
-  if (payload) return { payload, stats: null, codewordFraction: 1 };
-  return { payload: null, stats: lastStats, codewordFraction: okFraction };
+  if (payload) return { payload, stats: null, codewordFraction: 1, deepRecovered };
+  return { payload: null, stats: lastStats, codewordFraction: okFraction, deepRecovered: 0 };
 }
 
 function knownMargins(margin: Float32Array, known: Uint8Array): Float32Array {
@@ -413,14 +479,20 @@ export function fuseStats(a: FusionStats, b: FusionStats): FusionStats {
 }
 
 /** Decodes a payload from (fused) sufficient statistics without interference re-estimation. */
-function decodeFromStats(layout: GridLayout, stats: FusionStats, centroids: Float32Array, mask: Uint8Array): Uint8Array | null {
+function decodeFromStats(
+  layout: GridLayout,
+  stats: FusionStats,
+  centroids: Float32Array,
+  mask: Uint8Array,
+  crcCheck?: (payload: Uint8Array) => boolean,
+): StreamDecodeResult | null {
   const used = layout.cellsUsed;
   const classes = cellClasses(layout.n);
   const entryClasses = new Uint8Array(used);
   for (let p = 0; p < used; p++) entryClasses[p] = classes[layout.dataOrder[p] as number] as number;
   const { sym, margin } = detectFromStats(stats.b, stats.m, entryClasses, centroids);
   const { stream, conf } = cellsToStreamWithConf(layout, sym, margin);
-  return decodeStream(layout, stream, mask, conf).payload;
+  return decodeStream(layout, stream, mask, conf, undefined, undefined, Infinity, crcCheck);
 }
 
 /** CRC check of a decoded payload against its header. */

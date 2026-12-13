@@ -13,9 +13,14 @@ import {
   LearnedTransferReceiver,
   airgapReceiverSas,
   openOpticalEnvelope,
+  openOpticalEnvelopeToSink,
   unwrapKey,
+  type CapabilityMeasurement,
+  type DemodKind,
   type DeviceKeys,
+  type ExtractSink,
   type FileEntry,
+  type LdaMode,
   type OpticalModem,
   type ReceiveProgress,
   type RgbaImage,
@@ -28,7 +33,8 @@ export interface DecodeProgress {
   sas: string | null;
   senderLabel: string | null;
   files: { path: string; size: number }[] | null;
-  measurement: { captureFps: number; pixelsPerCell: number; decodeMsPerFrame: number };
+  /** From `FacetReceiver.measure()`: capture fps, pixels per cell, decode time, and Phase 0 receive metrics. */
+  measurement: CapabilityMeasurement;
 }
 
 export interface OpenedFile {
@@ -49,24 +55,46 @@ export interface DecodeSessionOptions {
   modem?: OpticalModem;
   /** Air-gap: this device's keys and the nonce of the reverse key code it displayed. */
   airgap?: { device: DeviceKeys; nonce: Uint8Array };
+  /**
+   * Where completed files go. When set, the Envelope is opened straight into the sink chunk by chunk and
+   * `DecodeResult.files` is empty — the plaintext never exists as a whole file in memory, which is what
+   * keeps iOS from terminating the app at completion. Mobile receivers must set this; without it the
+   * session falls back to the whole-file open (kept for tests and for callers that genuinely need bytes).
+   */
+  sink?: ExtractSink;
+  /** Cell classifier for grid tiers (Phase 1b); the setting lives in device Settings and defaults to `sealed`. */
+  demod?: DemodKind;
+  ldaMode?: LdaMode;
+  /** AprilTag tracking experiment (Phase 4, opt-in, default off). */
+  apriltag?: boolean;
 }
 
 export class FacetDecodeSession {
-  private receiver = new FacetReceiver();
+  private receiver: FacetReceiver;
   private learned = new LearnedTransferReceiver();
   private framesSeen = 0;
   private manifestFiles: { path: string; size: number }[] | null = null;
   private manifestTried: object | null = null;
   private done = false;
 
-  constructor(private readonly opts: DecodeSessionOptions) {}
+  constructor(private readonly opts: DecodeSessionOptions) {
+    this.receiver = new FacetReceiver({
+      ...(opts.demod ? { demod: opts.demod } : {}),
+      ...(opts.ldaMode ? { ldaMode: opts.ldaMode } : {}),
+      ...(opts.apriltag !== undefined ? { apriltag: opts.apriltag } : {}),
+    });
+  }
 
   get finished(): boolean {
     return this.done;
   }
 
   reset(): void {
-    this.receiver = new FacetReceiver();
+    this.receiver = new FacetReceiver({
+      ...(this.opts.demod ? { demod: this.opts.demod } : {}),
+      ...(this.opts.ldaMode ? { ldaMode: this.opts.ldaMode } : {}),
+      ...(this.opts.apriltag !== undefined ? { apriltag: this.opts.apriltag } : {}),
+    });
     this.learned = new LearnedTransferReceiver();
     this.framesSeen = 0;
     this.manifestFiles = null;
@@ -111,7 +139,7 @@ export class FacetDecodeSession {
     };
     if (!progress.complete || this.done) return { update };
     this.done = true;
-    return { update, result: await this.open() };
+    return { update, result: this.opts.sink ? await this.openToSink(this.opts.sink) : await this.open() };
   }
 
   private sas(): string | null {
@@ -129,11 +157,16 @@ export class FacetDecodeSession {
       sas: this.sas(),
       senderLabel: this.learned.descriptor?.senderLabel ?? null,
       files: this.manifestFiles,
-      measurement: { captureFps: 0, pixelsPerCell: 0, decodeMsPerFrame: 0 },
+      measurement: {
+        captureFps: 0,
+        pixelsPerCell: 0,
+        decodeMsPerFrame: 0,
+        metrics: { trackSource: null, cornerErrorPx: null, crcFailedTiles: null, glareSuspectTiles: null, stageTimes: null, zeroTileStreak: 0 },
+      },
     };
     if (!progress.complete || this.done) return { update };
     this.done = true;
-    return { update, result: await this.openLearned() };
+    return { update, result: this.opts.sink ? await this.openLearnedToSink(this.opts.sink) : await this.openLearned() };
   }
 
   private async openLearned(): Promise<DecodeResult> {
@@ -142,6 +175,17 @@ export class FacetDecodeSession {
     return {
       mode: opened.mode,
       files: opened.files.map((f) => ({ entry: f.entry, data: f.data })),
+      sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
+      publisher: opened.publisher ?? null,
+    };
+  }
+
+  private async openLearnedToSink(sink: ExtractSink): Promise<DecodeResult> {
+    const opened = await openOpticalEnvelopeToSink(this.learned, this.opts.airgap ? { device: this.opts.airgap.device } : {}, sink);
+    const s = opened.manifest.sender;
+    return {
+      mode: opened.mode,
+      files: [],
       sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
       publisher: opened.publisher ?? null,
     };
@@ -170,6 +214,21 @@ export class FacetDecodeSession {
     return {
       mode: opened.mode,
       files: opened.files.map((f) => ({ entry: f.entry, data: f.data })),
+      sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
+      publisher: opened.publisher ?? null,
+    };
+  }
+
+  /**
+   * Streaming open into a caller-owned sink. The result carries no file bytes (`files` is empty) — the
+   * caller reads what was stored from the sink itself. This is the path every mobile receive must use.
+   */
+  private async openToSink(sink: ExtractSink): Promise<DecodeResult> {
+    const opened = await openOpticalEnvelopeToSink(this.receiver, this.opts.airgap ? { device: this.opts.airgap.device } : {}, sink);
+    const s = opened.manifest.sender;
+    return {
+      mode: opened.mode,
+      files: [],
       sender: s ? { label: s.label, signingPublicKey: s.signingPublicKey, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) } : null,
       publisher: opened.publisher ?? null,
     };

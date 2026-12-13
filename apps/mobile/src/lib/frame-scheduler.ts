@@ -5,6 +5,7 @@
  *
  * Pure logic, independent of the DOM, so it is unit-tested with synthetic timestamps.
  */
+import { dualPlacementForTier, dualSideModules } from "@sealed/core";
 
 export interface SchedulerOptions {
   /** Number of recent refresh intervals used for the rate estimate. */
@@ -108,6 +109,39 @@ export class FrameScheduler {
 export function streamSizePx(cssWidth: number, cssHeight: number, dpr: number, marginCss = 16): number {
   const side = Math.max(0, Math.min(cssWidth, cssHeight) - marginCss * 2);
   return Math.floor(side * Math.max(1, dpr));
+}
+
+/**
+ * Dual-code grid slots (Phase 2): two squares of one grid tier side by side, sized by the dual-placement
+ * gate so each code keeps its integer pixels-per-module (never the largest-that-fits guess — that could drop
+ * a code below 4 px/module). Returns null when two codes do not fit this display; the caller shows one code.
+ * `areaW`/`areaH` are the stream area in CSS pixels; `dpr` converts to the device pixels the gate uses.
+ */
+export function dualGridSlots(
+  tier: 1 | 2 | 3,
+  areaW: number,
+  areaH: number,
+  dpr: number,
+  gap = 8,
+): CodeSlot[] | null {
+  const placement = dualPlacementForTier(tier, Math.floor(areaW * dpr), Math.floor(areaH * dpr));
+  if (!placement) return null;
+  const sideModules = dualSideModules(tier);
+  const side = (placement.scale * sideModules) / dpr;
+  if (placement.axis === "x") {
+    const x0 = Math.floor((areaW - (2 * side + gap)) / 2);
+    const y0 = Math.floor((areaH - side) / 2);
+    return [
+      { x: x0, y: y0, side },
+      { x: x0 + side + gap, y: y0, side },
+    ];
+  }
+  const x0 = Math.floor((areaW - side) / 2);
+  const y0 = Math.floor((areaH - (2 * side + gap)) / 2);
+  return [
+    { x: x0, y: y0, side },
+    { x: x0, y: y0 + side + gap, side },
+  ];
 }
 
 export interface CodeSlot {

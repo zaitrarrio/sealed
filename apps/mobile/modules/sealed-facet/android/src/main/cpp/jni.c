@@ -44,3 +44,15 @@ JNIEXPORT jfloat JNICALL Java_to_sealed_facet_Native_pixelsPerCell(JNIEnv *env, 
   (void)env; (void)cls;
   return facet_decoder_pixels_per_cell((const facet_decoder *)(intptr_t)dec);
 }
+
+/* Cell classifier for grid tiers (Phase 1b, ABI 3): 0 sealed, 1 LDA colour demod. */
+JNIEXPORT void JNICALL Java_to_sealed_facet_Native_setDemod(JNIEnv *env, jclass cls, jlong dec, jint kind) {
+  (void)env; (void)cls;
+  facet_decoder_set_demod((facet_decoder *)(intptr_t)dec, (uint32_t)kind);
+}
+
+/* AprilTag tracking experiment (Phase 4, ABI 4): 0 off, nonzero on. */
+JNIEXPORT void JNICALL Java_to_sealed_facet_Native_setApriltag(JNIEnv *env, jclass cls, jlong dec, jint enabled) {
+  (void)env; (void)cls;
+  facet_decoder_set_apriltag((facet_decoder *)(intptr_t)dec, (uint32_t)enabled);
+}

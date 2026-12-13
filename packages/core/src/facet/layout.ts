@@ -15,11 +15,24 @@
  *   TL  D1 L4 D1        TR  D1 L1 D2 L1 D1        BR  D2 L2 D2        BL  D6
  * Along any line through the center of concentric squares the run lengths scale uniformly, so the ratios hold
  * under rotation and perspective. TL has a 4 × 4 light center that receivers use as their white reference.
+ *
+ * Codec v2 (ADR-0025) adds one 6 × 6 mid-edge anchor at the midpoint of each edge, just inside the header
+ * strips (top: rows 2–7, bottom: rows N−8…N−3, left: cols 2–7, right: cols N−8…N−3, all centered on the edge
+ * midpoint). All four share bands [1, 0, 1], so a line through the center reads L D1 L2 D1 L — interior runs
+ * [1, 2, 1]. The pattern is deliberately distinct from every corner interior (see detect.ts: the
+ * (unit, erosion) least-squares fit of [1, 2, 1] to a corner template needs erosion |2e| ≈ 0.67·u, and the
+ * detector's erosion-penalized template score rejects such fits in favour of the exact mid fit). The mids let
+ * the receiver measure each edge's position directly and fit the homography to eight points instead of four,
+ * and a frame whose corners are degraded can still be bounded from the mids alone. Growing the grid (v1
+ * 112/144 → v2 120/152) pays for the 4 × 36 lock cells: v2 spares are 1696 / 1938 / 2354 data cells for
+ * T1/T2/T3 (v1 spares were 16 / 258 / 162, so a perimeter ring or extra 8 × 8 anchors did not fit).
  */
 import type { Tier } from "./types";
-import { TIERS, type GridTier } from "./tiers";
+import { APRILTAG_CODEC_VERSION, CODEC_VERSION } from "./header";
+import { TIERS, V1_GRID, type GridTier } from "./tiers";
 import { Xorshift32, seedFrom, shuffleInPlace } from "./random";
 import { GRAY_RAMP } from "./palette";
+import { CODE_A_IDS, CODE_B_IDS, tagDark } from "./tag36h11";
 
 export const QUIET_CELLS = 2;
 export const ANCHOR_CELLS = 8;
@@ -63,6 +76,33 @@ export const ANCHOR_QUIET_SIDES: readonly (readonly [number, number])[] = [
   [-1, 1],
 ];
 
+/** Codec v2 mid-edge anchors (ADR-0025): 6 × 6 cells, one per edge midpoint. */
+export const MID_CELLS = 6;
+/** Light (1) / dark (0) for bands 0 (outer) … 2 (center 2 × 2) of a mid-edge anchor. */
+export const MID_BANDS: readonly [number, number, number] = [1, 0, 1];
+/** Interior run lengths (cells) along a line through a mid-edge anchor's center: D1 L2 D1. */
+export const MID_INTERIOR_RUNS: readonly number[] = [1, 2, 1];
+/** Mid-edge anchor origins (top, right, bottom, left) for an N-cell grid, as [x0, y0] cell origins. */
+export function midAnchorOrigins(n: number): readonly (readonly [number, number])[] {
+  const h = n / 2 - MID_CELLS / 2;
+  return [
+    [h, 2],
+    [n - 2 - MID_CELLS, h],
+    [h, n - 2 - MID_CELLS],
+    [2, h],
+  ];
+}
+/** Mid-edge anchor centers in grid units, by edge (top, right, bottom, left). */
+export function midCenterPoints(n: number): [number, number][] {
+  const h = n / 2;
+  return [
+    [h, 5],
+    [n - 5, h],
+    [h, n - 5],
+    [5, h],
+  ];
+}
+
 export const enum CellKind {
   Data = 0,
   Anchor = 1,
@@ -72,6 +112,14 @@ export const enum CellKind {
 
 export interface GridLayout {
   readonly tier: GridTier;
+  /** Codec version of this layout (1 = corner anchors only; 2 = + mid-edge lock anchors; 3 = v2 with AprilTag corners). */
+  readonly version: 1 | 2 | 3;
+  /**
+   * AprilTag code (0 = A, 1 = B) whose tag IDs are painted in the corner zones of a v3 layout; 0 for v1/v2
+   * (no tags). The tag IDs at the corners, in TL, TR, BR, BL order.
+   */
+  readonly tagCode: 0 | 1;
+  readonly tagIds: readonly [number, number, number, number];
   readonly n: number;
   /** CellKind per cell, index y * n + x. */
   readonly kind: Uint8Array;
@@ -84,6 +132,8 @@ export interface GridLayout {
   readonly dataOrder: Int32Array;
   /** Anchor centers in grid units, by corner. */
   readonly anchorCenters: readonly (readonly [number, number])[];
+  /** Mid-edge anchor centers in grid units, by edge (top, right, bottom, left); empty for v1. */
+  readonly midCenters: readonly (readonly [number, number])[];
   readonly bitsPerCell: number;
   readonly codewords: number;
   /** Cells that carry codeword bits (the rest of `dataOrder` is padding). */
@@ -95,15 +145,29 @@ export interface GridLayout {
   readonly symbolSize: number;
 }
 
-const cache = new Map<GridTier, GridLayout>();
+const cache = new Map<string, GridLayout>();
 
-export function gridLayout(tier: GridTier): GridLayout {
-  const hit = cache.get(tier);
+/**
+ * The grid layout for a tier and codec version (default: current). v1 layouts are the pre-ADR-0025 grids
+ * (112/144, corner anchors only); v2 layouts are the larger grids with a mid-edge lock anchor on each edge;
+ * v3 layouts are v2 geometry with the four 8x8 corner zones painted as tag36h11 tags (code A by default,
+ * `tagCode` selects A/B). The grid size alone identifies v1 only — v2 and v3 share 120/152, so the header
+ * version nibble is the authority; `gridLayout(tier, gridVersionForSize(n, headerVersion), tagCode)`.
+ */
+export function gridLayout(tier: GridTier, version: 1 | 2 | 3 = CODEC_VERSION, tagCode: 0 | 1 = 0): GridLayout {
+  const key = `${tier}v${version}${version === 3 ? (tagCode === 0 ? "A" : "B") : ""}`;
+  const hit = cache.get(key);
   if (hit) return hit;
   const spec = TIERS[tier];
-  const n = spec.grid;
+  const n = version === 1 ? V1_GRID[tier] : spec.grid;
   const kind = new Uint8Array(n * n);
   const anchorLight = new Uint8Array(n * n);
+  const tagIds = (version === 3 ? (tagCode === 0 ? CODE_A_IDS : CODE_B_IDS) : [0, 0, 0, 0]) as readonly [
+    number,
+    number,
+    number,
+    number,
+  ];
   const origins: [number, number][] = [
     [0, 0],
     [n - ANCHOR_CELLS, 0],
@@ -117,10 +181,28 @@ export function gridLayout(tier: GridTier): GridLayout {
         const d = Math.min(ax, ANCHOR_CELLS - 1 - ax, ay, ANCHOR_CELLS - 1 - ay);
         const idx = (oy + ay) * n + ox + ax;
         kind[idx] = CellKind.Anchor;
-        anchorLight[idx] = bands[d] as number;
+        // v3: the corner zone is a tag36h11 tag (border + 6x6 data cells); the tag's dark cells are the
+        // anchor's dark cells, so `baseSource`/`anchorCalibration`/`refine` keep working unchanged.
+        anchorLight[idx] = version === 3 ? (tagDark(tagIds[corner] as number, ay, ax) ? 0 : 1) : (bands[d] as number);
       }
     }
   });
+  // Codec v2/v3: a 6 × 6 mid-edge anchor on each edge midpoint (ADR-0025). The mid anchors are Anchor-kind cells,
+  // so rendering (grid.ts `frame`), the known-structure model (decode.ts `baseSource`, refine.ts `levels`) and
+  // calibration all pick them up from `anchorLight` with no further changes.
+  if (version >= 2) {
+    for (const [ox, oy] of midAnchorOrigins(n)) {
+      for (let ay = 0; ay < MID_CELLS; ay++) {
+        for (let ax = 0; ax < MID_CELLS; ax++) {
+          const d = Math.min(ax, MID_CELLS - 1 - ax, ay, MID_CELLS - 1 - ay);
+          const idx = (oy + ay) * n + ox + ax;
+          if (kind[idx] !== CellKind.Data) throw new Error(`tier ${tier}: mid-edge anchor overlaps a reserved cell`);
+          kind[idx] = CellKind.Anchor;
+          anchorLight[idx] = MID_BANDS[d] as number;
+        }
+      }
+    }
+  }
   const top: number[] = [];
   const bottom: number[] = [];
   for (let r = 0; r < 2; r++) {
@@ -146,6 +228,9 @@ export function gridLayout(tier: GridTier): GridLayout {
   const half = ANCHOR_CELLS / 2;
   const layout: GridLayout = {
     tier,
+    version,
+    tagCode,
+    tagIds,
     n,
     kind,
     anchorLight,
@@ -158,6 +243,7 @@ export function gridLayout(tier: GridTier): GridLayout {
       [n - half, n - half],
       [half, n - half],
     ],
+    midCenters: version >= 2 ? midCenterPoints(n) : [],
     bitsPerCell: bpc,
     codewords: spec.codewords,
     cellsUsed,
@@ -165,12 +251,13 @@ export function gridLayout(tier: GridTier): GridLayout {
     systematicBytes: spec.codewords * spec.rsK,
     symbolSize: spec.symbolSize,
   };
-  cache.set(tier, layout);
+  cache.set(key, layout);
   return layout;
 }
 
+/** Grid tiers whose v1 or v2 grid size is `n` (a size identifies both tier and codec version). */
 export function gridTierForSize(n: number): GridTier[] {
-  return ([1, 2, 3] as const).filter((t) => TIERS[t].grid === n);
+  return ([1, 2, 3] as const).filter((t) => TIERS[t].grid === n || V1_GRID[t] === n);
 }
 
 export function isGridTier(t: Tier): t is GridTier {
@@ -232,13 +319,18 @@ export interface CalibrationLayout {
   readonly rampCenters: readonly { cell: number; level: number }[];
 }
 
-const calCache = new Map<GridTier, CalibrationLayout>();
+const calCache = new Map<string, CalibrationLayout>();
 export const RAMP_PATCH = 3;
 
-export function calibrationLayout(tier: GridTier): CalibrationLayout {
-  const hit = calCache.get(tier);
+export function calibrationLayout(
+  tier: GridTier,
+  version: 1 | 2 | 3 = CODEC_VERSION,
+  tagCode: 0 | 1 = 0,
+): CalibrationLayout {
+  const key = `${tier}v${version}${version === 3 ? (tagCode === 0 ? "A" : "B") : ""}`;
+  const hit = calCache.get(key);
   if (hit) return hit;
-  const layout = gridLayout(tier);
+  const layout = gridLayout(tier, version, tagCode);
   const n = layout.n;
   const colors = TIERS[tier].colors;
   const symbols = new Int16Array(n * n).fill(-1);
@@ -265,6 +357,6 @@ export function calibrationLayout(tier: GridTier): CalibrationLayout {
     if (layout.kind[i] === CellKind.Data && ramp[i] === -1) symbols[i] = rng.below(colors * 16);
   }
   const cal: CalibrationLayout = { symbols, ramp, rampCenters: centers };
-  calCache.set(tier, cal);
+  calCache.set(key, cal);
   return cal;
 }

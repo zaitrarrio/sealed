@@ -78,6 +78,14 @@ export interface ChannelOptions {
   dropRate?: number;
   /** Fraction of delivered captures that straddle two consecutive frames. */
   tearRate?: number;
+  /**
+   * Specular glare: a washed-out disc ON THE DISPLAYED FRAME, `u`/`v` as fractions of the frame size,
+   * `radius` as a fraction of the frame's smaller side, `peak` as the washout strength (0..1 toward
+   * white). Frame space, not capture space: tauri's glare positions are fractions of the code, so (0.02,
+   * 0.02) lands on the code's corner — in capture space that point is empty surround. Applied to the
+   * source frame before raycasting (Phase 3a Timing presets).
+   */
+  glare?: { u: number; v: number; radius: number; peak: number } | null;
   /** Per-capture hand-shake: rotation (deg), scale (fraction) and translation (px) jitter. */
   shake?: { rotationDeg: number; scale: number; translatePx: number };
 }
@@ -144,6 +152,7 @@ export class CameraChannel {
       colorMix: opts.colorMix ?? 0.08,
       dropRate: opts.dropRate ?? 0.2,
       tearRate: opts.tearRate ?? 0.15,
+      glare: opts.glare ?? null,
       shake: opts.shake ?? { rotationDeg: 0.5, scale: 0.01, translatePx: 3 },
     };
     this.width = this.o.width;
@@ -289,8 +298,11 @@ export class CameraChannel {
     const by1 = Math.min(H, Math.ceil(Math.max(...ys)) + pad);
     const tearY = next ? this.rng.range(by0 + 0.15 * (by1 - by0), by1 - 0.15 * (by1 - by0)) : Infinity;
     const band = next ? this.rng.range(2, 12) : 1;
-    const fa = frame.data;
-    const fb = next?.data;
+    // Specular glare (Phase 3a): washed out in frame space, before raycasting, so a disc at the code's
+    // corner lands on the code's corner. `next` (the torn frame) is washed identically.
+    const glare = this.o.glare;
+    const fa: ArrayLike<number> = glare ? washGlareFrame(frame, glare) : frame.data;
+    const fb: ArrayLike<number> | undefined = glare && next ? washGlareFrame(next, glare) : next?.data;
     const h0 = hinv[0] as number, h1 = hinv[1] as number, h2 = hinv[2] as number;
     const h3 = hinv[3] as number, h4 = hinv[4] as number, h5 = hinv[5] as number;
     const h6 = hinv[6] as number, h7 = hinv[7] as number, h8 = hinv[8] as number;
@@ -364,6 +376,30 @@ export class CameraChannel {
     }
     return { image: { width: W, height: H, data: out }, h, torn: next !== undefined, sensorCellPx };
   }
+}
+
+/** Washes a specular glare disc toward white in frame space (Phase 3a). Returns a copy; the input is untouched. */
+function washGlareFrame(frame: RgbaImage, glare: { u: number; v: number; radius: number; peak: number }): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(frame.data);
+  const cx = glare.u * frame.width;
+  const cy = glare.v * frame.height;
+  const r = glare.radius * Math.min(frame.width, frame.height);
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const x1 = Math.min(frame.width, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const y1 = Math.min(frame.height, Math.ceil(cy + r));
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d >= r) continue;
+      const f = glare.peak * (1 - d / r);
+      const o = (y * frame.width + x) * 4;
+      out[o] = (out[o] as number) + (255 - (out[o] as number)) * f;
+      out[o + 1] = (out[o + 1] as number) + (255 - (out[o + 1] as number)) * f;
+      out[o + 2] = (out[o + 2] as number) + (255 - (out[o + 2] as number)) * f;
+    }
+  }
+  return out;
 }
 
 /** Separable Gaussian blur of an interleaved RGB float image restricted to a rectangle (clamped edges). */

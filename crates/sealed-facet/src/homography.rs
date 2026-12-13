@@ -59,6 +59,38 @@ pub fn solve_linear(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
     Some(x)
 }
 
+/// Least-squares homography from ≥ 4 point correspondences (DLT with `h33 = 1`, normal equations). Used when
+/// the fit must cover more than the four corners — e.g. the four corner anchors plus the four mid-edge lock
+/// anchors (ADR-0025). With exactly four points it reduces to the same system `homography_from_4` solves.
+/// `None` if singular; panics like the reference when given fewer than four correspondences.
+pub fn homography_from_points(src: &[[f64; 2]], dst: &[[f64; 2]]) -> Option<Homography> {
+    assert!(
+        src.len() == dst.len() && src.len() >= 4,
+        "need at least four correspondences"
+    );
+    let mut ata = [0f64; 64];
+    let mut atb = [0f64; 8];
+    for i in 0..src.len() {
+        let [x, y] = src[i];
+        let [u, v] = dst[i];
+        for (row, b) in [
+            ([x, y, 1.0, 0.0, 0.0, 0.0, -x * u, -y * u], u),
+            ([0.0, 0.0, 0.0, x, y, 1.0, -x * v, -y * v], v),
+        ] {
+            for a in 0..8 {
+                atb[a] += row[a] * b;
+                for c in 0..8 {
+                    ata[a * 8 + c] += row[a] * row[c];
+                }
+            }
+        }
+    }
+    let h = solve_linear(&ata, &atb, 8)?;
+    let mut out = [1f64; 9];
+    out[..8].copy_from_slice(&h[..8]);
+    Some(out)
+}
+
 /// Exact homography from four point correspondences (DLT with `h33 = 1`). `None` if degenerate.
 pub fn homography_from_4(src: &[[f64; 2]; 4], dst: &[[f64; 2]; 4]) -> Option<Homography> {
     let mut a = [0f64; 64];

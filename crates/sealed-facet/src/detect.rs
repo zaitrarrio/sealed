@@ -12,16 +12,28 @@
 //! 4. Homography from the four anchor centers (DLT), then refined: along lines through each anchor center the
 //!    receiver finds the band-1 → band-0 edges at ±3 cells with sub-pixel interpolation and re-centers the anchor.
 //!
+//! Codec v2 (ADR-0025) adds a 6 × 6 mid-edge lock anchor on each edge, interior runs [1, 2, 1]. Mid anchors are
+//! found by the same row scan with their own template, clustered separately, and attached to a corner set when
+//! they sit at the predicted edge midpoint with a fitted unit matching the corners'. The homography is then
+//! fitted to eight points (least squares). When no complete corner set exists but all four mids are found, the
+//! frame is bounded from the mids alone (corners derived, all four rotations tried; the header CRC
+//! disambiguates the rotation). Corner/mid classification is by fitted unit, not by fit residual (see
+//! `find_matches`): a window can yield both a corner match and a mid match, and the unit gates sort out which
+//! one is real.
+//!
 //! Every ordering, tie-break, early exit and bound of the JavaScript detector is preserved: the fixtures record
 //! its output. Negated comparisons (`!(x > y)`) are kept on purpose: they reject NaN like the reference.
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use crate::homography::{homography_from_4, project};
-use crate::layout::{ANCHOR_CELLS, ANCHOR_INTERIOR_RUNS, Corner};
+use crate::homography::{homography_from_4, homography_from_points, project};
+use crate::layout::{
+    ANCHOR_CELLS, ANCHOR_INTERIOR_RUNS, MID_ID, MID_INTERIOR_RUNS, mid_center_points,
+};
 use crate::palette::srgb_to_linear_8;
 use crate::parallel::{par_rows, parts_for};
-use crate::types::{Homography, LumaPlane, RgbaImage, TIERS};
+use crate::header::APRILTAG_CODEC_VERSION;
+use crate::types::{Homography, LumaPlane, RgbaImage, TIERS, V1_GRID};
 
 /// A candidate set of the four anchor centers.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,19 +43,41 @@ pub struct CornerSet {
     /// Mean cell size in pixels estimated from the anchors' run lengths.
     pub unit: f64,
     pub score: f64,
+    /// Image positions of the mid-edge lock anchors (top, right, bottom, left); `None` where not found.
+    /// Present only on v2 frames; the homography is fitted to the corners plus every mid listed here.
+    pub mids: [Option<[f64; 2]>; 4],
+    /// Codec version this set was built for (Phase 4): 0 = unknown (finder set — the version is derived
+    /// from the grid size / header nibble by the caller), 3 = AprilTag set from `corner_sets_from_tags`.
+    pub version: u8,
+    /// AprilTag code of the set (v3 only; 0 = A, 1 = B).
+    pub tag_code: u8,
+    /// Max tag-corner residual (px) of the tag pose fit (v3 only).
+    pub tag_corner_error_px: Option<f64>,
 }
+
+/// A mid-edge anchor cluster as the tag path consumes it: centre, fitted unit, hit weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorCluster {
+    pub x: f64,
+    pub y: f64,
+    pub unit: f64,
+    pub w: f64,
+}
+
+/// Anchor identity: 0–3 = corner (TL, TR, BR, BL), 4 = mid-edge lock anchor (ADR-0025).
+pub type AnchorId = usize;
 
 #[derive(Clone, Copy, Debug)]
 struct Match {
     a: i32,
     b: i32,
-    corner: Corner,
+    id: AnchorId,
     unit: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Cluster {
-    corner: Corner,
+    id: AnchorId,
     sx: f64,
     sy: f64,
     su: f64,
@@ -61,9 +95,10 @@ const MAX_CLUSTERS: usize = 4096;
 /// Hits after which an anchor cluster stops accepting more (its center is already well averaged).
 const SATURATED_HITS: f64 = 24.0;
 
-/// Grid sizes of the grid tiers, ascending and without duplicates (`GRID_SIZES` in detect.ts).
+/// All grid sizes, v1 and v2 (a size identifies the codec version).
 fn grid_sizes() -> Vec<usize> {
     let mut v: Vec<usize> = TIERS.iter().map(|t| t.grid).collect();
+    v.extend_from_slice(&V1_GRID);
     v.sort_unstable();
     v.dedup();
     v
@@ -292,8 +327,60 @@ fn fit_interior(r: &Runs, first: usize, t: &[u32]) -> Option<Fit> {
     Some(Fit { u, err: max, sum })
 }
 
+/// Flanking-run and dark-run checks for a candidate interior match: the light runs on either side must be at
+/// least 0.45u and at most `flank_cap`·u (the shorter one), and wide dark runs must be genuinely dark (rejects
+/// dim glyph areas in the data region). Mid matches use a looser cap (4u): an edge mid's outward flank
+/// legitimately extends into the header strip and quiet zone, and the 2.6u cap rejected its diagonal
+/// cross-checks whenever the adjacent header/data cells were light.
+fn passes_guards<L: Fn(usize) -> f32>(
+    r: &Runs,
+    i: usize,
+    last: usize,
+    m: usize,
+    u: f64,
+    luma: L,
+    white: f64,
+    flank_cap: f64,
+) -> bool {
+    let la = r.len[i] as f64;
+    let lb = r.len[last] as f64;
+    if la < 0.45 * u || lb < 0.45 * u || la.min(lb) > flank_cap * u {
+        return false;
+    }
+    // Wide dark runs must be genuinely dark (rejects dim glyph areas in the data region).
+    let mut ok = true;
+    let mut j = 0;
+    while j < m && ok {
+        let s = r.start[i + 1 + j] as usize;
+        let l = r.len[i + 1 + j] as usize;
+        if (l as f64) < 2.0 * u {
+            j += 2;
+            continue;
+        }
+        let mut acc = 0.0f64;
+        for i in s..s + l {
+            acc += luma(i) as f64;
+        }
+        if acc / l as f64 > 0.3 * white {
+            ok = false;
+        }
+        j += 2;
+    }
+    ok
+}
+
 /// Finds anchor-interior patterns in a run-length encoded line. `luma(i)` is the line's luma at sample i (indexed
 /// like the runs); it is read only along wide dark runs, so lines gathered across the image fetch it lazily.
+///
+/// Emits corner matches (best of the four corner templates by fit residual — exactly the v1 behaviour) and,
+/// independently, mid-edge lock anchor matches (the [1, 2, 1] template, ADR-0025). The two classifications
+/// deliberately never compete: the mid interior [1, 2, 1] is an exact (unit, erosion) fit of the TL [1, 4, 1]
+/// template (u′ = 0.6·u) and of the BR [2, 2, 2] template (u′ = 0.75·u), and a corner fits the mid template
+/// with u′ = 1.67·u — so under blur, where the fitted erosion is large, no per-row score can tell a corner
+/// from a mid. The separation happens later, by fitted unit: a corner set's unit u is known from its corners,
+/// and only mid hits whose fitted unit is within 1.4× of u are attached (`attach_mids`); a corner row misread
+/// as a mid reports 1.67·u and is rejected there. A window can therefore emit both a corner match and a mid
+/// match; the cross-checks and the unit gate sort out which one is real.
 fn find_matches<L: Fn(usize) -> f32>(
     r: &Runs,
     luma: L,
@@ -316,10 +403,12 @@ fn find_matches<L: Fn(usize) -> f32>(
             let a = r.start[i + 1];
             let b = r.start[last];
             let span = (b - a) as f64;
-            if span < 6.0 * MIN_UNIT_PX * 0.7 || span > 6.0 * max_unit {
+            // Smallest interior total for this run count (the mid anchor's 4 cells for m = 3; 6 otherwise).
+            let min_sum = if m == 3 { 4.0 } else { 6.0 };
+            if span < min_sum * MIN_UNIT_PX * 0.7 || span > 6.0 * max_unit {
                 continue;
             }
-            let mut best: Option<Corner> = None;
+            let mut best: Option<usize> = None;
             let mut best_err = f64::INFINITY;
             let mut best_u = 0.0;
             for (c, t) in ANCHOR_INTERIOR_RUNS.iter().enumerate() {
@@ -336,46 +425,33 @@ fn find_matches<L: Fn(usize) -> f32>(
                 best = Some(c);
                 best_u = f.u;
             }
-            let Some(corner) = best else {
-                continue;
-            };
-            let u = best_u;
-            if u < MIN_UNIT_PX || u > max_unit {
-                continue;
+            if let Some(corner) = best
+                && best_u >= MIN_UNIT_PX
+                && best_u <= max_unit
+                && passes_guards(r, i, last, m, best_u, &luma, white, 2.6)
+            {
+                out.push(Match {
+                    a,
+                    b,
+                    id: corner,
+                    unit: best_u,
+                });
             }
-            let la = r.len[i] as f64;
-            let lb = r.len[last] as f64;
-            if la < 0.45 * u || lb < 0.45 * u || la.min(lb) > 2.6 * u {
-                continue;
-            }
-            // Wide dark runs must be genuinely dark (rejects dim glyph areas in the data region).
-            let mut ok = true;
-            let mut j = 0;
-            while j < m && ok {
-                let s = r.start[i + 1 + j] as usize;
-                let l = r.len[i + 1 + j] as usize;
-                if (l as f64) < 2.0 * u {
-                    j += 2;
-                    continue;
+            if m == 3 {
+                if let Some(f) = fit_interior(r, i + 1, &MID_INTERIOR_RUNS)
+                    && f.err <= MAX_RUN_ERROR
+                    && f.u >= MIN_UNIT_PX
+                    && f.u <= max_unit
+                    && passes_guards(r, i, last, m, f.u, &luma, white, 4.0)
+                {
+                    out.push(Match {
+                        a,
+                        b,
+                        id: MID_ID,
+                        unit: f.u,
+                    });
                 }
-                let mut acc = 0.0f64;
-                for i in s..s + l {
-                    acc += luma(i) as f64;
-                }
-                if acc / l as f64 > 0.3 * white {
-                    ok = false;
-                }
-                j += 2;
             }
-            if !ok {
-                continue;
-            }
-            out.push(Match {
-                a,
-                b,
-                corner,
-                unit: u,
-            });
         }
         i += 1;
     }
@@ -449,7 +525,7 @@ fn cross_check(
     dx: f64,
     dy: f64,
     unit: f64,
-    corner: Corner,
+    id: AnchorId,
     white: f64,
     max_unit: f64,
 ) -> Option<LineHit> {
@@ -527,7 +603,7 @@ fn cross_check(
     let mut best_d = f64::INFINITY;
     let rel = span - first as f64 + 0.5;
     for m in &sc.matches {
-        if m.corner != corner || rel < m.a as f64 || rel > m.b as f64 {
+        if m.id != id || rel < m.a as f64 || rel > m.b as f64 {
             continue;
         }
         if m.unit < unit / 1.8 || m.unit > unit * 1.8 {
@@ -559,6 +635,8 @@ pub struct GridDetector {
     line: LineScratch,
     /// Luma plane of the most recent `detect` call.
     pub luma: Option<LumaPlane>,
+    /// Mid-edge anchor clusters of the most recent `detect` call (the tag path's attachment pool).
+    mid_clusters: Vec<AnchorCluster>,
 }
 
 impl Default for GridDetector {
@@ -575,7 +653,13 @@ impl GridDetector {
             integral: Vec::new(),
             line: LineScratch::new(),
             luma: None,
+            mid_clusters: Vec::new(),
         }
+    }
+
+    /// Mid-edge anchor clusters of the most recent `detect` call (empty before any call).
+    pub fn mid_clusters(&self) -> &[AnchorCluster] {
+        &self.mid_clusters
     }
 
     /// Candidate corner sets of `img`, best first (at most three). Empty when the image is smaller than 32 × 32, its
@@ -666,14 +750,15 @@ impl GridDetector {
                     .map(|m| {
                         let cx = (m.a + m.b) as f64 / 2.0;
                         cross_check(
-                            &mut line, bin, bin_t, ld, w, h, cx, yc, 0.0, 1.0, m.unit, m.corner,
-                            white, max_unit,
+                            &mut line, bin, bin_t, ld, w, h, cx, yc, 0.0, 1.0, m.unit, m.id, white,
+                            max_unit,
                         )
                     })
                     .collect();
             }
         });
         let mut clusters: Vec<Cluster> = Vec::new();
+        let mut mid_clusters: Vec<Cluster> = Vec::new();
         let mut processed = 0usize;
         let line = &mut self.line;
         let mut y = 0usize;
@@ -686,8 +771,9 @@ impl GridDetector {
                 }
                 let cx = (m.a + m.b) as f64 / 2.0;
                 let yc = y as f64 + 0.5;
+                let is_mid = m.id == MID_ID;
                 // Skip rows through an anchor that is already well established (saves the cross-checks).
-                if near_saturated(&clusters, m.corner, cx, yc) {
+                if near_saturated(if is_mid { &mid_clusters } else { &clusters }, m.id, cx, yc) {
                     continue;
                 }
                 let Some(v) = v else {
@@ -695,7 +781,7 @@ impl GridDetector {
                 };
                 let cy = yc + v.offset;
                 let Some(h2) = cross_check(
-                    line, bin, bin_t, ld, w, h, cx, cy, 1.0, 0.0, m.unit, m.corner, white, max_unit,
+                    line, bin, bin_t, ld, w, h, cx, cy, 1.0, 0.0, m.unit, m.id, white, max_unit,
                 ) else {
                     continue;
                 };
@@ -703,23 +789,26 @@ impl GridDetector {
                 // Both diagonals through the center: along any line through the center of concentric squares the run
                 // ratios hold, while glyph data almost never repeats the pattern in all four directions.
                 if cross_check(
-                    line, bin, bin_t, ld, w, h, fx, cy, 1.0, 1.0, m.unit, m.corner, white, max_unit,
+                    line, bin, bin_t, ld, w, h, fx, cy, 1.0, 1.0, m.unit, m.id, white, max_unit,
                 )
                 .is_none()
                 {
                     continue;
                 }
                 if cross_check(
-                    line, bin, bin_t, ld, w, h, fx, cy, 1.0, -1.0, m.unit, m.corner, white,
-                    max_unit,
+                    line, bin, bin_t, ld, w, h, fx, cy, 1.0, -1.0, m.unit, m.id, white, max_unit,
                 )
                 .is_none()
                 {
                     continue;
                 }
                 add_hit(
-                    &mut clusters,
-                    m.corner,
+                    if is_mid {
+                        &mut mid_clusters
+                    } else {
+                        &mut clusters
+                    },
+                    m.id,
                     fx,
                     cy,
                     (m.unit + v.unit + h2.unit) / 3.0,
@@ -727,7 +816,16 @@ impl GridDetector {
             }
             y += 1;
         }
-        select_corner_sets(&clusters)
+        self.mid_clusters = mid_clusters
+            .iter()
+            .map(|c| AnchorCluster {
+                x: c.sx / c.w,
+                y: c.sy / c.w,
+                unit: c.su / c.w,
+                w: c.w,
+            })
+            .collect();
+        select_corner_sets(&clusters, &mid_clusters)
     }
 
     /// `bin_t = bin_bufᵀ`, in 64 × 64 tiles.
@@ -831,9 +929,9 @@ fn white_level(d: &[f32]) -> f64 {
 }
 
 /// True when a cluster of this corner near (x, y) already holds enough hits to be certain.
-fn near_saturated(clusters: &[Cluster], corner: Corner, x: f64, y: f64) -> bool {
+fn near_saturated(clusters: &[Cluster], id: AnchorId, x: f64, y: f64) -> bool {
     for c in clusters {
-        if c.corner != corner || c.w < SATURATED_HITS {
+        if c.id != id || c.w < SATURATED_HITS {
             continue;
         }
         let cu = c.su / c.w;
@@ -846,9 +944,9 @@ fn near_saturated(clusters: &[Cluster], corner: Corner, x: f64, y: f64) -> bool 
     false
 }
 
-fn add_hit(clusters: &mut Vec<Cluster>, corner: Corner, x: f64, y: f64, u: f64) {
+fn add_hit(clusters: &mut Vec<Cluster>, id: AnchorId, x: f64, y: f64, u: f64) {
     for c in clusters.iter_mut() {
-        if c.corner != corner {
+        if c.id != id {
             continue;
         }
         let cu = c.su / c.w;
@@ -864,7 +962,7 @@ fn add_hit(clusters: &mut Vec<Cluster>, corner: Corner, x: f64, y: f64, u: f64) 
     }
     if clusters.len() < MAX_CLUSTERS {
         clusters.push(Cluster {
-            corner,
+            id,
             sx: x,
             sy: y,
             su: u,
@@ -890,20 +988,107 @@ fn sign(v: f64) -> Option<i8> {
     }
 }
 
-fn select_corner_sets(clusters: &[Cluster]) -> Vec<CornerSet> {
+/// Mid-edge lock anchors at the predicted edge midpoints of a corner set (top, right, bottom, left). A mid
+/// cluster is attached only when its fitted unit agrees with the corner set's unit: a corner row misread as a
+/// mid reports 1.67× the true unit, and a mid row misread as a corner reports 0.6× — both are rejected by the
+/// 1.4× gate, while a true mid reports the true unit. Position alone cannot do this (see `find_matches`).
+///
+/// The predicted positions come from projecting the true mid centers through the four-corner homography, not
+/// from averaging adjacent corners: under perspective the image of an edge midpoint is not the midpoint of the
+/// edge's image (off by 1–1.5 cells at the capture angles used here), which left the 2-cell attachment gate
+/// marginal. Corner averaging is the fallback if the homography is degenerate.
+fn attach_mids(
+    points: &[[f64; 2]; 4],
+    unit: f64,
+    mid_clusters: &[Cluster],
+) -> [Option<[f64; 2]>; 4] {
+    let mut sides = [0.0f64; 4];
+    for (i, s) in sides.iter_mut().enumerate() {
+        let p = points[i];
+        let q = points[(i + 1) % 4];
+        *s = js_hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let n_est = sides.iter().sum::<f64>() / 4.0 / unit + ANCHOR_CELLS as f64;
+    let sizes = grid_sizes();
+    let n = *sizes
+        .iter()
+        .min_by(|a, b| {
+            ((**a as f64 - n_est).abs())
+                .partial_cmp(&(**b as f64 - n_est).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(&sizes[0]);
+    let h = if (n_est - n as f64).abs() <= 4.0 {
+        homography_from_4(&anchor_center_points(n), points)
+    } else {
+        None
+    };
+    let predicted: [[f64; 2]; 4] = match h {
+        Some(h) => mid_center_points(n).map(|[x, y]| project(&h, x, y)),
+        None => std::array::from_fn(|e| {
+            let a = points[e];
+            let b = points[(e + 1) % 4];
+            [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+        }),
+    };
+    predicted.map(|[px, py]| {
+        let mut best: Option<&Cluster> = None;
+        let mut best_d = f64::INFINITY;
+        for c in mid_clusters {
+            if c.w < 2.0 {
+                continue;
+            }
+            let cu = c.su / c.w;
+            if cu < unit / 1.4 || cu > unit * 1.4 {
+                continue;
+            }
+            let d = js_hypot(c.sx / c.w - px, c.sy / c.w - py);
+            if d < best_d {
+                best_d = d;
+                best = Some(c);
+            }
+        }
+        let Some(best) = best else {
+            return None;
+        };
+        if best_d > 2.0 * unit {
+            return None;
+        }
+        Some([best.sx / best.w, best.sy / best.w])
+    })
+}
+
+/// Mid-edge anchor attachment over public [`AnchorCluster`]s (the tag path's view of the detector's mid
+/// clusters). Mirrors `attachMids` in `packages/core/src/facet/detect.ts`.
+pub fn attach_mids_from(
+    points: &[[f64; 2]; 4],
+    unit: f64,
+    mids: &[AnchorCluster],
+) -> [Option<[f64; 2]>; 4] {
+    let clusters: Vec<Cluster> = mids
+        .iter()
+        .map(|c| Cluster {
+            id: MID_ID,
+            sx: c.x * c.w,
+            sy: c.y * c.w,
+            su: c.unit * c.w,
+            w: c.w,
+        })
+        .collect();
+    attach_mids(points, unit, &clusters)
+}
+
+fn select_corner_sets(clusters: &[Cluster], mid_clusters: &[Cluster]) -> Vec<CornerSet> {
     let mut per: [Vec<Cluster>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for c in clusters {
         if c.w >= 2.0 {
-            per[c.corner % 4].push(*c);
+            per[c.id % 4].push(*c);
         }
     }
     for p in per.iter_mut() {
         // Stable, descending by hit count (JavaScript's sort is stable).
         p.sort_by(|a, b| b.w.partial_cmp(&a.w).unwrap_or(std::cmp::Ordering::Equal));
         p.truncate(3);
-    }
-    if per.iter().any(Vec::is_empty) {
-        return Vec::new();
     }
     let sizes = grid_sizes();
     let (Some(&smallest), Some(&largest)) = (sizes.first(), sizes.last()) else {
@@ -912,61 +1097,245 @@ fn select_corner_sets(clusters: &[Cluster]) -> Vec<CornerSet> {
     let min_side = (smallest - ANCHOR_CELLS) as f64;
     let max_side = (largest - ANCHOR_CELLS) as f64;
     let mut out: Vec<CornerSet> = Vec::new();
-    for a in &per[0] {
-        for b in &per[1] {
-            for c in &per[2] {
-                for d in &per[3] {
-                    let cs = [a, b, c, d];
-                    let pts: [[f64; 2]; 4] = [
-                        [a.sx / a.w, a.sy / a.w],
-                        [b.sx / b.w, b.sy / b.w],
-                        [c.sx / c.w, c.sy / c.w],
-                        [d.sx / d.w, d.sy / d.w],
-                    ];
-                    let units = [a.su / a.w, b.su / b.w, c.su / c.w, d.su / d.w];
-                    let umin = units.iter().copied().fold(f64::INFINITY, f64::min);
-                    let umax = units.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    if umax > 1.8 * umin {
-                        continue;
+    if !per.iter().any(Vec::is_empty) {
+        for a in &per[0] {
+            for b in &per[1] {
+                for c in &per[2] {
+                    for d in &per[3] {
+                        let cs = [a, b, c, d];
+                        let pts: [[f64; 2]; 4] = [
+                            [a.sx / a.w, a.sy / a.w],
+                            [b.sx / b.w, b.sy / b.w],
+                            [c.sx / c.w, c.sy / c.w],
+                            [d.sx / d.w, d.sy / d.w],
+                        ];
+                        let units = [a.su / a.w, b.su / b.w, c.su / c.w, d.su / d.w];
+                        let umin = units.iter().copied().fold(f64::INFINITY, f64::min);
+                        let umax = units.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        if umax > 1.8 * umin {
+                            continue;
+                        }
+                        let u = units.iter().sum::<f64>() / 4.0;
+                        let mut sides = [0.0f64; 4];
+                        for (i, s) in sides.iter_mut().enumerate() {
+                            let p = pts[i];
+                            let q = pts[(i + 1) % 4];
+                            *s = js_hypot(q[0] - p[0], q[1] - p[1]);
+                        }
+                        let mean = sides.iter().sum::<f64>() / 4.0;
+                        if sides.iter().any(|&s| s < 0.6 * mean || s > 1.6 * mean) {
+                            continue;
+                        }
+                        if mean / u < 0.6 * min_side || mean / u > 1.5 * max_side {
+                            continue;
+                        }
+                        let signs: [Option<i8>; 4] = std::array::from_fn(|i| {
+                            sign(cross(pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4]))
+                        });
+                        if signs
+                            .iter()
+                            .any(|&s| s.is_none() || s == Some(0) || s != signs[0])
+                        {
+                            continue;
+                        }
+                        out.push(CornerSet {
+                            points: pts,
+                            unit: u,
+                            score: cs.iter().map(|k| k.w).sum(),
+                            mids: attach_mids(&pts, u, mid_clusters),
+                            version: 0,
+                            tag_code: 0,
+                            tag_corner_error_px: None,
+                        });
                     }
-                    let u = units.iter().sum::<f64>() / 4.0;
-                    let mut sides = [0.0f64; 4];
-                    for (i, s) in sides.iter_mut().enumerate() {
-                        let p = pts[i];
-                        let q = pts[(i + 1) % 4];
-                        *s = js_hypot(q[0] - p[0], q[1] - p[1]);
-                    }
-                    let mean = sides.iter().sum::<f64>() / 4.0;
-                    if sides.iter().any(|&s| s < 0.6 * mean || s > 1.6 * mean) {
-                        continue;
-                    }
-                    if mean / u < 0.6 * min_side || mean / u > 1.5 * max_side {
-                        continue;
-                    }
-                    let signs: [Option<i8>; 4] = std::array::from_fn(|i| {
-                        sign(cross(pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4]))
-                    });
-                    if signs
-                        .iter()
-                        .any(|&s| s.is_none() || s == Some(0) || s != signs[0])
-                    {
-                        continue;
-                    }
-                    out.push(CornerSet {
-                        points: pts,
-                        unit: u,
-                        score: cs.iter().map(|k| k.w).sum(),
-                    });
                 }
             }
         }
     }
+    if out.is_empty() {
+        // No complete corner set (a corner degraded or occluded): bound the frame from the four mid-edge lock
+        // anchors alone. The mids are identical, so the rotation is unknown — all four rotations are returned
+        // and the header CRC disambiguates them downstream.
+        for set in mid_only_sets(mid_clusters) {
+            out.push(set);
+        }
+    }
+    // Rank squarest first, then by hit count (Phase 2 dual-code): a true code is a square up to perspective
+    // foreshortening, while a phantom cross-set borrows corners from two codes — one side spans ~2 code widths
+    // and another ~1, so its sides deviate ≥ ~0.4 from their mean. Score alone cannot separate them (a phantom
+    // reuses the true corners' clusters, so it scores the same), and with the list capped at 4 the second true
+    // code was crowded out by phantoms. The receiver's CRC-continue still rejects any phantom that survives.
     out.sort_by(|x, y| {
-        y.score
-            .partial_cmp(&x.score)
+        side_deviation(&x.points)
+            .partial_cmp(&side_deviation(&y.points))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                y.score
+                    .partial_cmp(&x.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    out.truncate(4);
+    out
+}
+
+/// Largest relative deviation of a corner set's four sides from their mean (0 for a perfect square).
+fn side_deviation(points: &[[f64; 2]; 4]) -> f64 {
+    let mut sides = [0.0f64; 4];
+    for (i, s) in sides.iter_mut().enumerate() {
+        let p = points[i];
+        let q = points[(i + 1) % 4];
+        *s = js_hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let mean = sides.iter().sum::<f64>() / 4.0;
+    if mean > 0.0 {
+        sides
+            .iter()
+            .map(|&s| (s - mean).abs() / mean)
+            .fold(0.0f64, f64::max)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Corner sets derived from the four mid-edge lock anchors (ADR-0025). The mids sit at (N/2, 5), (N−5, N/2),
+/// (N/2, N−5), (5, N/2), so opposite mids are (N−10)·u apart and adjacent mids form a square of side
+/// (N−10)·u/√2. Corners are the square's vertices scaled out to the (N−8)·u anchor spacing.
+///
+/// Mid clusters are tried in unit groups first: corner rows misread as mids form clusters at the corner
+/// positions with fitted unit 1.67× the true unit, and those fail the grid-size snap below (a corner square
+/// snaps to no valid N at that unit), while the true-mid group snaps exactly. Without grouping, a misfit
+/// cluster could displace a true mid from the top four and the square check would fail on the mixed set.
+fn mid_only_sets(mid_clusters: &[Cluster]) -> Vec<CornerSet> {
+    let mut clusters: Vec<Cluster> = mid_clusters
+        .iter()
+        .copied()
+        .filter(|c| c.w >= 2.0)
+        .collect();
+    // Stable, ascending by fitted unit (JavaScript's sort is stable).
+    clusters.sort_by(|a, b| {
+        (a.su / a.w)
+            .partial_cmp(&(b.su / b.w))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    out.truncate(3);
+    let mut groups: Vec<Vec<Cluster>> = Vec::new();
+    for c in clusters {
+        let u = c.su / c.w;
+        let gu = groups
+            .last()
+            .and_then(|g: &Vec<Cluster>| g.first())
+            .map(|g| g.su / g.w)
+            .unwrap_or(0.0);
+        if let Some(g) = groups.last_mut()
+            && u < gu * 1.25
+        {
+            g.push(c);
+        } else {
+            groups.push(vec![c]);
+        }
+    }
+    for g in &groups {
+        let sets = mid_only_sets_for_group(g);
+        if !sets.is_empty() {
+            return sets;
+        }
+    }
+    Vec::new()
+}
+
+fn mid_only_sets_for_group(mid_clusters: &[Cluster]) -> Vec<CornerSet> {
+    let mut mids: Vec<Cluster> = mid_clusters.to_vec();
+    mids.sort_by(|a, b| b.w.partial_cmp(&a.w).unwrap_or(std::cmp::Ordering::Equal));
+    mids.truncate(4);
+    if mids.len() < 4 {
+        return Vec::new();
+    }
+    let pts: [[f64; 2]; 4] =
+        std::array::from_fn(|i| [mids[i].sx / mids[i].w, mids[i].sy / mids[i].w]);
+    let units: [f64; 4] = std::array::from_fn(|i| mids[i].su / mids[i].w);
+    let umin = units.iter().copied().fold(f64::INFINITY, f64::min);
+    let umax = units.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if umax > 1.8 * umin {
+        return Vec::new();
+    }
+    let u = units.iter().sum::<f64>() / 4.0;
+    let cx = pts.iter().map(|p| p[0]).sum::<f64>() / 4.0;
+    let cy = pts.iter().map(|p| p[1]).sum::<f64>() / 4.0;
+    // Distances from the centroid must agree (a square), and the cyclic order must be a square.
+    let dc: [f64; 4] = std::array::from_fn(|i| js_hypot(pts[i][0] - cx, pts[i][1] - cy));
+    let d_mean = dc.iter().sum::<f64>() / 4.0;
+    if dc.iter().any(|&d| (d - d_mean).abs() > 0.15 * d_mean) {
+        return Vec::new();
+    }
+    let mut order: [usize; 4] = [0, 1, 2, 3];
+    order.sort_by(|&a, &b| {
+        (pts[a][1] - cy)
+            .atan2(pts[a][0] - cx)
+            .partial_cmp(&(pts[b][1] - cy).atan2(pts[b][0] - cx))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let cyc: [[f64; 2]; 4] = std::array::from_fn(|i| pts[order[i]]);
+    let mut sides = [0.0f64; 4];
+    for (i, s) in sides.iter_mut().enumerate() {
+        let p = cyc[i];
+        let q = cyc[(i + 1) % 4];
+        *s = js_hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    let s_mean = sides.iter().sum::<f64>() / 4.0;
+    if sides.iter().any(|&s| (s - s_mean).abs() > 0.15 * s_mean) {
+        return Vec::new();
+    }
+    // Opposite mids are (N−10)·u apart; the mean of the two diagonals is robust to mild perspective, which
+    // stretches one diagonal and shrinks the other. Snap N to a known grid size.
+    let diag = |i: usize, j: usize| js_hypot(cyc[j][0] - cyc[i][0], cyc[j][1] - cyc[i][1]);
+    let opp = (diag(0, 2) + diag(1, 3)) / 2.0;
+    let n_est = opp / u + 10.0;
+    let sizes = grid_sizes();
+    let n = *sizes
+        .iter()
+        .min_by(|a, b| {
+            ((**a as f64 - n_est).abs())
+                .partial_cmp(&(**b as f64 - n_est).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(&sizes[0]);
+    if (n_est - n as f64).abs() > 2.0 {
+        return Vec::new();
+    }
+    let score = mids.iter().map(|c| c.w).sum::<f64>();
+    let mut out: Vec<CornerSet> = Vec::new();
+    for r in 0..4 {
+        let top = cyc[r];
+        let right = cyc[(r + 1) % 4];
+        let bottom = cyc[(r + 2) % 4];
+        let left = cyc[(r + 3) % 4];
+        // Half-vectors from the centroid to the right/bottom mids, scaled from the (N−10)·u mid spacing to the
+        // (N−8)·u corner-anchor spacing.
+        let k = (n - 8) as f64 / (n - 10) as f64;
+        let dx = [
+            ((right[0] - left[0]) / 2.0) * k,
+            ((right[1] - left[1]) / 2.0) * k,
+        ];
+        let dy = [
+            ((bottom[0] - top[0]) / 2.0) * k,
+            ((bottom[1] - top[1]) / 2.0) * k,
+        ];
+        let corners: [[f64; 2]; 4] = [
+            [cx - dx[0] - dy[0], cy - dx[1] - dy[1]],
+            [cx + dx[0] - dy[0], cy + dx[1] - dy[1]],
+            [cx + dx[0] + dy[0], cy + dx[1] + dy[1]],
+            [cx - dx[0] + dy[0], cy - dx[1] + dy[1]],
+        ];
+        out.push(CornerSet {
+            points: corners,
+            unit: u,
+            score,
+            mids: [Some(top), Some(right), Some(bottom), Some(left)],
+            version: 0,
+            tag_code: 0,
+            tag_corner_error_px: None,
+        });
+    }
     out
 }
 
@@ -997,19 +1366,72 @@ pub fn anchor_center_points(n: usize) -> [[f64; 2]; 4] {
 }
 
 /// Homography for an N-cell grid from a corner set, refined on the anchors' band edges. `None` if degenerate.
-pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane) -> Option<Homography> {
+/// On v2/v3 frames the fit uses the four corners plus every attached mid-edge lock anchor (least squares over
+/// eight points), so each edge's position is measured directly; on v1 frames, or when no mid was found, it is
+/// the four-corner fit as before. Mid anchors are ignored for v1 grid sizes (a spurious mid match must never
+/// bend a v1 or patch-modem frame). v3 skips the band-edge `refine_anchors` iterations: tag borders are not
+/// the concentric-anchor band pattern.
+pub fn grid_homography(set: &CornerSet, n: usize, luma: &LumaPlane, version: u8) -> Option<Homography> {
     let centers = anchor_center_points(n);
-    let mut h = homography_from_4(&centers, &set.points)?;
+    let use_mids = version >= 2 && set.mids.iter().any(|m| m.is_some());
+    let fit = |corner_pts: &[[f64; 2]; 4]| -> Option<Homography> {
+        if !use_mids {
+            return homography_from_4(&centers, corner_pts);
+        }
+        let mut src: Vec<[f64; 2]> = centers.to_vec();
+        let mut dst: Vec<[f64; 2]> = corner_pts.to_vec();
+        let mids = mid_center_points(n);
+        for (i, m) in set.mids.iter().enumerate() {
+            if let Some(m) = m {
+                src.push(mids[i]);
+                dst.push(*m);
+            }
+        }
+        homography_from_points(&src, &dst)
+    };
+    let mut h = fit(&set.points)?;
+    if version == APRILTAG_CODEC_VERSION {
+        return Some(h);
+    }
     for _ in 0..2 {
         let Some(refined) = refine_anchors(&h, n, luma) else {
             break;
         };
-        let Some(h2) = homography_from_4(&centers, &refined) else {
+        let Some(h2) = fit(&refined) else {
             break;
         };
         h = h2;
     }
     Some(h)
+}
+
+/// RMS reprojection error (px) of the detected anchor centers through a fitted homography: the four corners
+/// plus every attached mid-edge anchor on v2 frames (mirrors `grid_homography`'s point set, so a v2 frame's
+/// value is the eight-point fit residual). Measured against the *detected* centers, not the sub-cell-refined
+/// ones the fit passes through — so it also carries the anchor-refinement displacement, and a v1 frame (exact
+/// four-point fit) reads small-but-nonzero rather than zero. `None` when there are no points to check.
+/// Mirrors `homographyCornerError` in `packages/core/src/facet/detect.ts`.
+pub fn homography_corner_error(set: &CornerSet, n: usize, h: &Homography, version: u8) -> Option<f64> {
+    let mut src: Vec<[f64; 2]> = anchor_center_points(n).to_vec();
+    let mut dst: Vec<[f64; 2]> = set.points.to_vec();
+    if version >= 2 {
+        let mids = mid_center_points(n);
+        for (i, m) in set.mids.iter().enumerate() {
+            if let Some(m) = m {
+                src.push(mids[i]);
+                dst.push(*m);
+            }
+        }
+    }
+    if src.is_empty() {
+        return None;
+    }
+    let mut se = 0.0;
+    for (s, d) in src.iter().zip(dst.iter()) {
+        let [u, v] = project(h, s[0], s[1]);
+        se += (u - d[0]).powi(2) + (v - d[1]).powi(2);
+    }
+    Some((se / src.len() as f64).sqrt())
 }
 
 fn mean_luma(h: &Homography, luma: &LumaPlane, cx: f64, cy: f64, r: f64) -> f64 {
