@@ -10,9 +10,9 @@
  * 1920 cap breaks the common case of the user holding the phone close, and broke the mobile
  * pixel-fallback broadcast test (0/36 frames decoded at 1920 vs complete in 7 at 1024). The detector
  * failure is in detection, not observation, so the correct fix is ROI-crop: detect at ≤ 1024, then sample
- * the detected region at native resolution — that needs the detected corners plumbed out of the receiver
- * first and is a separate follow-up, not this cap. The native path gets raw full-res frames and is
- * unaffected by this file.
+ * the detected region at native resolution. The native decoder does that: it finds anchors on a plane
+ * whose long side is at most 1024, then samples this full-resolution frame. This file still caps the
+ * JavaScript fallback at 1024.
  */
 import type { NativePixelFormat, RgbaImage } from "@sealed/core";
 

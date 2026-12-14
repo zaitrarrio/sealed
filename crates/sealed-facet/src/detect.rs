@@ -91,6 +91,11 @@ const MAX_RUN_ERROR: f64 = 0.5;
 const BIN_WINDOW_DIVISORS: [f64; 2] = [64.0, 20.0];
 /// Bounds the work on adversarial images (each row hit costs up to four line scans).
 const MAX_ROW_HITS: usize = 60000;
+/// Long side above which anchor detection runs on a box-downsampled luma plane.
+/// A full scan of a ~2 MP frame exhausts `MAX_ROW_HITS` before a corner set forms
+/// (measured: corner sets at 960, none at 1440 or 1920 — the phone's 1080p frame).
+/// Refinement and sampling stay on the full-resolution luma; positions scale back.
+const DETECT_MAX_SIDE: usize = 1024;
 const MAX_CLUSTERS: usize = 4096;
 /// Hits after which an anchor cluster stops accepting more (its center is already well averaged).
 const SATURATED_HITS: f64 = 24.0;
@@ -499,11 +504,11 @@ struct LineHit {
     unit: f64,
 }
 
-/// Row-scan results of one image row: its pattern matches and the vertical cross-check of each.
+/// Row-scan results of one image row. Vertical cross-checks stay in the sequential walk so the
+/// row-hit budget can stop the expensive line scans; they depend only on the binary plane.
 #[derive(Default)]
 struct RowWork {
     matches: Vec<Match>,
-    vertical: Vec<Option<LineHit>>,
 }
 
 /// Samples the binarized image along the line through (x, y) with direction (dx, dy) ∈ {(1,0), (0,1), (1,±1)},
@@ -625,6 +630,60 @@ fn cross_check(
     })
 }
 
+/// Integer downsample factor so the long side of the detection plane is at most `DETECT_MAX_SIDE`,
+/// without shrinking either side below the detector's 32 px minimum. `1` when no downsample is needed.
+fn detect_factor(w: usize, h: usize) -> usize {
+    let long = w.max(h);
+    if long <= DETECT_MAX_SIDE {
+        return 1;
+    }
+    let mut f = long.div_ceil(DETECT_MAX_SIDE);
+    while f > 1 && (w / f < 32 || h / f < 32) {
+        f -= 1;
+    }
+    if w / f < 32 || h / f < 32 { 1 } else { f }
+}
+
+/// Box-average `src` by `f` into `out` (width/f × height/f). Remainder rows and columns are dropped.
+fn box_downsample_luma(src: &[f32], w: usize, h: usize, f: usize, out: &mut Vec<f32>) {
+    let sw = w / f;
+    let sh = h / f;
+    out.resize(sw * sh, 0.0);
+    let area = (f * f) as f32;
+    for y in 0..sh {
+        let y0 = y * f;
+        for x in 0..sw {
+            let mut acc = 0.0f32;
+            let x0 = x * f;
+            for dy in 0..f {
+                let row = (y0 + dy) * w + x0;
+                acc += src[row..row + f].iter().sum::<f32>();
+            }
+            out[y * sw + x] = acc / area;
+        }
+    }
+}
+
+/// Map corner positions found on a plane downsampled by `scale` back to full-resolution pixels.
+fn scale_corner_sets(sets: &mut [CornerSet], scale: f64) {
+    for set in sets {
+        for p in &mut set.points {
+            p[0] *= scale;
+            p[1] *= scale;
+        }
+        set.unit *= scale;
+        for mid in &mut set.mids {
+            if let Some(p) = mid.as_mut() {
+                p[0] *= scale;
+                p[1] *= scale;
+            }
+        }
+        if let Some(err) = set.tag_corner_error_px.as_mut() {
+            *err *= scale;
+        }
+    }
+}
+
 /// The anchor detector. Keeps its working buffers between frames; `luma` is the luma plane of the most recent
 /// `detect` call (its buffer is reused by the next call).
 pub struct GridDetector {
@@ -633,7 +692,10 @@ pub struct GridDetector {
     bin_t: Vec<u8>,
     integral: Vec<f64>,
     line: LineScratch,
-    /// Luma plane of the most recent `detect` call.
+    /// Reused box-downsample of the luma plane when detection runs below full resolution.
+    detect_luma: Vec<f32>,
+    /// Luma plane of the most recent `detect` call. Always the full-resolution plane, including when
+    /// anchors were found on `detect_luma`.
     pub luma: Option<LumaPlane>,
     /// Mid-edge anchor clusters of the most recent `detect` call (the tag path's attachment pool).
     mid_clusters: Vec<AnchorCluster>,
@@ -652,6 +714,7 @@ impl GridDetector {
             bin_t: Vec::new(),
             integral: Vec::new(),
             line: LineScratch::new(),
+            detect_luma: Vec::new(),
             luma: None,
             mid_clusters: Vec::new(),
         }
@@ -664,44 +727,77 @@ impl GridDetector {
 
     /// Candidate corner sets of `img`, best first (at most three). Empty when the image is smaller than 32 × 32, its
     /// buffer is short, it has no white level, or no anchors are found.
+    ///
+    /// Frames whose long side exceeds [`DETECT_MAX_SIDE`] are detected on a box-downsampled luma plane and the
+    /// corner positions are scaled back. `luma` is always the full-resolution plane, so refinement and sampling
+    /// keep the camera's pixels. At or below the cap this is the same scan as before.
     pub fn detect(&mut self, img: &RgbaImage<'_>) -> Vec<CornerSet> {
         let w = img.width;
         let h = img.height;
         if !(w >= 32 && h >= 32) || !image_fits(img) {
             return Vec::new();
         }
-        let n = w * h;
-        // Reuse the previous plane's buffer when the size is unchanged (as the JavaScript detector does).
         let mut data = self.luma.take().map(|l| l.data).unwrap_or_default();
-        if data.len() != n {
-            data = Vec::with_capacity(n);
-            self.bin_buf = vec![0; n];
+        if !linear_luma_into(img, &mut data) {
+            return Vec::new();
         }
+        let f = detect_factor(w, h);
+        if f == 1 {
+            self.install_plane(w, h, data);
+            let white = white_level(&self.luma.as_ref().expect("plane").data);
+            if !(white > 0.05) {
+                return Vec::new();
+            }
+            return self.scan_radii(white);
+        }
+        let (sw, sh) = (w / f, h / f);
+        let mut small = std::mem::take(&mut self.detect_luma);
+        box_downsample_luma(&data, w, h, f, &mut small);
+        self.install_plane(sw, sh, small);
+        let white = white_level(&self.luma.as_ref().expect("plane").data);
+        let mut sets = if white > 0.05 {
+            self.scan_radii(white)
+        } else {
+            self.mid_clusters.clear();
+            Vec::new()
+        };
+        let scale = f as f64;
+        scale_corner_sets(&mut sets, scale);
+        for c in &mut self.mid_clusters {
+            c.x *= scale;
+            c.y *= scale;
+            c.unit *= scale;
+        }
+        self.detect_luma = self.luma.take().map(|l| l.data).unwrap_or_default();
+        self.install_plane(w, h, data);
+        sets
+    }
+
+    fn install_plane(&mut self, w: usize, h: usize, data: Vec<f32>) {
+        let n = w * h;
         if self.bin_buf.len() != n {
             self.bin_buf.resize(n, 0);
         }
         if self.bin_t.len() != n {
             self.bin_t.resize(n, 0);
         }
-        if self.integral.len() != (w + 1) * (h + 1) {
-            self.integral = vec![0.0; (w + 1) * (h + 1)];
+        let integral_len = (w + 1) * (h + 1);
+        if self.integral.len() != integral_len {
+            self.integral.resize(integral_len, 0.0);
         }
-        if !linear_luma_into(img, &mut data) {
-            return Vec::new();
-        }
-        let white = white_level(&data);
         self.luma = Some(LumaPlane {
             width: w,
             height: h,
             data,
         });
-        if !(white > 0.05) {
+    }
+
+    /// Binarization windows, smallest first, then the row scan. Returns the first radius that finds a set.
+    fn scan_radii(&mut self, white: f64) -> Vec<CornerSet> {
+        let Some(luma) = self.luma.as_ref() else {
             return Vec::new();
-        }
-        self.integrate();
-        // Binarization window radii, smallest first: a window about two cells wide keeps the anchors' one-cell dark
-        // band dark under heavy blur; the wider window serves large codes whose cells exceed the small window.
-        let min_side = w.min(h) as f64;
+        };
+        let min_side = luma.width.min(luma.height) as f64;
         let mut radii: Vec<usize> = Vec::new();
         for d in BIN_WINDOW_DIVISORS {
             let r = js_round(min_side / d).max(4.0) as usize;
@@ -709,6 +805,9 @@ impl GridDetector {
                 radii.push(r);
             }
         }
+        self.integrate();
+        // Binarization window radii, smallest first: a window about two cells wide keeps the anchors' one-cell
+        // dark band dark under heavy blur; the wider window serves large codes whose cells exceed the small window.
         for radius in radii {
             self.binarize(radius, white);
             self.transpose_bin();
@@ -730,31 +829,18 @@ impl GridDetector {
         let bin = &self.bin_buf[..];
         let bin_t = &self.bin_t[..];
         let max_unit = w.max(h) as f64 / 80.0;
-        // Per row, the pattern matches and their vertical cross-checks depend only on the binary plane, so they
-        // are computed for all rows first (split across the worker threads); the sequential walk below then
-        // replays the reference control flow (hit limit, cluster saturation) over those results.
+        // Pattern matches depend only on the row, so they are computed for every row first (split across the
+        // worker threads). The vertical cross-check is the expensive step and stays in the sequential walk,
+        // which stops at the row-hit budget and skips anchors that are already saturated.
         let mut work: Vec<RowWork> = (0..h).map(|_| RowWork::default()).collect();
         let parts = parts_for(h, 32);
         par_rows(&mut work, 1, 1, parts, |y0, rows| {
             let mut runs = Runs::new(w + 1);
-            let mut line = LineScratch::new();
             for (i, rw) in rows.iter_mut().enumerate() {
                 let y = y0 + i;
                 runs.encode(bin, y * w, 1, w);
                 let row_luma = &ld[y * w..y * w + w];
                 find_matches(&runs, |i| row_luma[i], white, max_unit, &mut rw.matches);
-                let yc = y as f64 + 0.5;
-                rw.vertical = rw
-                    .matches
-                    .iter()
-                    .map(|m| {
-                        let cx = (m.a + m.b) as f64 / 2.0;
-                        cross_check(
-                            &mut line, bin, bin_t, ld, w, h, cx, yc, 0.0, 1.0, m.unit, m.id, white,
-                            max_unit,
-                        )
-                    })
-                    .collect();
             }
         });
         let mut clusters: Vec<Cluster> = Vec::new();
@@ -764,7 +850,7 @@ impl GridDetector {
         let mut y = 0usize;
         while y < h && processed < MAX_ROW_HITS {
             let rw = &work[y];
-            for (m, v) in rw.matches.iter().zip(&rw.vertical) {
+            for m in &rw.matches {
                 processed += 1;
                 if processed > MAX_ROW_HITS {
                     break;
@@ -776,7 +862,9 @@ impl GridDetector {
                 if near_saturated(if is_mid { &mid_clusters } else { &clusters }, m.id, cx, yc) {
                     continue;
                 }
-                let Some(v) = v else {
+                let Some(v) = cross_check(
+                    line, bin, bin_t, ld, w, h, cx, yc, 0.0, 1.0, m.unit, m.id, white, max_unit,
+                ) else {
                     continue;
                 };
                 let cy = yc + v.offset;

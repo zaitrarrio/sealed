@@ -787,3 +787,60 @@ fn native_bounds_v2_frame_from_mids_when_a_corner_is_occluded() {
         "occluded data frame decodes via the mids"
     );
 }
+
+/// A 1080p-class frame (long side above the detect cap) still decodes. Detection runs on the
+/// box-downsampled plane; the luma kept for sampling stays full resolution, and the bytes match.
+#[test]
+fn native_decodes_a_frame_above_the_detect_cap() {
+    let tier = GridTier::T1;
+    let version = 2u8;
+    let size_px = 600usize;
+    let stream_id = [0x61u8, 0x62, 0x63, 0x64];
+    let layout = grid_layout_version(tier, version);
+    let payload = payload_bytes(layout.symbol_size);
+    let (_, cal_pic, cal_expected) =
+        build_frame(tier, version, FrameType::Calibration, 0, 0, &[], stream_id);
+    let (_, data_pic, data_expected) =
+        build_frame(tier, version, FrameType::Data, 0, 0, &payload, stream_id);
+    let cal = replicate2(&render_picture(&cal_pic, layout.n, tier as u8, size_px), size_px);
+    let data = replicate2(&render_picture(&data_pic, layout.n, tier as u8, size_px), size_px);
+    let big = size_px * 2;
+    assert!(big > 1024, "fixture must exceed the detect cap");
+
+    let mut det = GridDetector::new();
+    let sets = det.detect(&RgbaImage::new(big, big, &data));
+    assert!(!sets.is_empty(), "downsampled detection finds the code");
+    let luma = det.luma.as_ref().expect("full-resolution luma kept");
+    assert_eq!(luma.width, big);
+    assert_eq!(luma.height, big);
+
+    let mut dec = GridDecoder::new(1 << tier as u8).expect("decoder");
+    assert_eq!(
+        dec.push(&RgbaImage::new(big, big, &cal)).to_vec(),
+        vec![cal_expected],
+        "calibration at 2×"
+    );
+    assert_eq!(
+        dec.push(&RgbaImage::new(big, big, &data)).to_vec(),
+        vec![data_expected],
+        "data at 2×"
+    );
+}
+
+/// Pixel-replicate an RGBA image by 2. A 2×2 box average of the result is the original pixel.
+fn replicate2(src: &[u8], size: usize) -> Vec<u8> {
+    let big = size * 2;
+    let mut out = vec![0u8; big * big * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let s = (y * size + x) * 4;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let o = ((y * 2 + dy) * big + (x * 2 + dx)) * 4;
+                    out[o..o + 4].copy_from_slice(&src[s..s + 4]);
+                }
+            }
+        }
+    }
+    out
+}

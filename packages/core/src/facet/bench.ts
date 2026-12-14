@@ -256,6 +256,10 @@ export class BenchmarkMeter {
   private fecLocked: FecLevel | null = null;
   /** JavaScript path: frames since the last grid accept, so the probe rotates one level per frame. */
   private probeMisses = 0;
+  /** Native path: unlocked FEC probe index. One level per camera frame, so a miss is one scan. */
+  private nativeProbe = 0;
+  /** Native misses in a row. The JavaScript fallback runs every third, so a QR stream is not stalled on it. */
+  private nativeMisses = 0;
   /** AprilTag experiment. Applied only at FEC-1; a v4 stream stays on the sealed tracker. */
   private apriltag = false;
   /** Last AprilTag flag sent to the native decoder. Re-sending `false` would reset its tracker every frame. */
@@ -349,7 +353,7 @@ export class BenchmarkMeter {
     if (native) {
       this.inputs++;
       // A T5 stream never locks a grid FEC level. Once the learned modem has a packet, stay on it
-      // so the rest of the run is not three native decode attempts per camera frame.
+      // so the rest of the run is not a native scan on every camera frame.
       if (this.learnedSettled() && this.takeLearned(image, t0)) return;
       const frames = this.readNativeFrames(() => native.push(image));
       // Decode time is wall time, never the meter clock: the loopback bench runs the meter on a simulated
@@ -386,11 +390,13 @@ export class BenchmarkMeter {
         return;
       }
 
-      // Native grid covers T1–T4 only. A miss can still be a T5 learned frame. Otherwise give the
-      // JavaScript decoder one chance unless the native decoder already owns the stream.
-      if (this.takeLearned(image, t0)) return;
-      if (this.jsFallbackSettled()) return;
-      this.trackJsGrid(image);
+      // Native grid covers T1–T4 only. A miss can still be a T5 learned frame. The JavaScript
+      // fallback is expensive, so it runs every third miss — a QR stream stays on the platform detector.
+      if (this.shouldTryJsFallback()) {
+        if (this.takeLearned(image, t0)) return;
+        if (this.jsFallbackSettled()) return;
+        this.trackJsGrid(image);
+      }
       return;
     }
 
@@ -451,12 +457,15 @@ export class BenchmarkMeter {
         return;
       }
 
-      // Native grid covers T1–T4 only. A miss can still be a T5 learned frame. Otherwise give the
-      // JavaScript decoder one chance unless the native decoder already owns the stream.
-      const rgba = rawToRgba(data, width, height, stride, format, 720);
-      if (this.takeLearned(rgba, t0)) return;
-      if (this.jsFallbackSettled()) return;
-      this.trackJsGrid(rgba);
+      // Native grid covers T1–T4 only. A miss can still be a T5 learned frame. Converting the raw
+      // frame and running the JavaScript detector waits for every third miss, so QR detection is not
+      // stuck behind that work on every camera frame.
+      if (this.shouldTryJsFallback()) {
+        const rgba = rawToRgba(data, width, height, stride, format, 720);
+        if (this.takeLearned(rgba, t0)) return;
+        if (this.jsFallbackSettled()) return;
+        this.trackJsGrid(rgba);
+      }
       return;
     }
 
@@ -538,23 +547,28 @@ export class BenchmarkMeter {
   }
 
   /**
-   * Native decode at the locked level, or at each probe level until a frame comes back.
-   * A patch packet (55 bytes) is T4 and does not depend on FEC, so it returns without locking a level.
-   * A longer frame is a colour grid or palette and locks the level that produced it.
+   * Native decode at the locked level, or at one probe level per frame (FEC-1, then 0, then 2).
+   * A patch packet (55 bytes) is T4 and does not depend on FEC, so it returns without locking a level
+   * or advancing the probe. A longer frame is a colour grid or palette and locks the level that produced it.
    */
   private readNativeFrames(push: () => Uint8Array[]): Uint8Array[] {
-    const levels = this.fecKnown() ? [this.fecLocked ?? this.receiver.fecLevel] : FEC_PROBE_ORDER;
-    let frames: Uint8Array[] = [];
-    for (const level of levels) {
-      this.applyLevel(level);
-      frames = push();
-      if (frames.some((f) => f.length !== 55)) {
-        this.fecLocked = level;
-        return frames;
-      }
-      if (frames.length > 0) return frames;
+    const level = this.fecKnown()
+      ? (this.fecLocked ?? this.receiver.fecLevel)
+      : FEC_PROBE_ORDER[this.nativeProbe % FEC_PROBE_ORDER.length]!;
+    this.applyLevel(level);
+    const frames = push();
+    if (frames.some((f) => f.length !== 55)) {
+      this.fecLocked = level;
+      return frames;
     }
+    if (frames.length === 0 && !this.fecKnown()) this.nativeProbe++;
     return frames;
+  }
+
+  /** True when this miss should pay for the JavaScript fallback. Once T5 has a packet, every frame does. */
+  private shouldTryJsFallback(): boolean {
+    this.nativeMisses++;
+    return this.learnedSettled() || this.nativeMisses % FEC_PROBE_ORDER.length === 0;
   }
 
   /** JavaScript grid path: one unlocked FEC level per frame, then lock the level that accepts a frame. */

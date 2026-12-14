@@ -1,6 +1,6 @@
 /**
  * One camera frame, every optical format. The platform QR detector handles T0 on its own. This feeds
- * the same raw frame to the grid decoder, trying each inner-FEC level until one accepts a frame, then
+ * the same raw frame to the grid decoder, one inner-FEC level per frame until one accepts, then
  * locking that level. A frame no grid level accepts is offered to the T5 learned modem.
  */
 import { FEC_LEVELS, type FecLevel, type GridFrameDecoder } from "@sealed/core";
@@ -25,18 +25,19 @@ export interface RawCameraFrame {
   format: RawPixelFormat;
 }
 
-/** Pushes one raw frame at each unlocked FEC level. Locks `probe` to the level that returns bytes. */
+/**
+ * Pushes one raw frame at one FEC level. While unlocked, levels rotate one per frame (FEC-1, then 0, then 2)
+ * so a camera frame pays for a single native scan. Locks `probe` to the level that returns bytes.
+ */
 export function probeNativeGrid(native: GridFrameDecoder, frame: RawCameraFrame, probe: FecProbe, apriltag: boolean): Uint8Array[] {
-  const order = probe.level !== null ? [probe.level] : FEC_PROBE_ORDER;
-  for (const level of order) {
-    native.setApriltag?.(apriltag && level === 1);
-    native.setFec?.(level);
-    const frames = native.pushRaw(frame.data, frame.width, frame.height, frame.bytesPerRow, nativeFormat(frame.format));
-    if (frames.length > 0) {
-      probe.level = level;
-      probe.misses = 0;
-      return frames;
-    }
+  const level = probe.level ?? FEC_PROBE_ORDER[probe.misses % FEC_PROBE_ORDER.length]!;
+  native.setApriltag?.(apriltag && level === 1);
+  native.setFec?.(level);
+  const frames = native.pushRaw(frame.data, frame.width, frame.height, frame.bytesPerRow, nativeFormat(frame.format));
+  if (frames.length > 0) {
+    probe.level = level;
+    probe.misses = 0;
+    return frames;
   }
   return [];
 }
@@ -46,9 +47,10 @@ function rgbaOf(frame: RawCameraFrame) {
 }
 
 /**
- * Decodes one camera frame without a pre-chosen modem. Native grid levels are all tried on the frame;
- * without a native decoder, one FEC level is tried per frame. T5 is tried only after grid misses
- * (immediately when the native probe already tried every level, after a few frames on the JavaScript path).
+ * Decodes one camera frame without a pre-chosen modem. One native FEC level is tried per frame;
+ * without a native decoder, one FEC level is tried per frame. T5 is tried only after every grid level
+ * has missed, and then every third miss — converting the frame to RGBA for the learned modem is the
+ * slow path, and a QR stream should not pay it on every camera frame.
  */
 export async function feedAutoFrame(
   session: FacetDecodeSession,
@@ -67,8 +69,10 @@ export async function feedAutoFrame(
       return session.pushFrameBytes(frames, timestampMs);
     }
     probe.misses++;
-    const learned = await session.considerLearned(rgbaOf(frame), timestampMs);
-    if (learned) return learned;
+    if (probe.misses % FEC_PROBE_ORDER.length === 0) {
+      const learned = await session.considerLearned(rgbaOf(frame), timestampMs);
+      if (learned) return learned;
+    }
     return session.pushFrameBytes([], timestampMs);
   }
 

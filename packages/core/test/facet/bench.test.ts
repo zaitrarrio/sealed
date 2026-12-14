@@ -272,6 +272,10 @@ describe("optical benchmark", () => {
     });
     const image = { width: 2, height: 2, data: new Uint8Array(16) };
     meter.pushImage(image);
+    expect(tried).toEqual([1]);
+    meter.pushImage(image);
+    expect(tried).toEqual([1, 0]);
+    meter.pushImage(image);
     expect(tried).toEqual([1, 0, 2]);
     expect(meter.fecLevel).toBe(2);
     tried.length = 0;
@@ -301,9 +305,11 @@ describe("optical benchmark", () => {
     const image = { width: 2, height: 2, data: new Uint8Array(16) };
     meter.pushImage(image);
     expect(tried).toEqual([1]);
+    expect(meter.fecLevel).toBe(1);
     tried.length = 0;
     meter.pushImage(image);
-    expect(tried).toEqual([1, 0, 2]);
+    expect(tried).toEqual([1]);
+    expect(meter.fecLevel).toBe(1);
   });
 
   it("keeps a pinned FEC level instead of probing", () => {

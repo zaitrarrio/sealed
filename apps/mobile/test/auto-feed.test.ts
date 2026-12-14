@@ -33,13 +33,20 @@ function fakeDecoder(accepts: FecLevel): GridFrameDecoder & { tried: FecLevel[] 
 }
 
 describe("probeNativeGrid", () => {
-  it("locks the FEC level that returns a frame and retries only that level", () => {
+  it("tries one FEC level per frame, then locks the level that returns a frame", () => {
     const native = fakeDecoder(2);
     const probe: FecProbe = { level: null, misses: 0 };
-    const first = probeNativeGrid(native, frame(), probe, false);
-    expect(Array.from(first[0]!)).toEqual([2]);
+    expect(probeNativeGrid(native, frame(), probe, false)).toEqual([]);
+    expect(native.tried).toEqual([1]);
+    probe.misses++;
+    expect(probeNativeGrid(native, frame(), probe, false)).toEqual([]);
+    expect(native.tried).toEqual([1, 0]);
+    probe.misses++;
+    const hit = probeNativeGrid(native, frame(), probe, false);
+    expect(Array.from(hit[0]!)).toEqual([2]);
     expect(native.tried).toEqual([1, 0, 2]);
     expect(probe.level).toBe(2);
+    expect(probe.misses).toBe(0);
 
     native.tried.length = 0;
     const second = probeNativeGrid(native, frame(), probe, false);
