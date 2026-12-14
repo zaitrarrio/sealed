@@ -205,6 +205,14 @@ export interface QrStreamSetting {
 /** Version 21, one code, 10 frames/s: what every pairing read reliably before profiles existed. */
 export const DEFAULT_QR_STREAM: Readonly<QrStreamSetting> = Object.freeze({ symbolSize: 840, codesPerScreen: 1, holdRefreshes60: 6 });
 
+/**
+ * Colour-grid tier for an open screen send, where the other device has not advertised a capability.
+ * T1 is 10 frames/s and about 71 KB/s, the fastest tier a typical 30 fps camera can keep up with.
+ * T2 (~121 KB/s) and T3 (~275 KB/s) need a faster camera, so they are used only when a receiver
+ * advertises that it can decode them.
+ */
+export const OPEN_SCREEN_TIER: Tier = 1;
+
 /** Validates a stored setting, falling back field by field to the default (old or hand-edited storage). */
 export function qrStreamSetting(v: unknown): QrStreamSetting {
   const o = (v && typeof v === "object" ? v : {}) as Partial<Record<keyof QrStreamSetting, unknown>>;

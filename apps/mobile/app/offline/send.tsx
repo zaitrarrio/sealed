@@ -7,7 +7,7 @@
  * Both screens show the same safety code as soon as the receiver reads the first frames. The files can be
  * chosen before or after filming the key code.
  */
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, compress, ctEqual, describeQrStream, prepareAirgapStream, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, TIERS, compress, ctEqual, describeQrStream, isTier, prepareAirgapStream, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode } from "@sealed/core";
 import { streamLabel } from "../../src/components/fec-field";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -31,9 +31,15 @@ import { B, Button, Card, CheckCode, Notice, P, Row, Screen, Spinner, Title, err
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
 const LARGE_OPTICAL_BYTES = 2 * 1024 * 1024;
 
-/** Streaming time at the saved QR setting, assuming 30 % of codes are missed. */
-function etaSeconds(bytes: number, qr: QrStreamSetting): number {
-  return Math.ceil(bytes / (qr.symbolSize * qr.codesPerScreen * (60 / qr.holdRefreshes60) * 0.7));
+/** Streaming time for the tier this transfer will use, assuming 30 % of frames are missed. */
+function etaSeconds(bytes: number, tier: number): number {
+  if (!isTier(tier) || tier === 0) {
+    const qr = DEFAULT_QR_STREAM;
+    return Math.ceil(bytes / (qr.symbolSize * qr.codesPerScreen * (60 / qr.holdRefreshes60) * 0.7));
+  }
+  const spec = TIERS[tier];
+  const symbol = spec.rsN > 0 ? symbolSizeFor(tier, DEFAULT_FEC_LEVEL) : spec.symbolSize;
+  return Math.ceil(bytes / (symbol * spec.dataFps * 0.7));
 }
 
 function formatDuration(s: number): string {
@@ -177,7 +183,7 @@ export default function SendOffline() {
           ) : null}
           {files.length === 0 ? <P>Choose the files to send; streaming starts as soon as you do.</P> : null}
           {bytes > 0 ? (
-            <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, qrStream))} of streaming${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>
+            <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, rk.tier))} of streaming${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>
           ) : null}
           {busy ? <Spinner label="Encrypting for their phone…" /> : null}
           {prepared && !streaming ? (

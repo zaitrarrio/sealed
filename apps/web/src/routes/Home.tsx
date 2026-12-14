@@ -8,7 +8,7 @@ import { useSession } from "../lib/session";
 
 /**
  * Home: one Send and one Receive. The file moves by light, with no relay and no code to scan.
- * Scanning a code and the other transports stay behind the secondary disclosure.
+ * Other ways to send — only their phone, the speaker, a code — live on the send screen.
  */
 export function HomePage() {
   const s = useSession();
@@ -36,21 +36,9 @@ export function HomePage() {
           <span className="desc">{pending > 0 ? `${pending} already waiting. New files show up here.` : "Tap once and point your camera at their screen."}</span>
         </Link>
       </div>
-      <details className="card stack">
-        <summary className="subtle">In the room, or with no network</summary>
-        <Link to="/share" className="btn ghost block">
-          Show a code to scan
-        </Link>
-        <Link to="/receive" className="btn ghost block">
-          Scan a code
-        </Link>
-        <Link to="/offline" className="btn ghost block" data-testid="action-offline">
-          No network — stream through the screen
-        </Link>
-        <Link to="/pair" className="btn ghost block">
-          Pair with someone
-        </Link>
-      </details>
+      <Link to="/receive" className="subtle">
+        Scan a code instead
+      </Link>
       <nav className="link-tiles" aria-label="More">
         <Link to="/contacts" className="link-tile">
           <strong>Contacts</strong>

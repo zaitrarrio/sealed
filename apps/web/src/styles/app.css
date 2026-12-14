@@ -561,6 +561,31 @@ legend {
   font-size: 14px;
 }
 
+.send-modes label {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.send-modes label.on {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.send-modes label strong {
+  display: block;
+}
+
+.send-modes label .subtle {
+  display: block;
+  font-weight: 400;
+  margin-top: 2px;
+}
+
 .radio-row {
   display: flex;
   gap: 8px;

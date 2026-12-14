@@ -3,7 +3,7 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, compress, ctEqual, createReverseKeyOffer, describeQrStream, prepareAirgapStream, prepareBroadcastStream, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, OPEN_SCREEN_TIER, PALETTE_MASK_ALL, TIERS, compress, ctEqual, createReverseKeyOffer, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type Tier } from "@sealed/core";
 import { streamLabel } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -35,9 +35,15 @@ import type { StoredDeviceKeys } from "../lib/webcrypto-keys";
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
 const LARGE_OPTICAL_BYTES = 2 * 1024 * 1024;
 
-/** Streaming time at the saved QR setting, assuming 30 % of codes are missed. */
-function etaSeconds(bytes: number, qr: QrStreamSetting): number {
-  return Math.ceil(bytes / (qr.symbolSize * qr.codesPerScreen * (60 / qr.holdRefreshes60) * 0.7));
+/** Streaming time for the tier this transfer will use, assuming 30 % of frames are missed. */
+function etaSeconds(bytes: number, tier: number): number {
+  if (!isTier(tier) || tier === 0) {
+    const qr = DEFAULT_QR_STREAM;
+    return Math.ceil(bytes / (qr.symbolSize * qr.codesPerScreen * (60 / qr.holdRefreshes60) * 0.7));
+  }
+  const spec = TIERS[tier];
+  const symbol = spec.rsN > 0 ? symbolSizeFor(tier, DEFAULT_FEC_LEVEL) : spec.symbolSize;
+  return Math.ceil(bytes / (symbol * spec.dataFps * 0.7));
 }
 
 function formatDuration(s: number): string {
@@ -240,7 +246,7 @@ export function SendOfflinePage() {
           {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose the files to send; streaming starts as soon as you do.</p>}
           {bytes > 0 && (
             <p className="subtle" style={{ margin: 0 }}>
-              About {formatDuration(etaSeconds(bytes, qrStream))} of streaming
+              About {formatDuration(etaSeconds(bytes, rk.tier))} of streaming
               {bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed." : "."}
             </p>
           )}
@@ -420,17 +426,8 @@ export function BroadcastSendPage() {
   const [sender, setSender] = useState<FrameSender | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const qrStream = DEFAULT_QR_STREAM;
 
-  if (sender)
-    return (
-      <FacetStream
-        sender={sender}
-        codesPerScreen={qrStream.codesPerScreen}
-        caption={`broadcast · ${describeQrStream(qrStream)}`}
-        onStop={() => setSender(null)}
-      />
-    );
+  if (sender) return <FacetStream sender={sender} caption="broadcast · colour grid" onStop={() => setSender(null)} />;
 
   return (
     <div className="stack-lg">
@@ -461,7 +458,7 @@ export function BroadcastSendPage() {
           setBusy(true);
           setError(null);
           const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: qrStream, fecLevel: DEFAULT_FEC_LEVEL })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: OPEN_SCREEN_TIER, fecLevel: DEFAULT_FEC_LEVEL })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

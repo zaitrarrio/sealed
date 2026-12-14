@@ -52,15 +52,31 @@ export function sendModePath(mode: SendModeChoice): "/send" | "/offline/send" | 
 export function sendModeOptionLabel(mode: SendModeChoice): string {
   switch (mode) {
     case "screen-open":
-      return "Screen, anyone watching";
+      return "Screen";
     case "screen-secure":
-      return "Screen, only their phone";
+      return "Only their phone";
     case "sound-open":
-      return "Speaker, anyone listening";
+      return "Speaker";
     case "sound-secure":
       return "Speaker, only their phone";
     case "code":
-      return "Show a code";
+      return "A code they scan";
+  }
+}
+
+/** One line under the label: what this choice is for, and how fast it is. */
+export function sendModeOptionDetail(mode: SendModeChoice): string {
+  switch (mode) {
+    case "screen-open":
+      return "Fastest. Their camera reads this screen. Anyone who can see it can receive the files. No network.";
+    case "screen-secure":
+      return "Same screen stream, encrypted to the phone whose key you film. Anyone else filming the screen still cannot open the files.";
+    case "sound-open":
+      return "Slower than the screen. This phone plays tones, and anyone who can hear them can receive the files.";
+    case "sound-secure":
+      return "Tones only the phone whose key you film can open. Slower than the screen.";
+    case "code":
+      return "They are not looking at this screen. They scan a code, and you approve before anything is sent.";
   }
 }
 
@@ -68,13 +84,13 @@ export function sendModeOptionLabel(mode: SendModeChoice): string {
 export function sendModeHomeDesc(mode: SendModeChoice): string {
   switch (mode) {
     case "screen-open":
-      return "Drop the files and tap Send. Their camera reads your screen. No server.";
+      return "Their camera reads this screen. Fastest, and no network.";
     case "screen-secure":
-      return "Scan their key code, then stream through your screen. Only that phone can open it.";
+      return "Film their key, then stream through this screen. Only that phone can open it.";
     case "sound-open":
       return "Play the file as tones. Anyone who can hear this phone can receive it.";
     case "sound-secure":
-      return "Scan their key code, then play tones only that phone can open.";
+      return "Film their key, then play tones only that phone can open.";
     case "code":
       return "Show a code they scan. You approve each phone before anything is sent.";
   }

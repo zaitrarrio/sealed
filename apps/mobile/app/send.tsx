@@ -2,7 +2,7 @@
  * One-button send with no relay and no code. The screen shows the file; the receiver points a camera
  * at it and the files show up in their inbox. Anyone who can see the screen can receive the same stream.
  */
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, describeQrStream, prepareBroadcastStream, type FrameSender } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, OPEN_SCREEN_TIER, prepareBroadcastStream, type FrameSender } from "@sealed/core";
 import { useState } from "react";
 import { FacetStream } from "../src/components/FacetStream";
 import { FilePicker } from "../src/components/FilePicker";
@@ -22,7 +22,7 @@ export default function Send() {
   if (sender) {
     return (
       <Screen padded={false}>
-        <FacetStream sender={sender} codesPerScreen={DEFAULT_QR_STREAM.codesPerScreen} caption={`Send · ${describeQrStream(DEFAULT_QR_STREAM)}`} onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream sender={sender} caption="Send · colour grid" onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
       </Screen>
     );
   }
@@ -44,7 +44,7 @@ export default function Send() {
             setBusy(true);
             setError(null);
             const publisher = s.keys && s.active && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label || "Sealed" } : undefined;
-            prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: DEFAULT_QR_STREAM, fecLevel: DEFAULT_FEC_LEVEL })
+            prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: OPEN_SCREEN_TIER, fecLevel: DEFAULT_FEC_LEVEL })
               .then((r) => setSender(r.sender))
               .catch((e: unknown) => setError(errorMessage(e)))
               .finally(() => setBusy(false));

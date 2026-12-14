@@ -32,9 +32,9 @@ export default function Home() {
         <P>No server and no code. Tap Send, and on the other phone point the camera at this screen.</P>
         <Button title="Send" tone="primary" onPress={openSend} testID="action-share" />
         <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
+        <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
         <Stack>
           <Tile title="Set up an identity" desc="Optional. Pairing and codes use an identity. Send and Receive do not." onPress={() => router.push("/welcome")} />
-          <Tile title="No network — stream through the screen" desc="When neither device can reach the internet." onPress={() => router.push("/offline")} testID="action-offline" />
           <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
         </Stack>
@@ -60,10 +60,8 @@ export default function Home() {
         />
         <Tile title="Receive" desc={waiting > 0 ? `${waiting} already waiting. New files show up here.` : "Tap once and point your camera at their screen."} onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
       </Stack>
+      <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
       <Stack>
-        <Tile title="Show a code to scan" desc="For someone in the room who has not paired." onPress={() => router.push("/share")} />
-        <Tile title="Scan a code" desc="Point your camera at a Sealed code." onPress={() => router.push("/receive")} />
-        <Tile title="No network — stream through the screen" desc="When neither device can reach the internet." onPress={() => router.push("/offline")} testID="action-offline" />
         <Tile title="Contacts" right={contacts === null ? "…" : `${contacts} paired`} onPress={() => router.push("/contacts")} />
         <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
         <Tile title="Devices" right={`${devices} active`} onPress={() => router.push("/devices")} />

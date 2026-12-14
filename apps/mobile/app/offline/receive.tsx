@@ -16,6 +16,7 @@ import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { Steps } from "../../src/components/Steps";
+import { tierForMeasurement } from "../../src/lib/capability";
 import { codeOrigin } from "../../src/lib/config";
 import type { DecodeProgress, DecodeSessionOptions } from "../../src/lib/facet-decode";
 import { formatBytes } from "../../src/lib/bytes";
@@ -32,7 +33,7 @@ const NOOP = () => undefined;
 
 export default function ReceiveOffline() {
   const s = useSession();
-  const tier: Tier = nativeFacetAvailable() ? 1 : 0;
+  const tier: Tier = tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable());
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
