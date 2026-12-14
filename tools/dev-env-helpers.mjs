@@ -26,6 +26,73 @@ export const relayDevVarsFile = path.join(relayDir, ".dev.vars");
 export const relayDevVarsExample = path.join(relayDir, ".env.example");
 
 const TUNNEL_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+/** trycloudflare returns 429 when a second quick tunnel is requested immediately after the first. */
+const QUICK_TUNNEL_ATTEMPTS = 4;
+const QUICK_TUNNEL_RETRY_MS = 8_000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function cloudflaredFailure(spec, code, pending) {
+  const lines = pending
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const detail =
+    lines.filter((line) => /429|failed|error|ERR\b/i.test(line)).slice(-3).join(" | ") ||
+    lines.slice(-3).join(" | ");
+  const message = detail
+    ? `cloudflared (${spec.name}) exited early with code ${code}: ${detail}`
+    : `cloudflared (${spec.name}) exited early with code ${code}`;
+  const err = new Error(message);
+  err.retryable = /429|Tunnelstore request failed/i.test(pending);
+  return err;
+}
+
+function spawnQuickTunnel(spec) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("cloudflared", ["tunnel", "--url", spec.localUrl], {
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    child.unref();
+
+    let settled = false;
+    let pending = "";
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        process.kill(child.pid, "SIGTERM");
+      } catch {
+        /* ignore */
+      }
+      reject(new Error(`Timed out waiting for the ${spec.name} Cloudflare tunnel URL`));
+    }, 45_000);
+
+    const handleData = (chunk) => {
+      pending = (pending + chunk.toString()).slice(-8000);
+      const match = pending.match(TUNNEL_URL_RE);
+      if (!match || settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      child.stdout.unref();
+      child.stderr.unref();
+      resolve({ url: match[0], pid: child.pid });
+    };
+
+    child.stdout.on("data", handleData);
+    child.stderr.on("data", handleData);
+    // `close` fires after stdio is flushed, so a 429 line is visible before we give up.
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(cloudflaredFailure(spec, code, pending));
+    });
+  });
+}
 
 /** Relay (API) and the Expo development server the development build loads from. */
 export const tunnels = {
@@ -175,48 +242,34 @@ export async function startOrReuseTunnel(spec, { verbose = true } = {}) {
     process.exit(1);
   }
 
-  if (verbose) {
-    console.log(`\x1b[36m[tunnel]\x1b[0m Starting Cloudflare tunnel (${spec.name}) to ${spec.localUrl}...`);
-  }
-
-  return new Promise((resolve, reject) => {
-    const child = spawn("cloudflared", ["tunnel", "--url", spec.localUrl], {
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    });
-    child.unref();
-
-    let resolved = false;
-    let pending = "";
-    const timeout = setTimeout(() => {
-      if (!resolved) reject(new Error(`Timed out waiting for the ${spec.name} Cloudflare tunnel URL`));
-    }, 45_000);
-
-    function handleData(chunk) {
-      pending = (pending + chunk.toString()).slice(-8000);
-      const match = pending.match(TUNNEL_URL_RE);
-      if (match && !resolved) {
-        resolved = true;
-        clearTimeout(timeout);
-        const url = match[0];
-        fs.writeFileSync(spec.urlFile, url, "utf-8");
-        fs.writeFileSync(spec.pidFile, String(child.pid), "utf-8");
-        if (verbose) {
-          console.log(`\x1b[32m[tunnel] ✔ Cloudflare tunnel (${spec.name}) live at: ${url} (PID ${child.pid})\x1b[0m`);
-        }
-        resolve(url);
-      }
+  let lastError;
+  for (let attempt = 1; attempt <= QUICK_TUNNEL_ATTEMPTS; attempt++) {
+    if (verbose) {
+      const retryNote = attempt === 1 ? "" : ` (attempt ${attempt}/${QUICK_TUNNEL_ATTEMPTS})`;
+      console.log(`\x1b[36m[tunnel]\x1b[0m Starting Cloudflare tunnel (${spec.name}) to ${spec.localUrl}${retryNote}...`);
     }
 
-    child.stdout.on("data", handleData);
-    child.stderr.on("data", handleData);
-    child.on("exit", (code) => {
-      if (!resolved) {
-        clearTimeout(timeout);
-        reject(new Error(`cloudflared (${spec.name}) exited early with code ${code}`));
+    try {
+      const { url, pid } = await spawnQuickTunnel(spec);
+      fs.writeFileSync(spec.urlFile, url, "utf-8");
+      fs.writeFileSync(spec.pidFile, String(pid), "utf-8");
+      if (verbose) {
+        console.log(`\x1b[32m[tunnel] ✔ Cloudflare tunnel (${spec.name}) live at: ${url} (PID ${pid})\x1b[0m`);
       }
-    });
-  });
+      return url;
+    } catch (err) {
+      lastError = err;
+      const canRetry = err.retryable && attempt < QUICK_TUNNEL_ATTEMPTS;
+      if (!canRetry) break;
+      const waitMs = QUICK_TUNNEL_RETRY_MS * 2 ** (attempt - 1);
+      console.log(
+        `\x1b[33m[tunnel] ⚠ Cloudflare rate-limited the ${spec.name} tunnel. Retrying in ${Math.round(waitMs / 1000)}s...\x1b[0m`,
+      );
+      await sleep(waitMs);
+    }
+  }
+
+  throw lastError;
 }
 
 function mergeCommaList(current, extras) {
