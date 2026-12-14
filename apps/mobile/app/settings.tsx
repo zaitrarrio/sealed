@@ -2,16 +2,14 @@
 import { router } from "expo-router";
 import { useState } from "react";
 import { ReportForm } from "../src/components/ReportForm";
-import { FecField, useFecLevel } from "../src/components/fec-field";
 import { env, validateRelayUrl } from "../src/lib/config";
 import { registerForPush } from "../src/lib/push";
 import { session, useSession } from "../src/lib/session";
 import { nativeAesGcm } from "../src/polyfills";
-import { Button, Field, H2, ListRow, Notice, P, ProtectionBadge, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
+import { Button, Field, H2, ListRow, Notice, P, ProtectionBadge, Row, Screen, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
 
 export default function Settings() {
   const s = useSession();
-  const [fecLevel, setFecLevel] = useFecLevel();
   const [label, setLabel] = useState(s.profile.label);
   const [relay, setRelay] = useState(s.settings.relayUrl ?? "");
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
@@ -116,30 +114,6 @@ export default function Settings() {
       </Stack>
 
       <Stack>
-        <H2>Colour demodulation</H2>
-        <P>How the camera reads the colour of each cell in a grid stream (T1–T3). Sealed is the built-in decoder; LDA learns the colours from frames it has already decoded, which can help under glare or colour cast. It never changes what is sent — only how this phone reads.</P>
-        <Segmented
-          label="Colour demodulation"
-          value={s.settings.demod ?? "sealed"}
-          onChange={(v) => void session.updateSettings({ demod: v })}
-          options={[
-            ["sealed", "Sealed"],
-            ["lda", "LDA"],
-          ]}
-        />
-      </Stack>
-
-      <Stack>
-        <H2>FEC level</H2>
-        <P>
-          Inner error-correction parity for colour-grid (T1–T3) and palette streams — Mono (1 bit/cell), Quad (2 bits/cell), Octal (3 bits/cell). This phone advertises
-          this level in its offline key code and uses it when sending and filming; both sides must match. FEC-1 · parity 48 is the default and matches older streams.
-          AprilTag v3 cannot combine with palette/FEC v4.
-        </P>
-        <FecField value={fecLevel} onChange={setFecLevel} />
-      </Stack>
-
-      <Stack>
         <H2>This phone's keys</H2>
         {s.keys ? (
           <Row>
@@ -154,7 +128,9 @@ export default function Settings() {
         {s.profile.fingerprint ? <Button tone="ghost" title="Devices and paper keys" onPress={() => router.push("/devices")} /> : null}
         <Button tone="ghost" title="Received files" onPress={() => router.push("/files")} />
         <Button tone="ghost" title="What the relay can see" onPress={() => router.push("/security")} />
+        <Button tone="ghost" title="Lab" testID="open-lab" onPress={() => router.push("/lab")} />
       </Row>
+      <P tone="subtle">Benchmarks, the monitor record, and codec experiments.</P>
 
       <Stack>
         <H2>Report a transfer</H2>

@@ -50,9 +50,6 @@ export function HomePage() {
         <Link to="/pair" className="btn ghost block">
           Pair with someone
         </Link>
-        <Link to="/bench" className="btn ghost block" data-testid="action-bench">
-          Benchmark
-        </Link>
       </details>
       <nav className="link-tiles" aria-label="More">
         <Link to="/contacts" className="link-tile">
@@ -66,10 +63,6 @@ export function HomePage() {
         <Link to="/settings" className="link-tile">
           <strong>Settings</strong>
           <span className="count">security</span>
-        </Link>
-        <Link to="/bench" className="link-tile" data-testid="home-bench">
-          <strong>Benchmark</strong>
-          <span className="count">offline speed</span>
         </Link>
       </nav>
     </div>

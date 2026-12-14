@@ -1,10 +1,10 @@
-/** Chooses how the next Send moves the files, and keeps the benchmark one tap away. */
+/** Chooses how the next Send moves the files. */
 import { color, radius, size, space } from "@sealed/tokens";
 import { router } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 import { SEND_MODES, sendModeOptionLabel, sendModePath, type SendModeChoice } from "../lib/mode-resolution";
 import { session } from "../lib/session";
-import { Button, P, Stack, fonts } from "../ui/kit";
+import { P, Stack, fonts } from "../ui/kit";
 
 export function SendModePicker({ current }: { current: SendModeChoice }) {
   return (
@@ -39,7 +39,6 @@ export function SendModePicker({ current }: { current: SendModeChoice }) {
           );
         })}
       </View>
-      <Button title="Benchmark" tone="ghost" testID="send-open-bench" onPress={() => router.push("/bench")} />
     </Stack>
   );
 }

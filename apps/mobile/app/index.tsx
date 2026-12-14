@@ -37,7 +37,6 @@ export default function Home() {
           <Tile title="No network — stream through the screen" desc="When neither device can reach the internet." onPress={() => router.push("/offline")} testID="action-offline" />
           <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
-          <Tile title="Benchmark" right="offline speed" onPress={() => router.push("/bench")} testID="action-bench" />
         </Stack>
         <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
       </Screen>
@@ -69,7 +68,6 @@ export default function Home() {
         <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
         <Tile title="Devices" right={`${devices} active`} onPress={() => router.push("/devices")} />
         <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
-        <Tile title="Benchmark" right="offline speed" onPress={() => router.push("/bench")} testID="action-bench" />
       </Stack>
       <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
     </Screen>

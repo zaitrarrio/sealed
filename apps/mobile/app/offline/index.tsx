@@ -18,7 +18,6 @@ export default function OfflineHub() {
       </Stack>
       <Row>
         <Button title="Receive — only this phone" onPress={() => router.push("/offline/receive")} />
-        <Button title="Benchmark" tone="ghost" onPress={() => router.push("/bench")} />
         <Button title="Use sound instead" tone="ghost" onPress={() => router.push("/acoustic")} testID="open-acoustic" />
       </Row>
     </Screen>

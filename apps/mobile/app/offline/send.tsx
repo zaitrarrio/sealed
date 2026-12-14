@@ -7,10 +7,10 @@
  * Both screens show the same safety code as soon as the receiver reads the first frames. The files can be
  * chosen before or after filming the key code.
  */
-import { compress, ctEqual, describeQrStream, prepareAirgapStream, qrStreamSetting, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode } from "@sealed/core";
-import { FecField, PaletteField, streamLabel, useFecLevel, type PaletteChoice } from "../../src/components/fec-field";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, compress, ctEqual, describeQrStream, prepareAirgapStream, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode } from "@sealed/core";
+import { streamLabel } from "../../src/components/fec-field";
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { FacetStream } from "../../src/components/FacetStream";
 import { FilePicker } from "../../src/components/FilePicker";
@@ -48,10 +48,6 @@ export default function SendOffline() {
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
   const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
-  // Requested palette mode (default Auto = receiver's tier, current behaviour) and the persisted
-  // FEC level (default FEC-1), negotiated against the receiver's reverse-key advertisement.
-  const [palette, setPalette] = useState<PaletteChoice>("auto");
-  const [fecLevel, setFecLevel] = useFecLevel();
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,25 +83,14 @@ export default function SendOffline() {
     })();
   }, [rk]);
 
-  const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
+  const qrStream = DEFAULT_QR_STREAM;
   const onDelivered = useCallback(() => setStreaming(false), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
-  const apriltag = s.settings.experimentalApriltagTracking ?? false;
-  // AprilTag v3 cannot combine with palette/FEC v4: a palette request or FEC-0/2 makes v4 win in core.
-  const apriltagBlocked = palette !== "auto" || fecLevel !== 1;
-  const requestedTier = palette !== "auto" && rk && rk.tier !== 5 ? (Number(palette) as 6 | 7 | 8) : undefined;
-  const preparedKey = useRef<string | null>(null);
-  const prepareKey = `${apriltag}:${palette}:${fecLevel}`;
-
-  // Turn 2 starts by itself: as soon as there is a key and files, encrypt and stream. Changing the
-  // palette/FEC/AprilTag choice after preparing discards the stream and re-prepares with the new one.
+  // Turn 2 starts by itself: as soon as there is a key and files, encrypt and stream.
+  // Everyday sends use QR at the default rate, FEC-1, and no palette or AprilTag experiment.
   useEffect(() => {
-    if (!rk || files.length === 0 || busy || error) return;
-    if (prepared) {
-      if (preparedKey.current !== prepareKey) setPrepared(null);
-      return;
-    }
+    if (!rk || files.length === 0 || busy || error || prepared) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
     prepareAirgapStream({
@@ -114,18 +99,16 @@ export default function SendOffline() {
       ...(signedBy ? { senderKeys: signedBy } : {}),
       senderLabel: s.profile.label || "Sealed sender",
       qr: qrStream,
-      apriltag: apriltag && !apriltagBlocked,
-      ...(requestedTier ? { tier: requestedTier } : {}),
-      fecLevel,
+      apriltag: false,
+      fecLevel: DEFAULT_FEC_LEVEL,
     })
       .then((p) => {
-        preparedKey.current = prepareKey;
         setPrepared({ sender: p.sender, sas: p.sas, negotiation: p.negotiation });
         setStreaming(true);
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream, apriltag, apriltagBlocked, palette, fecLevel, prepareKey, requestedTier]);
+  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
 
   const bytes = totalSize(files);
   const step = !rk ? 1 : 2;
@@ -153,11 +136,10 @@ export default function SendOffline() {
         <FacetStream
           sender={prepared.sender}
           codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1}
-          caption={prepared.sender.tier === 5 ? "T5 learned · 64-byte symbols" : prepared.sender.tier === 0 ? describeQrStream({ ...qrStream, ...live.rate }) : streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}
+          caption={prepared.sender.tier === 0 ? describeQrStream({ ...qrStream, ...live.rate }) : streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}
           onStop={() => setStreaming(false)}
           reduceMotion={s.settings.reduceMotion ?? false}
         />
-        {rk && rk.tier !== 5 ? <P tone="subtle">Stop the stream to change the palette mode or FEC level.</P> : null}
         <TorchWatcher onMessage={live.onMessage} />
         <P tone="subtle">{live.last && live.last !== "done" ? `Their phone asked for ${live.last} · ` : ""}This phone stops by itself when theirs flashes that the files arrived. If the safety codes differ, stop: the key code was not theirs.</P>
       </Screen>
@@ -190,24 +172,12 @@ export default function SendOffline() {
       ) : (
         <Card>
           <B>{`Got their key: ${pinnedName ?? rk.label}`}</B>
-          {rk.tier === 5 ? <P tone="subtle">They asked for the T5 learned modem. This screen will show 4-level gray frames.</P> : null}
-          {rk.tier !== 5 ? (
-            <>
-              <PaletteField value={palette} onChange={setPalette} />
-              <FecField
-                value={fecLevel}
-                onChange={setFecLevel}
-                hint="Your preferred FEC level. The receiver's advertised level wins for palette/grid streams; a receiver that did not advertise palette/FEC gets its grid tier at FEC-1."
-              />
-              {apriltagBlocked ? <P tone="subtle">AprilTag v3 cannot combine with palette/FEC v4, so it is off for this stream. Choose Auto palette and FEC-1 to re-enable it.</P> : null}
-            </>
-          ) : null}
           {prepared?.negotiation.fallback && prepared.negotiation.reason ? (
             <Notice>{`${prepared.negotiation.reason}. Showing ${streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.`}</Notice>
           ) : null}
           {files.length === 0 ? <P>Choose the files to send; streaming starts as soon as you do.</P> : null}
           {bytes > 0 ? (
-            <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, qrStream))} of streaming at ${describeQrStream(qrStream)}${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>
+            <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, qrStream))} of streaming${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>
           ) : null}
           {busy ? <Spinner label="Encrypting for their phone…" /> : null}
           {prepared && !streaming ? (

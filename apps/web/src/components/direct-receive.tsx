@@ -2,7 +2,7 @@
  * One-button receive with no relay and no code. The camera reads whatever the other screen is
  * showing — QR, colour grid, palette, or the T5 modem — and the files appear here.
  */
-import { compress, ctEqual, fromB64url, parseFecLevel, type Tier } from "@sealed/core";
+import { compress, ctEqual, fromB64url, type Tier } from "@sealed/core";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { OpticalCapture, type CaptureResult, type CaptureUpdate } from "./OpticalCapture";
@@ -14,7 +14,6 @@ import { memoryFiles, type ReceivedFile } from "../lib/received";
 
 export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const s = useSession();
-  const fecLevel = parseFecLevel(s.settings.fecLevel);
   const [capturing, setCapturing] = useState(autoStart);
   const [attempt, setAttempt] = useState(0);
   const [update, setUpdate] = useState<CaptureUpdate | null>(null);
@@ -44,9 +43,8 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
               type: "init",
               mode: "broadcast",
               tiers: [0, 1, 2, 3, 6, 7, 8] as Tier[],
-              demod: s.settings.demod ?? "sealed",
-              apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
-              fecLevel,
+              demod: "sealed",
+              apriltag: false,
             }}
             onProgress={setUpdate}
             onComplete={(r) => {

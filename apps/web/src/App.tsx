@@ -14,6 +14,7 @@ import { InboxPage } from "./routes/Inbox";
 import { OnboardingPage } from "./routes/Onboarding";
 import { PairPage } from "./routes/Pair";
 import { ReceivePage } from "./routes/Receive";
+import { LabPage } from "./routes/Lab";
 import { SecurityPage, SettingsPage } from "./routes/Settings";
 import { CallContactPage, CallIncomingHost } from "./routes/Call";
 import { QuickSendPage } from "./routes/quick-send";
@@ -171,6 +172,7 @@ export const router = createBrowserRouter([
       { path: "acoustic/broadcast", element: <Lazy><AcousticBroadcastSendPage /></Lazy> },
       { path: "acoustic/broadcast/receive", element: <Lazy><AcousticBroadcastReceivePage /></Lazy> },
       { path: "settings", element: <SettingsPage /> },
+      { path: "lab", element: <LabPage /> },
       { path: "bench", element: <Lazy><BenchPage /></Lazy> },
       { path: "security", element: <SecurityPage /> },
       { path: "*", element: <NotFound /> },

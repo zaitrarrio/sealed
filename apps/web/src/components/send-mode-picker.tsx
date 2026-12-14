@@ -1,4 +1,4 @@
-/** Chooses how the next Send moves the files, and keeps the benchmark one tap away. */
+/** Chooses how the next Send moves the files. */
 import { Link, useNavigate } from "react-router";
 import { SEND_MODES, sendModeOptionLabel, sendModePath, type SendModeChoice } from "../lib/mode-resolution";
 import { session } from "../lib/session";
@@ -26,9 +26,6 @@ export function SendModePicker({ current }: { current: SendModeChoice }) {
           </label>
         ))}
       </div>
-      <Link to="/bench" className="btn ghost" data-testid="send-open-bench">
-        Benchmark
-      </Link>
     </fieldset>
   );
 }

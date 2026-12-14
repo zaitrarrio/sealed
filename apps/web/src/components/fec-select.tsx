@@ -1,6 +1,6 @@
 /**
- * Palette-mode (Mono/Quad/Octal, codec v4) and FEC-level selectors, shared by the Benchmark, offline
- * send/receive, broadcast and Settings. The FEC level is persisted in device settings (`fecLevel`,
+ * Palette-mode (Mono/Quad/Octal, codec v4) and FEC-level selectors for the Lab and the benchmark.
+ * The FEC level is persisted in device settings (`fecLevel`,
  * default FEC-1 — the historical parity-48 level, so existing streams are unchanged); sender and
  * receiver must agree on it for grid/palette streams, which the reverse-key negotiation enforces
  * for air-gap and the user must match by hand for broadcast/benchmark filming.

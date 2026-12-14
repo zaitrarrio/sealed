@@ -37,19 +37,19 @@ function deviceLine(): string {
 }
 
 export default function Bench() {
-  const [role, setRole] = useState<Role>("film");
+  const [role, setRole] = useState<Role>("selftest");
   return (
     <Screen>
       <Title eyebrow="Benchmark">Measure an offline transfer</Title>
-      <P>One phone shows a test stream, the other films it. Then switch roles to measure the other direction — or run the self-test to measure this phone alone, no camera.</P>
+      <P>Full benchmark runs the configured matrix on this phone. Its configuration — tiers, FEC, payload, and extra rows — is on that tab. Film and Show measure one stream between two phones.</P>
       <Segmented
         label="Role"
         value={role}
         onChange={setRole}
         options={[
+          ["selftest", "Full benchmark"],
           ["film", "Film"],
           ["show", "Show"],
-          ["selftest", "Self-test"],
         ]}
       />
       {role === "show" ? <ShowStream /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} /> : <FilmStream />}
@@ -116,6 +116,7 @@ function ShowStream() {
   const nominal = (Number(qrSize) * Number(codes) * (60 / Number(hold))) / 1024;
   return (
     <Stack>
+      <P tone="subtle">This tab shows one stream. To run every tier, switch to Full benchmark — the configuration is on that tab.</P>
       <Toggle
         label="Timing bench mode"
         detail="The acceptance gate: fixed configs — grid tiers T1–T3 at 1 MB and 10 MB — timed end to end. The filming phone reports lock rate, codeword success, efficiency, wall time, goodput and projected goodput at 10/15/20/30 fps. Simulation is not a substitute: the real gate is two phones."
@@ -176,7 +177,7 @@ function ShowStream() {
           <P tone="subtle">Frames per second (on a 60 Hz screen)</P>
           <Segmented label="Frames per second" value={hold} onChange={setHold} options={QR_HOLDS.map((h) => [String(h), `${60 / h}/s`] as const)} />
           <P tone="subtle">{`Sends at most ${nominal.toFixed(0)} KB/s; the filming phone shows how much it actually reads.`}</P>
-          <P tone="subtle">{`Your offline transfers use ${describeQrStream(saved)}${isDefaultQrStream(saved) ? " (the default)" : ""}.`}</P>
+          <P tone="subtle">{`The lab remembers ${describeQrStream(saved)}${isDefaultQrStream(saved) ? " (the default)" : ""}.`}</P>
         </>
       ) : (
         <Notice>
@@ -240,7 +241,7 @@ function ShowStream() {
       />
       {tier === "5" ? (
         <Button
-          title={opticalModemSetting(s.settings.opticalModem) === "t5" ? "Offline transfers already use T5" : "Use T5 for my offline transfers"}
+          title={opticalModemSetting(s.settings.opticalModem) === "t5" ? "The lab already uses T5" : "Remember T5 for the lab"}
           testID="bench-use-t5"
           onPress={() => void session.updateSettings({ opticalModem: "t5" })}
         />
@@ -280,15 +281,15 @@ function UseForTransfers({ chosen, isSaved }: { chosen: QrStreamSetting; isSaved
   if (isSaved) {
     return (
       <Row>
-        <P tone="subtle">Your offline transfers already use this setting.</P>
+        <P tone="subtle">The lab already remembers this setting.</P>
         {!isDefaultQrStream(chosen) ? <Button small tone="ghost" title="Back to default" onPress={() => void session.updateSettings({ qrStream: { ...DEFAULT_QR_STREAM } })} /> : null}
       </Row>
     );
   }
   return (
     <Card>
-      <P>After a test: if the other phone reached “verified” quickly, keep this setting for when this phone sends offline.</P>
-      <Button title={`Use ${describeQrStream(chosen)} for my offline transfers`} testID="bench-use" onPress={() => void session.updateSettings({ qrStream: chosen, opticalModem: "qr" })} />
+      <P>After a test: if the other phone reached “verified” quickly, remember this for lab streams. Send and Receive stay on the default QR stream.</P>
+      <Button title={`Remember ${describeQrStream(chosen)} for the lab`} testID="bench-use" onPress={() => void session.updateSettings({ qrStream: chosen, opticalModem: "qr" })} />
     </Card>
   );
 }
@@ -458,7 +459,7 @@ function FilmStream() {
           options={(["clean", "posed", "glare", "corner", "harsh"] as const).map((c) => [c, TIMING_CHANNEL_LABELS[c]] as const)}
         />
       ) : null}
-      <P tone="subtle">Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level.</P>
+      <P tone="subtle">Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level. To run every tier on this phone, switch to Full benchmark.</P>
       <Toggle
         label="Record frames, decode later"
         detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. The replay detects the FEC level. Local only: recordings never leave this phone, and no audio is recorded."

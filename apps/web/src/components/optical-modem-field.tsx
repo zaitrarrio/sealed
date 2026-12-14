@@ -1,7 +1,7 @@
 import { opticalModemSetting, type OpticalModem } from "@sealed/core";
 import { session, useSession } from "../lib/session";
 
-/** QR or the T5 learned modem. The same choice is what this browser sends and films. */
+/** QR or the T5 learned modem. Remembered for lab streams. Send and Receive stay on QR. */
 export function OpticalModemField() {
   const s = useSession();
   const value = opticalModemSetting(s.settings.opticalModem);

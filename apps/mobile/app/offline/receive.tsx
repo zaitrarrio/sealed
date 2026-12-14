@@ -7,7 +7,7 @@
  * The safety code appears once the first frames are read; files are stored encrypted at rest on completion and
  * kept only after the user confirms the codes matched.
  */
-import { PALETTE_MASK_ALL, createReverseKeyOffer, opticalModemSetting, parseFecLevel, type Tier } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, PALETTE_MASK_ALL, createReverseKeyOffer, type Tier } from "@sealed/core";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -16,7 +16,6 @@ import { OpticalCapture } from "../../src/components/OpticalCapture";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { Steps } from "../../src/components/Steps";
-import { tierForMeasurement } from "../../src/lib/capability";
 import { codeOrigin } from "../../src/lib/config";
 import type { DecodeProgress, DecodeSessionOptions } from "../../src/lib/facet-decode";
 import { formatBytes } from "../../src/lib/bytes";
@@ -33,16 +32,14 @@ const NOOP = () => undefined;
 
 export default function ReceiveOffline() {
   const s = useSession();
-  const tier: Tier = opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable());
+  const tier: Tier = nativeFacetAvailable() ? 1 : 0;
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [result, setResult] = useState<{ files: ReceivedFile[]; sender: SenderView | null; sas: string | null; kept: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastUpdate = useRef<DecodeProgress | null>(null);
-  // Advertised FEC level (persisted, default FEC-1) + palette capability: senders may then use
-  // Mono/Quad/Octal or FEC-0/2, negotiated to this level so this phone's decoder matches.
-  const fecLevel = parseFecLevel(s.settings.fecLevel);
+  // Everyday receive advertises FEC-1 and does not advertise AprilTag or a lab modem.
   // Torch back-channel: only the QR path keeps the camera's object output running while the torch plays.
   const signal = useTorchSignal(true);
 
@@ -50,15 +47,13 @@ export default function ReceiveOffline() {
   useEffect(() => {
     if (!s.keys || capturing) return;
     const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
-      // Phase 4: advertise v3 only when the experiment is on (and only for grid tiers).
-      // AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised at FEC-0/2.
-      apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1 && tier !== 0 && tier !== 5,
-      fecLevel,
+      apriltag: false,
+      fecLevel: DEFAULT_FEC_LEVEL,
       paletteMask: PALETTE_MASK_ALL,
     });
     setOffer({ ...o, tier });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.keys, tier, fecLevel]);
+  }, [s.keys, tier]);
 
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
@@ -70,12 +65,12 @@ export default function ReceiveOffline() {
             mode: "airgap",
             airgap: { device: s.keys, nonce: offer.nonce },
             sink,
-            ...(s.settings.demod ? { demod: s.settings.demod } : {}),
-            apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
-            fecLevel,
+            demod: "sealed",
+            apriltag: false,
+            fecLevel: DEFAULT_FEC_LEVEL,
           }
         : null,
-    [offer, s.keys, sink, fecLevel, s.settings.demod, s.settings.experimentalApriltagTracking],
+    [offer, s.keys, sink],
   );
 
   const rememberPixelSpeed = () => {

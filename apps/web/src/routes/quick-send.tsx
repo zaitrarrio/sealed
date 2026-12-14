@@ -2,11 +2,10 @@
  * One-button send with no relay and no code. The screen shows the file; the receiver points a camera
  * at it and the files show up in their inbox. Anyone who can see the screen can receive the same stream.
  */
-import { describeQrStream, opticalModemSetting, parseFecLevel, prepareBroadcastStream, qrStreamSetting, type FrameSender } from "@sealed/core";
-import { useMemo, useState } from "react";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, describeQrStream, prepareBroadcastStream, type FrameSender } from "@sealed/core";
+import { useState } from "react";
 import { Link } from "react-router";
 import { FacetStream } from "../components/FacetStream";
-import { OpticalModemField } from "../components/optical-modem-field";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
@@ -20,12 +19,9 @@ export function QuickSendPage() {
   const [sender, setSender] = useState<FrameSender | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
-  const modem = opticalModemSetting(s.settings.opticalModem);
 
   if (sender) {
-    const caption = sender.tier === 5 ? "Send · T5 learned · 64-byte symbols" : `Send · ${describeQrStream(qrStream)}`;
-    return <FacetStream sender={sender} codesPerScreen={sender.tier === 0 ? qrStream.codesPerScreen : 1} caption={caption} onStop={() => setSender(null)} />;
+    return <FacetStream sender={sender} codesPerScreen={DEFAULT_QR_STREAM.codesPerScreen} caption={`Send · ${describeQrStream(DEFAULT_QR_STREAM)}`} onStop={() => setSender(null)} />;
   }
 
   return (
@@ -33,7 +29,6 @@ export function QuickSendPage() {
       <PageTitle eyebrow="Send">One button. Their inbox.</PageTitle>
       <Notice>Anyone who can see this screen can receive these files. Nothing is uploaded.</Notice>
       <SendModePicker current="screen-open" />
-      <OpticalModemField />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <button
         type="button"
@@ -44,7 +39,7 @@ export function QuickSendPage() {
           setBusy(true);
           setError(null);
           const publisher = s.keys && s.active && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label || "Sealed" } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: modem === "t5" ? 5 : 0, ...(modem === "qr" ? { qr: qrStream } : {}), fecLevel: parseFecLevel(s.settings.fecLevel) })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: DEFAULT_QR_STREAM, fecLevel: DEFAULT_FEC_LEVEL })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

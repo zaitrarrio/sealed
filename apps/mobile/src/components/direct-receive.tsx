@@ -2,7 +2,7 @@
  * One-button receive with no relay and no code. The camera reads whatever the other screen is
  * showing — QR, colour grid, palette, or the T5 modem — and the files appear here when the stream completes.
  */
-import { compress, ctEqual, fromB64url, parseFecLevel } from "@sealed/core";
+import { compress, ctEqual, fromB64url } from "@sealed/core";
 import { router } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { CaptureStatus } from "./CaptureStatus";
@@ -21,7 +21,6 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [batches, setBatches] = useState<{ files: ReceivedFile[]; note: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const fecLevel = parseFecLevel(s.settings.fecLevel);
   // The sink owns completion storage: the session streams the Envelope straight into it, so the plaintext
   // never exists as a whole file in memory (iOS terminates the app if it does at completion).
   const sink = useMemo(() => (s.keys ? new ReceiveSink(s.keys.agreement) : null), [s.keys, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -29,11 +28,10 @@ export function DirectReceive({ autoStart }: { autoStart: boolean }) {
     () => ({
       mode: "broadcast",
       ...(sink ? { sink } : {}),
-      ...(s.settings.demod ? { demod: s.settings.demod } : {}),
-      apriltag: (s.settings.experimentalApriltagTracking ?? false) && fecLevel === 1,
-      fecLevel,
+      demod: "sealed",
+      apriltag: false,
     }),
-    [sink, s.settings.demod, s.settings.experimentalApriltagTracking, fecLevel],
+    [sink],
   );
 
   useEffect(() => {

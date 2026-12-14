@@ -1,9 +1,7 @@
 /** Share offline · Anyone watching (Broadcast, spec §3.7, §6.6): a looping, unencrypted-to-anyone stream. */
-import { describeQrStream, opticalModemSetting, prepareBroadcastStream, qrStreamSetting, type FrameSender } from "@sealed/core";
-import { useMemo, useState } from "react";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, describeQrStream, prepareBroadcastStream, type FrameSender } from "@sealed/core";
+import { useState } from "react";
 import { FacetStream } from "../../src/components/FacetStream";
-import { OpticalModemField } from "../../src/components/optical-modem-field";
-import { FecField, PaletteField, streamLabel, useFecLevel, type PaletteChoice } from "../../src/components/fec-field";
 import { FilePicker } from "../../src/components/FilePicker";
 import { SendModePicker } from "../../src/components/send-mode-picker";
 import { toEnvelopeInputs } from "../../src/lib/files";
@@ -19,16 +17,11 @@ export default function BroadcastSend() {
   const [sender, setSender] = useState<FrameSender | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
-  const modem = opticalModemSetting(s.settings.opticalModem);
-  const [palette, setPalette] = useState<PaletteChoice>("auto");
-  const [fecLevel, setFecLevel] = useFecLevel();
 
   if (sender) {
-    const caption = sender.tier === 5 ? "broadcast · T5 learned · 64-byte symbols" : sender.tier === 0 ? `broadcast · ${describeQrStream(qrStream)}` : `broadcast · ${streamLabel(sender.tier, fecLevel)}`;
     return (
       <Screen padded={false}>
-        <FacetStream sender={sender} codesPerScreen={sender.tier === 0 ? qrStream.codesPerScreen : 1} caption={caption} onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream sender={sender} codesPerScreen={DEFAULT_QR_STREAM.codesPerScreen} caption={`broadcast · ${describeQrStream(DEFAULT_QR_STREAM)}`} onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
       </Screen>
     );
   }
@@ -41,12 +34,6 @@ export default function BroadcastSend() {
         <B>Anyone who can see this screen can receive these files.</B>
         <P>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</P>
       </Card>
-      <OpticalModemField />
-      <PaletteField value={palette} onChange={setPalette} />
-      {palette !== "auto" ? <P tone="subtle">Palette mode overrides the screen modem above for this broadcast.</P> : null}
-      {palette !== "auto" ? (
-        <FecField value={fecLevel} onChange={setFecLevel} hint="Broadcast has no negotiation: every receiver must be set to this same FEC level to read a palette stream." />
-      ) : null}
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <Toggle label="Sign as me" detail="Receivers who paired with you see “Signed by” your name." value={sign && s.active} onChange={(v) => setSign(v && s.active)} />
       <Toggle label="I understand anyone in view can receive these files" value={acknowledged} onChange={setAcknowledged} testID="broadcast-ack" />
@@ -61,7 +48,7 @@ export default function BroadcastSend() {
           setBusy(true);
           setError(null);
           const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: palette !== "auto" ? (Number(palette) as 6 | 7 | 8) : modem === "t5" ? 5 : 0, ...(palette === "auto" && modem === "qr" ? { qr: qrStream } : {}), fecLevel })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: DEFAULT_QR_STREAM, fecLevel: DEFAULT_FEC_LEVEL })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

@@ -26,6 +26,7 @@ import {
   type SelfTestResult,
   type Tier,
 } from "@sealed/core";
+import { color, size } from "@sealed/tokens";
 import { PALETTE_OPTIONS } from "./fec-field";
 import { AlphaType, Canvas, ColorType, FilterMode, Image, MipmapMode, Skia, type SkImage } from "@shopify/react-native-skia";
 import * as Clipboard from "expo-clipboard";
@@ -209,6 +210,24 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         : `${progress.test.label} done`
     : "";
   const nativeRowsInReport = report?.tests.some((t) => (t.tier >= 1 && t.tier <= 4) || t.tier >= 6) ?? false;
+  const runLabel = report ? "Run full benchmark again" : "Run full benchmark";
+  const runControls = (place: "top" | "end") => {
+    const testID = running ? (place === "top" ? "selftest-stop" : "selftest-stop-end") : place === "top" ? "selftest-run" : "selftest-run-end";
+    return running ? (
+      <Button
+        title={stopping ? "Stopping…" : "Stop full benchmark"}
+        tone="ghost"
+        disabled={stopping}
+        testID={testID}
+        onPress={() => {
+          cancelled.current = true;
+          setStopping(true);
+        }}
+      />
+    ) : (
+      <Button title={runLabel} tone="primary" disabled={matrix.length === 0} testID={testID} onPress={run} />
+    );
+  };
 
   return (
     <Stack>
@@ -216,12 +235,14 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         This phone alone, no camera: it generates each test stream, records the video it generates, then decodes the recording with the native decoder and reports per test.
       </P>
       <Notice>{SELFTEST_NOTE}</Notice>
+      {runControls("top")}
       {!nativeFacetAvailable() ? (
         <Notice tone="danger">
           Native decoder unavailable on this build — grid and T4 rows will decode in JavaScript (slow), and the report will say so. Timings from such a run are not native timings.
         </Notice>
       ) : null}
 
+      <Text style={{ fontFamily: fonts.display, fontSize: size.xl, color: color.text }}>Configuration</Text>
       <P tone="subtle">Tiers</P>
       {TIER_OPTIONS.map(({ tier, label, detail }) => (
         <Toggle
@@ -308,20 +329,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
       </Card>
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {running ? (
-        <Button
-          title={stopping ? "Stopping…" : "Stop"}
-          tone="ghost"
-          disabled={stopping}
-          testID="selftest-stop"
-          onPress={() => {
-            cancelled.current = true;
-            setStopping(true);
-          }}
-        />
-      ) : (
-        <Button title={report ? "Run self-test again" : "Run self-test"} tone="primary" disabled={matrix.length === 0} testID="selftest-run" onPress={run} />
-      )}
+      {runControls("end")}
 
       {running && progress ? (
         <Card>

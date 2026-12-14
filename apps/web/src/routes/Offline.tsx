@@ -3,12 +3,11 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { PALETTE_MASK_ALL, compress, ctEqual, createReverseKeyOffer, describeQrStream, dualBlockedReason, dualFeasible, opticalModemSetting, prepareAirgapStream, prepareBroadcastStream, qrStreamSetting, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
-import { FecSelect, PaletteSelect, streamLabel, useFecLevel, type PaletteChoice } from "../components/fec-select";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, compress, ctEqual, createReverseKeyOffer, describeQrStream, prepareAirgapStream, prepareBroadcastStream, type FacetSender, type FrameSender, type OpticalNegotiation, type QrStreamSetting, type ParsedCode, type Tier } from "@sealed/core";
+import { streamLabel } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { FacetStream } from "../components/FacetStream";
-import { OpticalModemField } from "../components/optical-modem-field";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
 import { OpticalCapture, type CaptureResult, type CaptureUpdate } from "../components/OpticalCapture";
@@ -30,7 +29,7 @@ import { toEnvelopeInputs, totalSize } from "../lib/files";
 import { memoryFiles, type ReceivedFile } from "../lib/received";
 import { codeFromLocation, expectCode, friendlyCodeError } from "../lib/routing";
 import { useSelection } from "../lib/selection";
-import { session, useSession } from "../lib/session";
+import { useSession } from "../lib/session";
 import type { StoredDeviceKeys } from "../lib/webcrypto-keys";
 
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
@@ -74,9 +73,6 @@ export function OfflineHubPage() {
         <Link to="/offline/receive" className="btn">
           Only this phone
         </Link>
-        <Link to="/bench" className="btn ghost" data-testid="open-bench">
-          Benchmark
-        </Link>
         <Link to="/acoustic" className="btn ghost" data-testid="open-acoustic">
           Use sound instead
         </Link>
@@ -93,10 +89,6 @@ export function SendOfflinePage() {
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
   const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
-  // Requested palette mode (default Auto = receiver's tier, current behaviour) and the persisted
-  // FEC level (default FEC-1). Both are negotiated against the receiver's reverse-key advertisement.
-  const [palette, setPalette] = useState<PaletteChoice>("auto");
-  const [fecLevel, setFecLevel] = useFecLevel();
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,65 +122,33 @@ export function SendOfflinePage() {
     })();
   }, [rk]);
 
-  const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
+  const qrStream = DEFAULT_QR_STREAM;
   const onDelivered = useCallback(() => setConfirmed(false), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
-  /**
-   * Dual-code gate (tauri port Phase 2, mirrors mobile bench): two codes side by side, gated on this
-   * display passing the placement gate AND the filming side being able to read a half-screen code. The
-   * filming side is a phone with the native decoder or another browser with the WASM decoder — both see
-   * the full 1920 px long side ("native" path), so T1–T3 all clear their pixel floors; a filming device
-   * on the old JavaScript-only path would read only one code, and the transfer still completes.
-   */
-  const dualTier = rk && (rk.tier === 1 || rk.tier === 2 || rk.tier === 3) ? rk.tier : null;
-  const dualGate =
-    dualTier !== null
-      ? dualFeasible(dualTier, Math.floor((window.innerWidth - 24) * (window.devicePixelRatio || 1)), Math.floor(window.innerHeight * 0.8 * (window.devicePixelRatio || 1)), "native")
-      : { placement: null, why: null as string | null };
-  const dualActive = (s.settings.dualCode ?? false) && dualGate.placement !== null;
-  const apriltag = s.settings.experimentalApriltagTracking ?? false;
-  // AprilTag v3 cannot combine with palette/FEC v4: a palette request or FEC-0/2 makes v4 win in core.
-  const apriltagBlocked = palette !== "auto" || fecLevel !== 1;
-  const requestedTier = palette !== "auto" && rk && rk.tier !== 5 ? (Number(palette) as 6 | 7 | 8) : undefined;
-
   // Turn 2 starts by itself: as soon as there is a key and files, encrypt and start streaming.
-  // The AprilTag choice is baked into the sender at prepare time: if the setting changes after a stream
-  // was prepared, the prepared sender is discarded and the effect below re-prepares with the new flag.
-  // (Discarding here, in the effect, rather than in the toggle handler: the settings write is async, and
-  // resetting in the handler could re-prepare with the old flag before the new setting lands.)
-  const preparedKey = useRef<string | null>(null);
-  const prepareKey = `${apriltag}:${palette}:${fecLevel}`;
+  // Everyday sends use QR at the default rate, FEC-1, and no palette, dual-code, or AprilTag experiment.
+  // A receiver that advertised a colour grid still gets that grid; the codec experiments live in Lab.
   useEffect(() => {
-    if (!rk || files.length === 0 || busy || error) return;
-    if (prepared) {
-      if (preparedKey.current !== prepareKey) setPrepared(null);
-      return;
-    }
+    if (!rk || files.length === 0 || busy || error || prepared) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    // AprilTag experiment (Phase 4): v3 is emitted only when this is true AND the receiver advertised v3
-    // in its key code — the core enforces both sides, so an unpaired/old receiver still gets v2.
-    // Palette/FEC (codec v4) is negotiated the same way: the receiver's advertised FEC level wins,
-    // and without a palette/FEC advertisement the stream falls back cleanly (see p.negotiation).
     prepareAirgapStream({
       files: toEnvelopeInputs(files),
       reverseKey: rk,
       ...(signedBy ? { senderKeys: signedBy } : {}),
       senderLabel: s.profile.label || "Sealed sender",
       qr: qrStream,
-      apriltag: apriltag && !apriltagBlocked,
-      ...(requestedTier ? { tier: requestedTier } : {}),
-      fecLevel,
+      apriltag: false,
+      fecLevel: DEFAULT_FEC_LEVEL,
     })
       .then((p) => {
-        preparedKey.current = prepareKey;
         setPrepared({ sender: p.sender, sas: p.sas, negotiation: p.negotiation });
         setConfirmed(true);
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream, apriltag, apriltagBlocked, palette, fecLevel, prepareKey, requestedTier]);
+  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
 
   const bytes = totalSize(files);
 
@@ -218,17 +178,9 @@ export function SendOfflinePage() {
         <FacetStream
           sender={prepared.sender}
           codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1}
-          dualCode={dualActive}
-          caption={
-            prepared.sender.tier === 5
-              ? "T5 learned · 64-byte symbols"
-              : prepared.sender.tier === 0
-                ? `${describeQrStream({ ...qrStream, ...live.rate })}`
-                : `${streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}${dualActive ? " · dual-code" : ""}${apriltag && !apriltagBlocked && rk?.apriltag ? " · apriltag v3" : ""}`
-          }
+          caption={prepared.sender.tier === 0 ? describeQrStream({ ...qrStream, ...live.rate }) : streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}
           onStop={() => setConfirmed(false)}
         />
-        {rk && rk.tier !== 5 && <p className="subtle">Stop the stream to change the palette mode or FEC level.</p>}
         <TorchWatcher onMessage={live.onMessage} />
         <p className="subtle">
           {live.last && live.last !== "done" ? `Their device asked for ${live.last} · ` : ""}
@@ -280,18 +232,6 @@ export function SendOfflinePage() {
       {rk && (
         <div className="card stack">
           <strong>Got their key: {pinnedName ?? rk.label}</strong>
-          {rk.tier === 5 ? <p className="subtle" style={{ margin: 0 }}>They asked for the T5 learned modem. This screen will show 4-level gray frames.</p> : null}
-          {rk.tier !== 5 && (
-            <>
-              <PaletteSelect value={palette} onChange={setPalette} testId="airgap-palette" />
-              <FecSelect
-                value={fecLevel}
-                onChange={setFecLevel}
-                testId="airgap-fec"
-                hint="Your preferred FEC level. The receiver's advertised level wins for palette/grid streams; a receiver that did not advertise palette/FEC gets its grid tier at FEC-1."
-              />
-            </>
-          )}
           {prepared?.negotiation.fallback && prepared.negotiation.reason && (
             <Notice>
               {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
@@ -300,41 +240,8 @@ export function SendOfflinePage() {
           {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose the files to send; streaming starts as soon as you do.</p>}
           {bytes > 0 && (
             <p className="subtle" style={{ margin: 0 }}>
-              About {formatDuration(etaSeconds(bytes, qrStream))} of streaming at {describeQrStream(qrStream)}
+              About {formatDuration(etaSeconds(bytes, qrStream))} of streaming
               {bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed." : "."}
-            </p>
-          )}
-          {dualTier !== null && (
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={s.settings.dualCode ?? false}
-                onChange={(e) => void session.updateSettings({ dualCode: e.target.checked })}
-                data-testid="airgap-dual-code"
-              />
-              <span>
-                Show two codes side by side <span className="subtle">— two frames of this stream at once, about twice the symbols per second when the filming device reads both. Off by default; only engages when this screen fits two readable codes.</span>
-              </span>
-            </label>
-          )}
-          {dualTier !== null && (s.settings.dualCode ?? false) && !dualActive && <Notice>{dualBlockedReason(dualGate.why, dualTier, "native")}</Notice>}
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={apriltag}
-              disabled={busy || apriltagBlocked}
-              onChange={(e) => void session.updateSettings({ experimentalApriltagTracking: e.target.checked })}
-              data-testid="airgap-apriltag"
-            />
-            <span>
-              AprilTag corners (experimental){" "}
-              <span className="subtle">— grid streams paint tag36h11 corners (v3) instead of plain anchor corners. Only engages when the receiving device advertised it too; the sealed tracker stays the default. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
-            </span>
-          </label>
-          {apriltag && !rk.apriltag && !apriltagBlocked && <p className="subtle" style={{ margin: 0 }}>Their device did not advertise AprilTag, so this stream stays at v2.</p>}
-          {apriltagBlocked && rk.tier !== 5 && (
-            <p className="subtle" style={{ margin: 0 }}>
-              AprilTag v3 cannot combine with palette/FEC v4, so it is off for this stream. Choose Auto palette and FEC-1 to re-enable it.
             </p>
           )}
           {busy && <Spinner label="Encrypting for their device…" />}
@@ -379,37 +286,28 @@ export function ReceiveOfflinePage() {
   }, [s.keys]);
 
   // The tier offered is what this browser can decode: grid tier 1 with the native decoder (ADR-0023), else T0
-  // QR frames read by the browser's QR detector (ADR-0018). Every sender can make either.
-  const apriltag = s.settings.experimentalApriltagTracking ?? false;
-  // Advertised FEC level (Settings, default FEC-1). The camera still probes other levels if the sender used one.
-  const [fecLevel] = useFecLevel();
+  // QR frames read by the browser's QR detector (ADR-0018). Everyday receive does not advertise T5, AprilTag, or a lab FEC level.
   const makeOffer = async () => {
     if (!s.keys) return;
-    const tier: Tier = opticalModemSetting(s.settings.opticalModem) === "t5" ? 5 : (await nativeDecoderAvailable()) ? 1 : 0;
-    // AprilTag experiment (Phase 4): advertise v3 only when the experiment is on (and only for grid tiers).
-    // A sender that did not opt in still sends v2, which this browser reads as before. T5 is a different modem.
+    const tier: Tier = (await nativeDecoderAvailable()) ? 1 : 0;
     const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
-      // AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised at FEC-0/2.
-      apriltag: apriltag && fecLevel === 1 && tier !== 0 && tier !== 5,
-      fecLevel,
+      apriltag: false,
+      fecLevel: DEFAULT_FEC_LEVEL,
       paletteMask: PALETTE_MASK_ALL,
     });
     setOffer({ ...o, tier });
   };
 
-  // One offer per modem and AprilTag choice while not capturing: the nonce shown in the code must be the
-  // one kept for the check code. Re-issue only before filming starts — never once the sender may already
-  // have filmed it.
+  // One offer while not capturing: the nonce shown in the code must be the one kept for the check code.
+  // Re-issue only before filming starts — never once the sender may already have filmed it.
   const offeredKey = useRef<string | null>(null);
-  const modem = opticalModemSetting(s.settings.opticalModem);
   useEffect(() => {
     if (!s.keys || capturing) return;
-    const key = `${modem}:${apriltag}:${fecLevel}`;
-    if (offeredKey.current === key) return;
-    offeredKey.current = key;
+    if (offeredKey.current === "ready") return;
+    offeredKey.current = "ready";
     void makeOffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.keys, modem, apriltag, fecLevel, capturing]);
+  }, [s.keys, capturing]);
 
   if (result) {
     return (
@@ -437,25 +335,7 @@ export function ReceiveOfflinePage() {
           <p className="muted">They film this with Sealed → Share offline. It carries only this device's public key; nothing secret.</p>
           {offer && (
             <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-              When you switch, the camera reads a QR stream, a colour grid, or palette frames on its own.
-            </p>
-          )}
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={apriltag}
-              disabled={fecLevel !== 1}
-              onChange={(e) => void session.updateSettings({ experimentalApriltagTracking: e.target.checked })}
-              data-testid="airgap-apriltag"
-            />
-            <span>
-              AprilTag tracking (experimental){" "}
-              <span className="subtle">— lock grid frames with the ported AprilTag tracker (tag36h11 corners, pose prediction, ROI, 5-frame holdover) instead of the sealed tracker. Off by default; the sender must show v3 corners too. In simulation v3 is slower than v2 — its value, if any, is lock robustness under motion/tilt on a real device.</span>
-            </span>
-          </label>
-          {fecLevel !== 1 && (
-            <p className="subtle" style={{ margin: 0 }}>
-              AprilTag v3 cannot combine with palette/FEC v4, so it is not advertised while FEC-{fecLevel} is selected.
+              When you switch, the camera reads their screen.
             </p>
           )}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
@@ -470,12 +350,9 @@ export function ReceiveOfflinePage() {
               type: "init",
               mode: "airgap",
               tiers: [0, 1, 2, 3, 6, 7, 8],
-              fecLevel,
-              // The demodulator and AprilTag choices reach the decode worker's JavaScript receiver AND its
-              // native WASM decoder (the worker sets both), so the Settings choice is honoured on the path
-              // doing the real work.
-              demod: s.settings.demod ?? "sealed",
-              apriltag: apriltag && fecLevel === 1,
+              fecLevel: DEFAULT_FEC_LEVEL,
+              demod: "sealed",
+              apriltag: false,
               airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce },
             }}
             torch={signal.torch}
@@ -543,17 +420,14 @@ export function BroadcastSendPage() {
   const [sender, setSender] = useState<FrameSender | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const qrStream = useMemo(() => qrStreamSetting(s.settings.qrStream), [s.settings.qrStream]);
-  const [palette, setPalette] = useState<PaletteChoice>("auto");
-  const [fecLevel, setFecLevel] = useFecLevel();
+  const qrStream = DEFAULT_QR_STREAM;
 
-  const modem = opticalModemSetting(s.settings.opticalModem);
   if (sender)
     return (
       <FacetStream
         sender={sender}
-        codesPerScreen={sender.tier === 0 ? qrStream.codesPerScreen : 1}
-        caption={sender.tier === 5 ? "broadcast · T5 learned · 64-byte symbols" : sender.tier === 0 ? `broadcast · ${describeQrStream(qrStream)}` : `broadcast · ${streamLabel(sender.tier, fecLevel)}`}
+        codesPerScreen={qrStream.codesPerScreen}
+        caption={`broadcast · ${describeQrStream(qrStream)}`}
         onStop={() => setSender(null)}
       />
     );
@@ -566,17 +440,6 @@ export function BroadcastSendPage() {
         <strong>Anyone who can see this screen can receive these files.</strong>
         <p style={{ margin: 0 }}>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</p>
       </div>
-      <OpticalModemField />
-      <PaletteSelect value={palette} onChange={setPalette} testId="broadcast-palette" />
-      {palette !== "auto" && <p className="subtle" style={{ margin: 0 }}>Palette mode overrides the screen modem above for this broadcast.</p>}
-      {palette !== "auto" && (
-        <FecSelect
-          value={fecLevel}
-          onChange={setFecLevel}
-          testId="broadcast-fec"
-          hint="Broadcast has no negotiation: every receiver must be set to this same FEC level to read a palette stream."
-        />
-      )}
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <label className="toggle">
         <input type="checkbox" checked={sign} disabled={!s.active} onChange={(e) => setSign(e.target.checked)} />
@@ -598,7 +461,7 @@ export function BroadcastSendPage() {
           setBusy(true);
           setError(null);
           const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: palette !== "auto" ? (Number(palette) as 6 | 7 | 8) : modem === "t5" ? 5 : 0, ...(palette === "auto" && modem === "qr" ? { qr: qrStream } : {}), fecLevel })
+          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: 0, qr: qrStream, fecLevel: DEFAULT_FEC_LEVEL })
             .then((r) => setSender(r.sender))
             .catch((e: unknown) => setError(errorMessage(e)))
             .finally(() => setBusy(false));

@@ -2,7 +2,6 @@
 import { RelayError, fromB64url, sha256, toB64url } from "@sealed/core";
 import { useState } from "react";
 import { Link } from "react-router";
-import { FecSelect, useFecLevel } from "../components/fec-select";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
 import { buf } from "../lib/bytes";
 import { env, validateRelayUrl } from "../lib/config";
@@ -12,7 +11,6 @@ import { describeWebAuthnError, registerPasskey, webauthnSupported } from "../li
 
 export function SettingsPage() {
   const s = useSession();
-  const [fecLevel, setFecLevel] = useFecLevel();
   const [label, setLabel] = useState(s.profile.label);
   const [relay, setRelay] = useState(s.settings.relayUrl ?? "");
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
@@ -78,28 +76,6 @@ export function SettingsPage() {
           <span className="subtle mono">now: {s.relayUrl}</span>
         </div>
       </form>
-
-      <section className="stack">
-        <h2>Colour demodulation</h2>
-        <p className="muted">How this browser reads the colour of each cell in a grid stream (T1–T3). Sealed is the built-in decoder; LDA learns the colours from frames it has already decoded, which can help under glare or colour cast. It never changes what is sent — only how this browser reads.</p>
-        <label className="field">
-          Colour demodulation
-          <select value={s.settings.demod ?? "sealed"} onChange={(e) => void session.updateSettings({ demod: e.target.value as "sealed" | "lda" })} data-testid="settings-demod">
-            <option value="sealed">Sealed</option>
-            <option value="lda">LDA</option>
-          </select>
-        </label>
-      </section>
-
-      <section className="stack">
-        <h2>FEC level</h2>
-        <p className="muted">
-          Inner error-correction parity for colour-grid (T1–T3) and palette streams — Mono (1 bit/cell), Quad (2 bits/cell), Octal (3 bits/cell). This browser advertises
-          this level in its offline key code and uses it when sending and filming; both sides must match. FEC-1 · parity 48 is the default and matches older streams.
-          AprilTag v3 cannot combine with palette/FEC v4.
-        </p>
-        <FecSelect value={fecLevel} onChange={setFecLevel} testId="settings-fec" />
-      </section>
 
       {s.profile.fingerprint && (
         <section className="stack">
@@ -174,7 +150,13 @@ export function SettingsPage() {
         <Link to="/security" className="btn ghost">
           What the relay can see
         </Link>
+        <Link to="/lab" className="btn ghost" data-testid="open-lab">
+          Lab
+        </Link>
       </nav>
+      <p className="subtle" style={{ margin: 0 }}>
+        Benchmarks, the monitor record, and codec experiments.
+      </p>
 
       <section className="stack">
         <h2>Report a transfer</h2>

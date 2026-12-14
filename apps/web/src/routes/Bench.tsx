@@ -23,18 +23,18 @@ import type { FromBenchWorker, ToBenchWorker } from "../workers/bench.worker";
 
 type Role = "film" | "show" | "research" | "selftest";
 export function BenchPage() {
-  const [role, setRole] = useState<Role>("film");
+  const [role, setRole] = useState<Role>("selftest");
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Benchmark">Measure an offline transfer</PageTitle>
-      <p className="muted">One device shows a test stream, the other films it. Or measure this device alone with Self-test, or run the Research Proposal Simulation Suite offline.</p>
+      <p className="muted">Full benchmark runs the configured matrix on this device. Its configuration — tiers, FEC, payload, and extra rows — is on that tab. Film and Show measure one stream between two devices.</p>
       <div className="radio-row" role="radiogroup" aria-label="Role">
         {(
           [
+            ["selftest", "Full benchmark"],
             ["film", "Film"],
             ["show", "Show"],
-            ["research", "Research Simulation"],
-            ["selftest", "Self-test"],
+            ["research", "Research simulation"],
           ] as const
         ).map(([v, l]) => (
           <label key={v}>
@@ -107,6 +107,9 @@ function ShowStream() {
 
   return (
     <div className="stack">
+      <p className="subtle" style={{ margin: 0 }}>
+        This tab shows one stream. To run every tier, switch to Full benchmark — the configuration is on that tab.
+      </p>
       <label className="field">
         Payload size
         <select value={size} onChange={(e) => setSize(Number(e.target.value))} data-testid="bench-size">
@@ -139,7 +142,7 @@ function ShowStream() {
             <strong>T5 Learned Optical Modem</strong>: 4-level gray cells, Walsh–Hadamard corner tiles for calibration, a Laplacian equalizer, and Reed–Solomon RS(105, 71) on each patch. Fountain symbols are 64 bytes.
           </p>
           <button type="button" className="btn block" data-testid="bench-use-t5" onClick={() => void session.updateSettings({ opticalModem: "t5" })}>
-            {opticalModemSetting(s.settings.opticalModem) === "t5" ? "Offline transfers already use T5" : "Use T5 for my offline transfers"}
+            {opticalModemSetting(s.settings.opticalModem) === "t5" ? "The lab already uses T5" : "Remember T5 for the lab"}
           </button>
         </>
       ) : tier === 4 ? (
@@ -180,7 +183,7 @@ function ShowStream() {
           </label>
           <p className="subtle">Sends at most {((qrSize * codes * (60 / hold)) / 1024).toFixed(0)} KB/s; the filming device shows how much it actually reads.</p>
           <p className="subtle" data-testid="bench-saved">
-            Your offline transfers use {describeQrStream(saved)}
+            The lab remembers {describeQrStream(saved)}
             {isDefaultQrStream(saved) ? " (the default)" : ""}.
           </p>
         </>
@@ -289,7 +292,7 @@ function UseForTransfers({ chosen, isSaved }: { chosen: ReturnType<typeof qrStre
   if (isSaved) {
     return (
       <p className="subtle" data-testid="bench-use-saved">
-        Your offline transfers already use this setting.{" "}
+        The lab already remembers this setting.{" "}
         {!isDefaultQrStream(chosen) && (
           <button type="button" className="btn small ghost" onClick={() => void session.updateSettings({ qrStream: { ...DEFAULT_QR_STREAM } })}>
             Back to default
@@ -300,9 +303,9 @@ function UseForTransfers({ chosen, isSaved }: { chosen: ReturnType<typeof qrStre
   }
   return (
     <div className="card stack">
-      <p style={{ margin: 0 }}>After a test: if the other device reached “verified” quickly, keep this setting for when this device sends offline.</p>
+      <p style={{ margin: 0 }}>After a test: if the other device reached “verified” quickly, remember this for lab streams. Send and Receive stay on the default QR stream.</p>
       <button type="button" className="btn block" data-testid="bench-use" onClick={() => void session.updateSettings({ qrStream: chosen, opticalModem: "qr" })}>
-        Use {describeQrStream(chosen)} for my offline transfers
+        Remember {describeQrStream(chosen)} for the lab
       </button>
     </div>
   );
@@ -420,7 +423,7 @@ function FilmStream() {
       {!running && (
         <div className="stack" style={{ gap: 10 }}>
           <p className="subtle" style={{ margin: 0 }}>
-            Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level.
+            Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level. To run every tier on this device, switch to Full benchmark.
           </p>
           <label className="toggle">
             <input
@@ -438,7 +441,7 @@ function FilmStream() {
             </span>
           </label>
           <p className="subtle" style={{ margin: 0 }}>
-            Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation — change in Settings.
+            Reading with {s.settings.demod === "lda" ? "LDA" : "Sealed"} demodulation — change in Lab.
           </p>
           <button
             type="button"

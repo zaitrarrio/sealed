@@ -185,6 +185,28 @@ export function SelfTestPanel() {
 
   const text = report ? formatSelfTestReport(report) : "";
   const showCanvas = running || results.length > 0;
+  const runLabel = report || results.length > 0 ? "Run full benchmark again" : "Run full benchmark";
+  const runControls = (place: "top" | "end") => {
+    const testId = running ? (place === "top" ? "selftest-stop" : "selftest-stop-end") : place === "top" ? "selftest-run" : "selftest-run-end";
+    return running ? (
+      <button
+        type="button"
+        className="btn ghost block"
+        disabled={stopping}
+        data-testid={testId}
+        onClick={() => {
+          cancelled.current = true;
+          setStopping(true);
+        }}
+      >
+        {stopping ? "Stopping…" : "Stop full benchmark"}
+      </button>
+    ) : (
+      <button type="button" className="btn primary block" disabled={matrix.length === 0} data-testid={testId} onClick={() => void run()}>
+        {runLabel}
+      </button>
+    );
+  };
 
   return (
     <div className="stack">
@@ -193,7 +215,10 @@ export function SelfTestPanel() {
         fallback if it is unavailable), and verifies the payload byte for byte.
       </p>
       <Notice>{SELFTEST_NOTE}</Notice>
+      {runControls("top")}
+      {matrix.length === 0 && !running && <p className="subtle" style={{ margin: 0 }}>Select at least one tier in the configuration to run the full benchmark.</p>}
 
+      <h2>Configuration</h2>
       <fieldset className="stack" disabled={running}>
         <legend>Tiers</legend>
         <div className="row">
@@ -281,26 +306,7 @@ export function SelfTestPanel() {
       </div>
 
       {error && <Notice tone="danger">{error}</Notice>}
-
-      {running ? (
-        <button
-          type="button"
-          className="btn ghost block"
-          disabled={stopping}
-          data-testid="selftest-stop"
-          onClick={() => {
-            cancelled.current = true;
-            setStopping(true);
-          }}
-        >
-          {stopping ? "Stopping…" : "Stop self-test"}
-        </button>
-      ) : (
-        <button type="button" className="btn primary block" disabled={matrix.length === 0} data-testid="selftest-run" onClick={() => void run()}>
-          {report || results.length > 0 ? "Run self-test again" : "Run self-test"}
-        </button>
-      )}
-      {matrix.length === 0 && !running && <p className="subtle" style={{ margin: 0 }}>Select at least one tier to run the self-test.</p>}
+      {runControls("end")}
 
       {running && progress && progress.phase !== "done" && (
         <div data-testid="selftest-progress">
