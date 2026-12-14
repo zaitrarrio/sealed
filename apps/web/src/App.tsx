@@ -22,6 +22,7 @@ import { SendToContactPage } from "./routes/SendToContact";
 import { SharePage } from "./routes/Share";
 
 // Optical modes (Facet encoder/decoder, RaptorQ) load on demand, keeping the claim page light for phone receivers.
+const CalibratePage = lazy(() => import("./routes/calibrate").then((m) => ({ default: m.CalibratePage })));
 const offline = () => import("./routes/Offline");
 const OfflineHubPage = lazy(() => offline().then((m) => ({ default: m.OfflineHubPage })));
 const ReceiveOfflinePage = lazy(() => offline().then((m) => ({ default: m.ReceiveOfflinePage })));
@@ -172,6 +173,7 @@ export const router = createBrowserRouter([
       { path: "acoustic/broadcast", element: <Lazy><AcousticBroadcastSendPage /></Lazy> },
       { path: "acoustic/broadcast/receive", element: <Lazy><AcousticBroadcastReceivePage /></Lazy> },
       { path: "settings", element: <SettingsPage /> },
+      { path: "calibrate", element: <Lazy><CalibratePage /></Lazy> },
       { path: "lab", element: <LabPage /> },
       { path: "bench", element: <Lazy><BenchPage /></Lazy> },
       { path: "security", element: <SecurityPage /> },

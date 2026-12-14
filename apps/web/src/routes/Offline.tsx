@@ -3,7 +3,7 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, OPEN_SCREEN_TIER, PALETTE_MASK_ALL, TIERS, compress, ctEqual, createReverseKeyOffer, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type Tier } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, TIERS, applyReceiverFeedback, carriesOpenSend, compress, createReverseKeyOffer, ctEqual, cycleSendProtocol, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, resolveSendProtocol, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type SendProtocol, type Tier } from "@sealed/core";
 import { streamLabel } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -29,7 +29,7 @@ import { toEnvelopeInputs, totalSize } from "../lib/files";
 import { memoryFiles, type ReceivedFile } from "../lib/received";
 import { codeFromLocation, expectCode, friendlyCodeError } from "../lib/routing";
 import { useSelection } from "../lib/selection";
-import { useSession } from "../lib/session";
+import { session, useSession } from "../lib/session";
 import type { StoredDeviceKeys } from "../lib/webcrypto-keys";
 
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
@@ -424,10 +424,49 @@ export function BroadcastSendPage() {
   const [sign, setSign] = useState(Boolean(s.active));
   const [acknowledged, setAcknowledged] = useState(false);
   const [sender, setSender] = useState<FrameSender | null>(null);
+  const [protocol, setProtocol] = useState<SendProtocol | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (sender) return <FacetStream sender={sender} caption="broadcast · colour grid" onStop={() => setSender(null)} />;
+  const start = (next: SendProtocol) => {
+    if (!carriesOpenSend(next)) {
+      setError(`${next.label} cannot carry an open send. Choose a grid, palette, or QR protocol.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
+    prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: next.tier, fecLevel: next.fecLevel })
+      .then((r) => {
+        setProtocol(next);
+        setSender(r.sender);
+      })
+      .catch((e: unknown) => setError(errorMessage(e)))
+      .finally(() => setBusy(false));
+  };
+
+  if (sender && protocol) {
+    return (
+      <FacetStream
+        sender={sender}
+        caption={`Broadcast · ${protocol.label}`}
+        calibrateBusy={busy}
+        onStop={() => {
+          setSender(null);
+          setProtocol(null);
+        }}
+        onCalibrate={() => {
+          const next = cycleSendProtocol(protocol.id, s.settings.protocolRanking);
+          start(next);
+          void session.updateSettings({ sendProtocolId: next.id });
+        }}
+        onProtocolWorks={() => {
+          const ranking = applyReceiverFeedback(s.settings.protocolRanking, protocol.id, "working");
+          void session.updateSettings({ protocolRanking: ranking, sendProtocolId: protocol.id });
+        }}
+      />
+    );
+  }
 
   return (
     <div className="stack-lg">
@@ -454,15 +493,7 @@ export function BroadcastSendPage() {
         className="btn primary block"
         disabled={busy || !acknowledged || files.length === 0}
         data-testid="start-broadcast"
-        onClick={() => {
-          setBusy(true);
-          setError(null);
-          const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: OPEN_SCREEN_TIER, fecLevel: DEFAULT_FEC_LEVEL })
-            .then((r) => setSender(r.sender))
-            .catch((e: unknown) => setError(errorMessage(e)))
-            .finally(() => setBusy(false));
-        }}
+        onClick={() => start(resolveSendProtocol(s.settings))}
       >
         {busy ? "Preparing…" : "Start broadcast"}
       </button>

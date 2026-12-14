@@ -1,12 +1,12 @@
 /** Share offline · Anyone watching (Broadcast, spec §3.7, §6.6): a looping, unencrypted-to-anyone stream. */
-import { DEFAULT_FEC_LEVEL, OPEN_SCREEN_TIER, prepareBroadcastStream, type FrameSender } from "@sealed/core";
+import { applyReceiverFeedback, carriesOpenSend, cycleSendProtocol, prepareBroadcastStream, resolveSendProtocol, type FrameSender, type SendProtocol } from "@sealed/core";
 import { useState } from "react";
 import { FacetStream } from "../../src/components/FacetStream";
 import { FilePicker } from "../../src/components/FilePicker";
 import { SendModePicker } from "../../src/components/send-mode-picker";
 import { toEnvelopeInputs } from "../../src/lib/files";
 import { useSelection } from "../../src/lib/selection";
-import { useSession } from "../../src/lib/session";
+import { session, useSession } from "../../src/lib/session";
 import { B, Button, Card, Notice, P, Screen, Title, Toggle, errorMessage } from "../../src/ui/kit";
 
 export default function BroadcastSend() {
@@ -15,13 +15,49 @@ export default function BroadcastSend() {
   const [sign, setSign] = useState(Boolean(s.active));
   const [acknowledged, setAcknowledged] = useState(false);
   const [sender, setSender] = useState<FrameSender | null>(null);
+  const [protocol, setProtocol] = useState<SendProtocol | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (sender) {
+  const start = (next: SendProtocol) => {
+    if (!carriesOpenSend(next)) {
+      setError(`${next.label} cannot carry an open send. Choose a grid, palette, or QR protocol.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
+    prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: next.tier, fecLevel: next.fecLevel })
+      .then((r) => {
+        setProtocol(next);
+        setSender(r.sender);
+      })
+      .catch((e: unknown) => setError(errorMessage(e)))
+      .finally(() => setBusy(false));
+  };
+
+  if (sender && protocol) {
     return (
       <Screen padded={false}>
-        <FacetStream sender={sender} caption="broadcast · colour grid" onStop={() => setSender(null)} reduceMotion={s.settings.reduceMotion ?? false} />
+        <FacetStream
+          sender={sender}
+          caption={`Broadcast · ${protocol.label}`}
+          reduceMotion={s.settings.reduceMotion ?? false}
+          calibrateBusy={busy}
+          onStop={() => {
+            setSender(null);
+            setProtocol(null);
+          }}
+          onCalibrate={() => {
+            const next = cycleSendProtocol(protocol.id, s.settings.protocolRanking);
+            start(next);
+            void session.updateSettings({ sendProtocolId: next.id });
+          }}
+          onProtocolWorks={() => {
+            const ranking = applyReceiverFeedback(s.settings.protocolRanking, protocol.id, "working");
+            void session.updateSettings({ protocolRanking: ranking, sendProtocolId: protocol.id });
+          }}
+        />
       </Screen>
     );
   }
@@ -44,15 +80,7 @@ export default function BroadcastSend() {
         busy={busy}
         disabled={!acknowledged || files.length === 0}
         testID="start-broadcast"
-        onPress={() => {
-          setBusy(true);
-          setError(null);
-          const publisher = sign && s.keys && s.chain ? { signing: s.keys.signing, fingerprint: s.chain.fingerprint, label: s.profile.label } : undefined;
-          prepareBroadcastStream({ files: toEnvelopeInputs(files), ...(publisher ? { publisher } : {}), tier: OPEN_SCREEN_TIER, fecLevel: DEFAULT_FEC_LEVEL })
-            .then((r) => setSender(r.sender))
-            .catch((e: unknown) => setError(errorMessage(e)))
-            .finally(() => setBusy(false));
-        }}
+        onPress={() => start(resolveSendProtocol(s.settings))}
       />
     </Screen>
   );

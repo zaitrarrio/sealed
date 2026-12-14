@@ -2,6 +2,7 @@
 import { RelayError, fromB64url, sha256, toB64url } from "@sealed/core";
 import { useState } from "react";
 import { Link } from "react-router";
+import { SendProtocolField } from "../components/send-protocol-field";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
 import { buf } from "../lib/bytes";
 import { env, validateRelayUrl } from "../lib/config";
@@ -76,6 +77,8 @@ export function SettingsPage() {
           <span className="subtle mono">now: {s.relayUrl}</span>
         </div>
       </form>
+
+      <SendProtocolField />
 
       {s.profile.fingerprint && (
         <section className="stack">

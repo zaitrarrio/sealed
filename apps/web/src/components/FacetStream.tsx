@@ -25,11 +25,19 @@ export function FacetStream({
   caption,
   codesPerScreen = 1,
   dualCode = false,
+  onCalibrate,
+  onProtocolWorks,
+  calibrateBusy = false,
 }: {
   sender: FrameSender;
   onStop: () => void;
   caption?: string;
   codesPerScreen?: number;
+  /** During a send: show the next ranked protocol so the receiver can compare. */
+  onCalibrate?: () => void;
+  /** Receiver could read the protocol now on screen. Pins it at the top of the ranking. */
+  onProtocolWorks?: () => void;
+  calibrateBusy?: boolean;
   /**
    * Dual-code grid sending (tauri port Phase 2): show two frames of one stream side by side, each carrying
    * disjoint symbols. Only engages for grid tiers 1–3 when the display passes the dual-placement gate;
@@ -277,6 +285,16 @@ export function FacetStream({
           {stats.finished ? " · stream complete" : ""}
         </span>
         <span className="row">
+          {onCalibrate ? (
+            <button type="button" className="btn small" onClick={onCalibrate} disabled={calibrateBusy} data-testid="stream-calibrate">
+              Calibrate
+            </button>
+          ) : null}
+          {onProtocolWorks ? (
+            <button type="button" className="btn small" onClick={onProtocolWorks} disabled={calibrateBusy} data-testid="stream-protocol-works">
+              This works
+            </button>
+          ) : null}
           <button type="button" className="btn small" onClick={() => setPaused((p) => !p)}>
             {paused ? "Resume" : "Pause"}
           </button>

@@ -4,7 +4,7 @@
  * from link 0 on every load.
  */
 import * as Device from "expo-device";
-import { fromB64url, toB64url, verifyChain, type ChainState } from "@sealed/core";
+import { fromB64url, toB64url, verifyChain, type ChainState, type ProtocolRanking } from "@sealed/core";
 import type { SendModeChoice } from "./mode-resolution";
 import { kvDelete, kvGet, kvSet } from "./storage";
 import type { KeyPolicy } from "../../modules/sealed-keystore";
@@ -34,6 +34,10 @@ export interface Settings {
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
   /** Last way the user chose to send. Missing means an open screen stream. */
   sendMode?: SendModeChoice;
+  /** Pinned open-screen protocol. Null or absent uses the calibration ranking, or T1 at FEC-1. */
+  sendProtocolId?: string | null;
+  /** Best-first ranking from the last 20-second calibration video. */
+  protocolRanking?: ProtocolRanking;
   /** Screen modem for send and receive. Missing means QR. */
   opticalModem?: "qr" | "t5";
   /**

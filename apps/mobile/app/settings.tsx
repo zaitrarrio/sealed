@@ -2,6 +2,7 @@
 import { router } from "expo-router";
 import { useState } from "react";
 import { ReportForm } from "../src/components/ReportForm";
+import { SendProtocolField } from "../src/components/send-protocol-field";
 import { env, validateRelayUrl } from "../src/lib/config";
 import { registerForPush } from "../src/lib/push";
 import { session, useSession } from "../src/lib/session";
@@ -71,6 +72,8 @@ export default function Settings() {
           <P tone="subtle" mono>{`now: ${s.relayUrl}`}</P>
         </Row>
       </Stack>
+
+      <SendProtocolField />
 
       <Stack>
         <H2>Trusted web clients</H2>

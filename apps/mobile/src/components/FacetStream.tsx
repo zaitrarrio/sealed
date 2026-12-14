@@ -73,6 +73,9 @@ export function FacetStream({
   reduceMotion,
   codesPerScreen = 1,
   dualCode = false,
+  onCalibrate,
+  onProtocolWorks,
+  calibrateBusy = false,
 }: {
   sender: FrameSender;
   onStop: () => void;
@@ -80,6 +83,11 @@ export function FacetStream({
   reduceMotion?: boolean;
   /** QR streams only: codes drawn side by side, each a different frame (1, 2 or 4). */
   codesPerScreen?: number;
+  /** During a send: show the next ranked protocol so the receiver can compare. */
+  onCalibrate?: () => void;
+  /** Receiver could read the protocol now on screen. Pins it at the top of the ranking. */
+  onProtocolWorks?: () => void;
+  calibrateBusy?: boolean;
   /**
    * Grid streams only (Phase 2 dual-code): show two frames of the same stream side by side. Only engages
    * when the sender supports `nextDual` and the display passes the dual-placement gate; otherwise one code.
@@ -109,7 +117,18 @@ export function FacetStream({
     );
   }
   const codes = sender.tier === 0 ? Math.max(1, Math.min(MAX_CODES_PER_SCREEN, Math.floor(codesPerScreen))) : 1;
-  return <Stage sender={sender} onStop={onStop} codes={codes} dualCode={dualCode} {...(caption ? { caption } : {})} />;
+  return (
+    <Stage
+      sender={sender}
+      onStop={onStop}
+      codes={codes}
+      dualCode={dualCode}
+      calibrateBusy={calibrateBusy}
+      {...(caption ? { caption } : {})}
+      {...(onCalibrate ? { onCalibrate } : {})}
+      {...(onProtocolWorks ? { onProtocolWorks } : {})}
+    />
+  );
 }
 
 interface Stats {
@@ -121,7 +140,25 @@ interface Stats {
   finished: boolean;
 }
 
-function Stage({ sender, onStop, caption, codes, dualCode }: { sender: FrameSender; onStop: () => void; caption?: string; codes: number; dualCode: boolean }) {
+function Stage({
+  sender,
+  onStop,
+  caption,
+  codes,
+  dualCode,
+  onCalibrate,
+  onProtocolWorks,
+  calibrateBusy,
+}: {
+  sender: FrameSender;
+  onStop: () => void;
+  caption?: string;
+  codes: number;
+  dualCode: boolean;
+  onCalibrate?: () => void;
+  onProtocolWorks?: () => void;
+  calibrateBusy: boolean;
+}) {
   useKeepAwake("sealed-facet-stream");
   const { width, height } = useWindowDimensions();
   const active = useAppActive();
@@ -306,6 +343,8 @@ function Stage({ sender, onStop, caption, codes, dualCode }: { sender: FrameSend
           <Text style={[styles.hudText, { color: color.amber }]}>This phone is not keeping up with the frame rate; choose fewer codes, a smaller QR size or fewer frames per second.</Text>
         ) : null}
         <Row>
+          {onCalibrate ? <Button small title="Calibrate" disabled={calibrateBusy} onPress={onCalibrate} testID="stream-calibrate" /> : null}
+          {onProtocolWorks ? <Button small title="This works" disabled={calibrateBusy} onPress={onProtocolWorks} testID="stream-protocol-works" /> : null}
           <Button small title={paused ? "Resume" : "Pause"} onPress={() => setPaused((p) => !p)} />
           <Button small tone="danger" title="Stop" onPress={onStop} testID="stop-stream" />
         </Row>
