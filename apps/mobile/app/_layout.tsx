@@ -13,10 +13,12 @@ import { useFonts } from "expo-font";
 import { Stack, router } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
+import * as Updates from "expo-updates";
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { AppState, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { InboxArrivalBanner } from "../src/components/inbox-arrival";
+import { applyPublishedUpdate } from "../src/lib/apply-published-update";
 import { attachInbox, refreshInbox } from "../src/lib/inbox";
 import { launchNotificationRoute, listenForPush } from "../src/lib/push";
 import { usePortraitLock } from "../src/lib/screen-orientation";
@@ -29,14 +31,45 @@ void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({ DMSans_400Regular, DMSans_700Bold, Fraunces_400Regular, Fraunces_600SemiBold, JetBrainsMono_400Regular, JetBrainsMono_600SemiBold });
   const [crypto, setCrypto] = useState(false);
+  const updatesEnabled = !__DEV__ && Updates.isEnabled;
+  const published = Updates.useUpdates();
+  const [updateSettled, setUpdateSettled] = useState(!updatesEnabled);
   const s = useSession();
-  const ready = (fontsLoaded || fontError !== null) && crypto;
+  const ready = (fontsLoaded || fontError !== null) && crypto && updateSettled;
   usePortraitLock();
 
   useEffect(() => {
     void cryptoReady.then(() => setCrypto(true));
-    session.start();
   }, []);
+
+  // Download a published update before the first screen, and again when the app
+  // returns from the background. A download alone does not change what is running.
+  useEffect(() => {
+    if (!updatesEnabled || updateSettled) return;
+    if (published.isUpdatePending) {
+      void Updates.reloadAsync();
+      return;
+    }
+    let live = true;
+    void applyPublishedUpdate().then((result) => {
+      if (live && result === "ready") setUpdateSettled(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [published.isUpdatePending, updateSettled, updatesEnabled]);
+
+  useEffect(() => {
+    if (!updatesEnabled) return;
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void applyPublishedUpdate();
+    });
+    return () => sub.remove();
+  }, [updatesEnabled]);
+
+  useEffect(() => {
+    if (updateSettled) session.start();
+  }, [updateSettled]);
 
   useEffect(() => {
     attachInbox();
