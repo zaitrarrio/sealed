@@ -7,7 +7,20 @@
  * EXPO_PUBLIC_RELAY_URL   default relay (users can override it in Settings)
  * SEALED_IOS_BUNDLE_ID / SEALED_ANDROID_PACKAGE / SEALED_APPLE_TEAM_ID / EAS_PROJECT_ID   build identity
  */
+import { execSync } from "node:child_process";
 import type { ConfigContext, ExpoConfig } from "expo/config";
+
+/** Commit this bundle was packaged from. EAS Build sets the env var; an update falls back to the local checkout. */
+function commitSha(): string | undefined {
+  const fromEnv = process.env.EAS_BUILD_GIT_COMMIT_HASH?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const sha = execSync("git rev-parse HEAD", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return sha || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const DEFAULT_WEB_ORIGIN = "https://sealed.gialabs.sh";
 
@@ -24,6 +37,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const androidPackage = process.env.SEALED_ANDROID_PACKAGE || "to.sealed.app";
   const easProjectId = process.env.EAS_PROJECT_ID || "15d98f48-61d9-4c0d-959e-5fc35ba6d212";
   const appleTeamId = process.env.SEALED_APPLE_TEAM_ID;
+  const gitSha = commitSha();
 
   // Android: one verified filter per code path. pathPrefix "/c/" covers claim codes; the others are exact paths.
   const linkData = [
@@ -123,9 +137,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",
-      // Commit this binary was built from, shown in the home-screen version line.
-      // EAS sets EAS_BUILD_GIT_COMMIT_HASH on the builder; absent in local dev.
-      ...(process.env.EAS_BUILD_GIT_COMMIT_HASH ? { gitSha: process.env.EAS_BUILD_GIT_COMMIT_HASH } : {}),
+      // Commit this bundle was packaged from. The home screen shows the short hash.
+      // EAS Build sets EAS_BUILD_GIT_COMMIT_HASH; an update reads the local checkout.
+      ...(gitSha ? { gitSha } : {}),
       ...(easProjectId ? { eas: { projectId: easProjectId } } : {}),
     },
   };

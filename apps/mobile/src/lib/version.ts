@@ -3,8 +3,8 @@ import Constants from "expo-constants";
 import { formatVersionLine } from "./version-format";
 
 /**
- * The commit is baked into app.config.ts `extra.gitSha` from
- * EAS_BUILD_GIT_COMMIT_HASH at build time; it is absent in local dev.
+ * The commit is baked into app.config.ts `extra.gitSha` when the binary or an
+ * update is published. It is absent in local dev.
  */
 export function versionLine(): string {
   const extra = Constants.expoConfig?.extra as { gitSha?: unknown } | undefined;

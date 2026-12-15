@@ -1,5 +1,5 @@
 /**
- * The build-identity line shown at the bottom of the home screen, e.g.
+ * The build-identity line shown under the home-screen title, e.g.
  * "Sealed 0.1.0 (22) · abc1234". Pure formatting lives here so it can be
  * unit-tested without expo-constants; version.ts supplies the real values.
  * A missing commit (local dev, Expo Go) shows "dev" rather than nothing, so

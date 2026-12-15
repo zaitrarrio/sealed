@@ -29,6 +29,7 @@ export default function Home() {
     return (
       <Screen>
         <Title eyebrow="Sealed" mark>Send a file. It shows up in their inbox.</Title>
+        <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
         <P>No server and no code. Tap Send, and on the other phone point the camera at this screen.</P>
         <Button title="Send" tone="primary" onPress={openSend} testID="action-share" />
         <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
@@ -38,7 +39,6 @@ export default function Home() {
           <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
         </Stack>
-        <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
       </Screen>
     );
   }
@@ -49,6 +49,7 @@ export default function Home() {
   return (
     <Screen>
       <Title eyebrow={s.profile.label} mark>Send a file. It shows up in their inbox.</Title>
+      <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
       {s.profile.fingerprint && !s.active ? <Notice>This phone is no longer an active device of your identity. You can still send and receive directly.</Notice> : null}
       <Stack>
         <Tile
@@ -67,7 +68,6 @@ export default function Home() {
         <Tile title="Devices" right={`${devices} active`} onPress={() => router.push("/devices")} />
         <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
       </Stack>
-      <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
     </Screen>
   );
 }

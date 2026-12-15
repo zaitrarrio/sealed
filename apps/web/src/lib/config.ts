@@ -31,7 +31,7 @@ export const env = {
 /**
  * What build this is, shown in the shell footer on every screen. The deploy
  * passes VITE_GIT_SHA (the commit built) and VITE_BUILD_DATE (YYYY-MM-DD);
- * local dev builds show "dev" instead of a commit.
+ * local dev builds show "dev" instead of a commit. The footer shows the short commit.
  */
 export const buildInfo = {
   version: appVersion,
