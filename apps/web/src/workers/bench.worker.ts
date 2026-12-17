@@ -11,15 +11,17 @@ import { nativeWasmUrl } from "../lib/native-wasm";
 declare const self: DedicatedWorkerGlobalScope;
 
 export type ToBenchWorker =
-  | { type: "start"; tiers?: number[]; demod?: DemodKind; apriltag?: boolean; fecLevel?: FecLevel }
+  | { type: "start"; tiers?: number[]; demod?: DemodKind; apriltag?: boolean; fecLevel?: FecLevel; matrix?: boolean }
   | { type: "code"; text: string }
   | { type: "frame"; frame: VideoFrame | ImageBitmap }
   | { type: "stop" };
-export type FromBenchWorker = { type: "report"; report: BenchmarkReport };
+export type FromBenchWorker = { type: "report"; report: BenchmarkReport; generation: number };
 
 const MAX_EDGE = 800;
 let meter = new BenchmarkMeter();
 let running = false;
+let matrixMode = false;
+let generation = 0;
 let nativeFactory: Promise<NativeDecoderFactory | null> | null = null;
 function loadNative(): Promise<NativeDecoderFactory | null> {
   nativeFactory ??= loadNativeDecoder(fetch(nativeWasmUrl)).catch((e: unknown) => {
@@ -35,7 +37,7 @@ let canvas: OffscreenCanvas | null = null;
 let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
 function post(): void {
-  self.postMessage({ type: "report", report: meter.report() } satisfies FromBenchWorker);
+  self.postMessage({ type: "report", report: meter.report(), generation } satisfies FromBenchWorker);
 }
 
 function close(f: VideoFrame | ImageBitmap | null): void {
@@ -82,11 +84,16 @@ async function drain(): Promise<void> {
   } finally {
     decoding = false;
   }
-  if (meter.complete) await finish();
+  if (meter.complete) await finish(meter);
 }
 
-async function finish(): Promise<void> {
-  await meter.finished();
+async function finish(started: BenchmarkMeter): Promise<void> {
+  await started.finished();
+  if (meter !== started) return;
+  if (matrixMode) {
+    post();
+    return;
+  }
   running = false;
   if (timer) clearInterval(timer);
   timer = null;
@@ -97,6 +104,8 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
   const m = ev.data;
   switch (m.type) {
     case "start": {
+      matrixMode = m.matrix === true;
+      generation += 1;
       // The film side reads with the Settings demodulator and AprilTag experiment (same persisted settings
       // as the receive paths): the meter's JavaScript receiver takes them in the constructor, and the
       // native decoder needs the explicit setDemod/setApriltag calls after useNative, or an "LDA"/v3 run
@@ -130,7 +139,7 @@ self.onmessage = (ev: MessageEvent<ToBenchWorker>) => {
     case "code":
       if (!running) return;
       meter.pushCode(m.text);
-      if (meter.complete) void finish();
+      if (meter.complete) void finish(meter);
       return;
     case "frame":
       if (!running) {

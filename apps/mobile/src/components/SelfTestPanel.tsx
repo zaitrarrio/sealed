@@ -9,7 +9,6 @@
  * two-phone Timing bench remains the acceptance gate.
  */
 import {
-  DEFAULT_SELFTEST_CONFIG,
   FEC_LEVELS,
   FEC_PARITY,
   RECORD_CAP_BYTES_NATIVE,
@@ -91,13 +90,9 @@ function resultLine(r: SelfTestResult): string {
   return `${(r.goodputComputeBound / 1024).toFixed(1)} KB/s compute-bound · ${lock} · ${decode}${r.decoder ? ` · ${r.decoder}` : ""}`;
 }
 
-export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
-  const [tiers, setTiers] = useState<Tier[]>([...DEFAULT_SELFTEST_CONFIG.tiers]);
-  const [payload, setPayload] = useState<string>(String(DEFAULT_SELFTEST_CONFIG.payloadBytes));
-  const [dual, setDual] = useState(DEFAULT_SELFTEST_CONFIG.dual);
-  const [apriltag, setApriltag] = useState(DEFAULT_SELFTEST_CONFIG.apriltag);
-  const [lda, setLda] = useState(DEFAULT_SELFTEST_CONFIG.lda);
-  const [fecLevels, setFecLevels] = useState<FecLevel[]>([...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])]);
+export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLine: () => string; config: SelfTestConfig; onConfigChange: (config: SelfTestConfig) => void }) {
+  const { tiers, dual, apriltag, lda } = config;
+  const fecLevels = config.fecLevels ?? [1];
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<SelfTestProgress | null>(null);
@@ -125,18 +120,6 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
     [],
   );
 
-  const config: SelfTestConfig = useMemo(
-    () => ({
-      tiers: [...tiers].sort((a, b) => a - b),
-      payloadBytes: Number(payload),
-      dual,
-      apriltag,
-      lda,
-      fecLevels: [...fecLevels].sort((a, b) => a - b),
-      seed: DEFAULT_SELFTEST_CONFIG.seed ?? 7,
-    }),
-    [tiers, payload, dual, apriltag, lda, fecLevels],
-  );
   const matrix = useMemo(() => expandSelfTestMatrix(config), [config]);
 
   const onProgress = (p: SelfTestProgress) => {
@@ -252,7 +235,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
           value={tiers.includes(tier)}
           onChange={(v) => {
             if (running) return;
-            setTiers((prev) => (v ? [...prev, tier] : prev.filter((t) => t !== tier)));
+            onConfigChange({ ...config, tiers: v ? [...config.tiers, tier] : config.tiers.filter((t) => t !== tier) });
           }}
           testID={`selftest-tier-${tier}`}
         />
@@ -267,7 +250,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
           value={fecLevels.includes(level)}
           onChange={(v) => {
             if (running) return;
-            setFecLevels((prev) => (v ? [...prev, level] : prev.filter((l) => l !== level)));
+            onConfigChange({ ...config, fecLevels: v ? [...fecLevels, level] : fecLevels.filter((l) => l !== level) });
           }}
           testID={`selftest-fec-${level}`}
         />
@@ -276,9 +259,9 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
       <P tone="subtle">Payload</P>
       <Segmented
         label="Payload"
-        value={payload}
+        value={String(config.payloadBytes)}
         onChange={(v) => {
-          if (!running) setPayload(v);
+          if (!running) onConfigChange({ ...config, payloadBytes: Number(v) });
         }}
         options={SELFTEST_PAYLOADS.map((b) => [String(b), formatBytes(b)] as const)}
       />
@@ -289,7 +272,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         detail="Adds one dual-code row per enabled grid/palette tier: two codes side by side in each recorded frame."
         value={dual}
         onChange={(v) => {
-          if (!running) setDual(v);
+          if (!running) onConfigChange({ ...config, dual: v });
         }}
         testID="selftest-dual"
       />
@@ -298,7 +281,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         detail="Adds one AprilTag v3 row per enabled grid tier (T1–T3 only; AprilTag v3 cannot combine with palette/FEC v4), locked with the ported AprilTag tracker. Experimental; the sealed tracker stays the default."
         value={apriltag}
         onChange={(v) => {
-          if (!running) setApriltag(v);
+          if (!running) onConfigChange({ ...config, apriltag: v });
         }}
         testID="selftest-apriltag"
       />
@@ -307,7 +290,7 @@ export function SelfTestPanel({ deviceLine }: { deviceLine: () => string }) {
         detail="Adds one LDA-demod row per enabled grid/palette tier, decoded with the LDA demodulator instead of the sealed one."
         value={lda}
         onChange={(v) => {
-          if (!running) setLda(v);
+          if (!running) onConfigChange({ ...config, lda: v });
         }}
         testID="selftest-lda"
       />

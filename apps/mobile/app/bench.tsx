@@ -6,12 +6,12 @@
  * Film uses one camera. The platform QR detector reads T0, and the same frames go to the grid decoder,
  * which probes each inner FEC level until one accepts, then the T4 patch modem and the T5 learned modem.
  * Colour-grid and palette tiers use the native decoder on builds that ship it (ADR-0023), falling back
- * to the JavaScript pixel decoder. Show still chooses the protocol, so a full matrix can be measured.
+ * to the JavaScript pixel decoder. Show can play the configured matrix; Film scores one result per row.
  *
  * Self-test is the one-phone role: it records each test's generated video and decodes the recording with
  * the native decoder. Clean recorded frames make it a ceiling measurement, not a camera measurement.
  */
-import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, FrameRecorder, QR_HOLDS, QR_PROFILES, RECORD_CAP_BYTES_NATIVE, TIMING_CHANNEL_LABELS, decodeRecording, describeQrStream, dualBlockedReason, dualFeasible, formatBenchmarkReport, formatRecordingStats, formatTimingRun, isDefaultQrStream, opticalModemSetting, qrStreamSetting, telemetryFromBenchmarkReport, timingReportFromBenchmark, type QrStreamSetting, type RecordDecodeResult, type RecorderStats, type TimingChannelId, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
+import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, DEFAULT_SELFTEST_CONFIG, FrameRecorder, MATRIX_ROW_GAP_MS, QR_HOLDS, QR_PROFILES, RECORD_CAP_BYTES_NATIVE, TIMING_CHANNEL_LABELS, decodeRecording, describeQrStream, dualBlockedReason, dualFeasible, expandSelfTestMatrix, formatBenchmarkReport, formatRecordingStats, formatTimingRun, initialMatrixFilmState, isDefaultQrStream, matrixRowDwellMs, opticalModemSetting, qrStreamSetting, stepMatrixFilm, telemetryFromBenchmarkReport, timingReportFromBenchmark, type MatrixFilmState, type QrStreamSetting, type RecordDecodeResult, type RecorderStats, type SelfTestCase, type SelfTestConfig, type TimingChannelId, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -38,10 +38,16 @@ function deviceLine(): string {
 
 export default function Bench() {
   const [role, setRole] = useState<Role>("selftest");
+  const [matrixConfig, setMatrixConfig] = useState<SelfTestConfig>(() => ({
+    ...DEFAULT_SELFTEST_CONFIG,
+    tiers: [...DEFAULT_SELFTEST_CONFIG.tiers],
+    fecLevels: [...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])],
+  }));
+  const matrix = useMemo(() => expandSelfTestMatrix(matrixConfig), [matrixConfig]);
   return (
     <Screen>
       <Title eyebrow="Benchmark">Measure an offline transfer</Title>
-      <P>Full benchmark runs the configured matrix on this phone. Its configuration — tiers, FEC, payload, and extra rows — is on that tab. Film and Show measure one stream between two phones.</P>
+      <P>The configured matrix runs here as a full benchmark, and between two phones: Show plays every row and Film scores each one. The configuration stays when you switch tabs.</P>
       <Segmented
         label="Role"
         value={role}
@@ -52,12 +58,94 @@ export default function Bench() {
           ["show", "Show"],
         ]}
       />
-      {role === "show" ? <ShowStream /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} /> : <FilmStream />}
+      {role === "show" ? <ShowStream cases={matrix} /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} config={matrixConfig} onConfigChange={setMatrixConfig} /> : <FilmStream />}
     </Screen>
   );
 }
 
-function ShowStream() {
+function MatrixPlayback({ cases, onStop, reduceMotion }: { cases: SelfTestCase[]; onStop: () => void; reduceMotion: boolean }) {
+  const [index, setIndex] = useState(0);
+  const [phase, setPhase] = useState<"row" | "gap">("row");
+  const [stream, setStream] = useState<BenchmarkStream | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const indexRef = useRef(0);
+  const stopRef = useRef(onStop);
+  indexRef.current = index;
+  stopRef.current = onStop;
+  const row = cases[index];
+
+  useEffect(() => {
+    if (phase !== "row" || !row) return;
+    let cancelled = false;
+    setStream(null);
+    const grid = row.tier === 1 || row.tier === 2 || row.tier === 3 || row.tier >= 6;
+    void prepareBenchmarkStream({
+      size: row.payloadBytes,
+      tier: row.tier,
+      seed: (0x5eed0000 + index) >>> 0,
+      ...(row.apriltag ? { apriltag: true } : {}),
+      ...(grid ? { fecLevel: row.fecLevel } : {}),
+    })
+      .then((next) => {
+        if (!cancelled) setStream(next);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
+      });
+    const timer = setTimeout(() => setPhase("gap"), matrixRowDwellMs(row));
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [phase, index, row]);
+
+  useEffect(() => {
+    if (phase !== "gap") return;
+    setStream(null);
+    const timer = setTimeout(() => {
+      const next = indexRef.current + 1;
+      if (next >= cases.length) stopRef.current();
+      else {
+        setIndex(next);
+        setPhase("row");
+      }
+    }, MATRIX_ROW_GAP_MS);
+    return () => clearTimeout(timer);
+  }, [phase, cases.length]);
+
+  if (!row) return null;
+  if (error) {
+    return (
+      <Stack>
+        <Notice tone="danger">{error}</Notice>
+        <Button title="Stop matrix" tone="ghost" onPress={onStop} />
+      </Stack>
+    );
+  }
+  if (phase === "gap" || !stream) {
+    const upcoming = phase === "gap" ? cases[index + 1] : row;
+    return (
+      <Stack>
+        <P>
+          {phase === "gap" ? "Blank between protocols" : "Preparing"} · {index + 1}/{cases.length}
+          {upcoming ? ` · ${upcoming.label}` : ""}
+        </P>
+        <Button title="Stop matrix" tone="ghost" onPress={onStop} />
+      </Stack>
+    );
+  }
+  return (
+    <FacetStream
+      sender={stream.sender}
+      dualCode={row.dual}
+      caption={`Matrix ${index + 1}/${cases.length} · ${row.label}`}
+      onStop={onStop}
+      reduceMotion={reduceMotion}
+    />
+  );
+}
+
+function ShowStream({ cases }: { cases: SelfTestCase[] }) {
   const s = useSession();
   const saved = qrStreamSetting(s.settings.qrStream);
   const [size, setSize] = useState<string>(String(BENCHMARK_SIZES[1]));
@@ -66,6 +154,7 @@ function ShowStream() {
   const [codes, setCodes] = useState<"1" | "2" | "4">(String(saved.codesPerScreen) as "1" | "2" | "4");
   const [hold, setHold] = useState<string>(String(saved.holdRefreshes60));
   const [stream, setStream] = useState<BenchmarkStream | null>(null);
+  const [playingMatrix, setPlayingMatrix] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Timing bench mode (Phase 3a, the acceptance gate): persisted, default off. When on, the Show side
@@ -95,6 +184,8 @@ function ShowStream() {
   const chosen = qrStreamSetting({ symbolSize: Number(qrSize), codesPerScreen: Number(codes), holdRefreshes60: Number(hold) });
   const isSaved = chosen.symbolSize === saved.symbolSize && chosen.codesPerScreen === saved.codesPerScreen && chosen.holdRefreshes60 === saved.holdRefreshes60;
 
+  if (playingMatrix) return <MatrixPlayback cases={cases} onStop={() => setPlayingMatrix(false)} reduceMotion={s.settings.reduceMotion ?? false} />;
+
   if (stream) {
     const fps = 60 / stream.qr.holdRefreshes60;
     const profile =
@@ -116,7 +207,7 @@ function ShowStream() {
   const nominal = (Number(qrSize) * Number(codes) * (60 / Number(hold))) / 1024;
   return (
     <Stack>
-      <P tone="subtle">This tab shows one stream. To run every tier, switch to Full benchmark — the configuration is on that tab.</P>
+      <P tone="subtle">Show one stream, or play the configured matrix ({cases.length === 1 ? "1 test" : `${cases.length} tests`}) while the other phone scores it. Change tiers, FEC, payload, and extra rows on Full benchmark — that configuration stays when you switch here.</P>
       <Toggle
         label="Timing bench mode"
         detail="The acceptance gate: fixed configs — grid tiers T1–T3 at 1 MB and 10 MB — timed end to end. The filming phone reports lock rate, codeword success, efficiency, wall time, goodput and projected goodput at 10/15/20/30 fps. Simulation is not a substitute: the real gate is two phones."
@@ -225,6 +316,7 @@ function ShowStream() {
         </>
       ) : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      <Button title="Play the matrix" disabled={cases.length === 0} testID="bench-play-matrix" onPress={() => setPlayingMatrix(true)} />
       <Button
         title={busy ? "Preparing…" : "Show test stream"}
         tone="primary"
@@ -294,12 +386,24 @@ function UseForTransfers({ chosen, isSaved }: { chosen: QrStreamSetting; isSaved
   );
 }
 
+function matrixFilmLine(r: BenchmarkReport): string {
+  const tier = r.tier === null ? "no tier" : `T${r.tier}`;
+  const fec = r.fecLevel === null ? "" : ` · FEC-${r.fecLevel}`;
+  const rate = r.goodputBytesPerSecond > 0 ? ` · ${(r.goodputBytesPerSecond / 1024).toFixed(1)} KB/s` : "";
+  return `${tier}${fec} · ${r.stage}${rate}`;
+}
+
 function FilmStream() {
   const s = useSession();
   const [run, setRun] = useState(0);
   const [running, setRunning] = useState(false);
   const meter = useRef(new BenchmarkMeter());
+  const matrixOn = useRef(false);
+  const filmState = useRef<MatrixFilmState | null>(null);
   const [report, setReport] = useState<BenchmarkReport | null>(null);
+  const [matrixMode, setMatrixMode] = useState(false);
+  const [rows, setRows] = useState<BenchmarkReport[]>([]);
+  matrixOn.current = matrixMode;
   const [copied, setCopied] = useState(false);
   const [timingCopied, setTimingCopied] = useState(false);
   // Timing bench mode (Phase 3a): the filming conditions, as the user sees them — the loopback bench
@@ -327,17 +431,41 @@ function FilmStream() {
   const [torch, setTorch] = useState(false);
   const player = useMemo(() => new TorchPlayer(setTorch), []);
   useEffect(() => () => player.stop(), [player]);
+  const native = useRef<ReturnType<typeof createGridDecoder>>(null);
+  useEffect(() => () => native.current?.dispose(), []);
 
-  // Live numbers four times a second while running.
+  // Live numbers four times a second while running. Matrix mode keeps the camera up and
+  // starts a fresh meter each time Show moves to the next protocol.
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => {
       const r = meter.current.report();
       setReport(r);
       if (recordOn.current) setRecStats(recorder.current.stats());
-      if (r.stage === "verified" || r.stage === "failed") setRunning(false);
+      if (!matrixOn.current) {
+        if (r.stage === "verified" || r.stage === "failed") setRunning(false);
+        return;
+      }
+      const now = performance.now();
+      filmState.current ??= initialMatrixFilmState(now);
+      const step = stepMatrixFilm(filmState.current, r, now);
+      filmState.current = step.state;
+      if (step.action === "commit") setRows((prev) => [...prev, r]);
+      if (step.action === "commit" || step.action === "rearm") {
+        const demod = s.settings.demod ?? "sealed";
+        const apriltag = s.settings.experimentalApriltagTracking ?? false;
+        meter.current = new BenchmarkMeter({ demod, apriltag });
+        if (native.current) {
+          meter.current.useNative(native.current);
+          meter.current.setDemod(demod);
+          meter.current.setApriltag(apriltag);
+        }
+        setReport(meter.current.report());
+      }
     }, 250);
     return () => clearInterval(t);
+    // Settings are read when a row closes. The interval stays up for the whole run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, run]);
 
   // A run stopped before the first 250 ms tick still leaves a recording worth showing.
@@ -360,9 +488,6 @@ function FilmStream() {
     return () => clearInterval(t);
   }, [pauseFrames]);
 
-  const native = useRef<ReturnType<typeof createGridDecoder>>(null);
-  useEffect(() => () => native.current?.dispose(), []);
-
   const start = () => {
     const demod = s.settings.demod ?? "sealed";
     const apriltag = s.settings.experimentalApriltagTracking ?? false;
@@ -383,6 +508,8 @@ function FilmStream() {
     }
     setPauseFrames(false);
     setReport(meter.current.report());
+    setRows([]);
+    filmState.current = initialMatrixFilmState(performance.now());
     setCopied(false);
     setTimingCopied(false);
     setOffline(null);
@@ -459,7 +586,14 @@ function FilmStream() {
           options={(["clean", "posed", "glare", "corner", "harsh"] as const).map((c) => [c, TIMING_CHANNEL_LABELS[c]] as const)}
         />
       ) : null}
-      <P tone="subtle">Point this camera at any test stream. QR, colour grids, Mono/Quad/Octal, T4 and T5 are detected from the frames, including the inner FEC level. To run every tier on this phone, switch to Full benchmark.</P>
+      <P tone="subtle">Point this camera at the other phone. One stream stops when that protocol finishes. Score the matrix keeps filming while Show plays every configured row, and records a result each time the protocol changes. LDA rows use the demodulator in Lab, not a separate picture.</P>
+      <Toggle
+        label="Score the matrix"
+        detail="Keep filming through every row Show plays, and save a result when the protocol changes."
+        value={matrixMode}
+        onChange={setMatrixMode}
+        testID="bench-score-matrix"
+      />
       <Toggle
         label="Record frames, decode later"
         detail="Diagnostic: records the raw camera frames into a 300 MB ring buffer on this phone (oldest frames drop first) and replays them offline through the same decoder — re-decode one filmed session with either demodulator without re-filming. The replay detects the FEC level. Local only: recordings never leave this phone, and no audio is recorded."
@@ -559,6 +693,7 @@ function FilmStream() {
             <P tone={full.stage === "failed" ? "danger" : full.stage === "verified" ? "ok" : "default"}>{full.verdict}</P>
             <Progress fraction={full.fraction} label={`${full.symbolsReceived}/${full.symbolsNeeded || "?"} symbols`} />
             <Text selectable style={{ fontFamily: fonts.mono, fontSize: 12, color: "#CFC4B8", lineHeight: 18 }}>
+              {rows.length > 0 ? `${rows.length} matrix row${rows.length === 1 ? "" : "s"}\n${rows.map((row) => matrixFilmLine(row)).join("\n")}\n\n` : ""}
               {formatBenchmarkReport(full)}
             </Text>
             <Row>

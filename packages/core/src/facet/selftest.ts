@@ -152,6 +152,94 @@ export function expandSelfTestMatrix(config: SelfTestConfig): SelfTestCase[] {
   return rows;
 }
 
+/**
+ * How long Show holds one matrix row before the blank that lets Film split rows.
+ * Preamble plus the payload at that tier's data rate, clamped so a large payload
+ * cannot hold the screen for minutes and a small one still has time to lock.
+ */
+export function matrixRowDwellMs(c: Pick<SelfTestCase, "tier" | "payloadBytes" | "fecLevel" | "dual">): number {
+  const symbolSize = symbolSizeFor(c.tier, c.fecLevel);
+  const perFrame = selfTestSymbolsPerFrame(c);
+  const symbols = Math.ceil((c.payloadBytes + 1024) / Math.max(1, symbolSize));
+  const dataFrames = Math.ceil(symbols / perFrame);
+  const ms = ((6 + dataFrames * 1.3) / TIERS[c.tier].dataFps) * 1000;
+  return Math.round(Math.min(20_000, Math.max(6_000, ms)));
+}
+
+/**
+ * Blank Show inserts between matrix rows. Longer than a stall plus two gap
+ * confirmations, so Film can close the previous row and arm the next one
+ * before the following protocol appears.
+ */
+export const MATRIX_ROW_GAP_MS = 2200;
+
+/** No new valid frame for this long, after at least one, counts as the stream stopping. */
+export const MATRIX_FILM_STALL_MS = 800;
+
+/** Quiet that long confirms a blank (or that a finished stream is still the old picture). */
+export const MATRIX_FILM_GAP_MS = 500;
+
+export interface MatrixFilmState {
+  phase: "row" | "holding" | "await-blank" | "armed";
+  seen: number;
+  changedAt: number;
+  gapSince: number | null;
+}
+
+export function initialMatrixFilmState(now: number): MatrixFilmState {
+  return { phase: "row", seen: 0, changedAt: now, gapSince: null };
+}
+
+/** What Film should do with the meter. `commit` saves the open row and starts a fresh meter. */
+export type MatrixFilmAction = "keep" | "hold" | "commit" | "rearm" | "arm" | "begin";
+
+/**
+ * Splits one continuous filming session into one result per protocol while Show
+ * plays the matrix. A finished row, or a stall, is held until it stays quiet, so
+ * a brief dropout does not close the row. The meter is replaced only once that
+ * quiet is real; frames that are still the old picture re-arm instead of
+ * starting the next row.
+ */
+export function stepMatrixFilm(
+  state: MatrixFilmState,
+  report: { validFrames: number; stage: string },
+  now: number,
+): { action: MatrixFilmAction; state: MatrixFilmState } {
+  const finished = report.stage === "verified" || report.stage === "failed";
+  if (state.phase === "row") {
+    if (report.validFrames !== state.seen) {
+      return { action: "keep", state: { phase: "row", seen: report.validFrames, changedAt: now, gapSince: null } };
+    }
+    const stalled = report.validFrames > 0 && now - state.changedAt >= MATRIX_FILM_STALL_MS;
+    if (finished || stalled) {
+      return { action: "hold", state: { phase: "holding", seen: report.validFrames, changedAt: state.changedAt, gapSince: now } };
+    }
+    return { action: "keep", state };
+  }
+  if (state.phase === "holding") {
+    if (!finished && report.validFrames > state.seen) {
+      return { action: "keep", state: { phase: "row", seen: report.validFrames, changedAt: now, gapSince: null } };
+    }
+    if (state.gapSince !== null && now - state.gapSince >= MATRIX_FILM_GAP_MS) {
+      return { action: "commit", state: { phase: "await-blank", seen: 0, changedAt: now, gapSince: now } };
+    }
+    return { action: "keep", state };
+  }
+  if (state.phase === "await-blank") {
+    if (report.validFrames > 0) {
+      return { action: "rearm", state: { phase: "await-blank", seen: 0, changedAt: now, gapSince: now } };
+    }
+    if (state.gapSince !== null && now - state.gapSince >= MATRIX_FILM_GAP_MS) {
+      return { action: "arm", state: { phase: "armed", seen: 0, changedAt: now, gapSince: null } };
+    }
+    return { action: "keep", state };
+  }
+  if (report.validFrames > 0) {
+    return { action: "begin", state: { phase: "row", seen: report.validFrames, changedAt: now, gapSince: null } };
+  }
+  return { action: "keep", state };
+}
+
 /** Data symbols one recorded frame carries: dual pairs and patch fields pack more than one. */
 export function selfTestSymbolsPerFrame(c: Pick<SelfTestCase, "tier" | "dual">): number {
   if (c.tier === 4 || c.tier === 5) return 15; // 16 patches, one slot is the descriptor

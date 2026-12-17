@@ -9,7 +9,6 @@
  * frames, so progress paints and Stop stays responsive without a worker.
  */
 import {
-  DEFAULT_SELFTEST_CONFIG,
   FEC_LEVELS,
   FEC_PARITY,
   RECORD_CAP_BYTES_WEB,
@@ -101,13 +100,9 @@ function resultLine(r: SelfTestResult): string {
   ].join(" · ");
 }
 
-export function SelfTestPanel() {
-  const [tiers, setTiers] = useState<Tier[]>([...DEFAULT_SELFTEST_CONFIG.tiers]);
-  const [payloadBytes, setPayloadBytes] = useState<number>(DEFAULT_SELFTEST_CONFIG.payloadBytes);
-  const [dual, setDual] = useState(DEFAULT_SELFTEST_CONFIG.dual);
-  const [apriltag, setApriltag] = useState(DEFAULT_SELFTEST_CONFIG.apriltag);
-  const [lda, setLda] = useState(DEFAULT_SELFTEST_CONFIG.lda);
-  const [fecLevels, setFecLevels] = useState<FecLevel[]>([...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])]);
+export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConfig; onConfigChange: (config: SelfTestConfig) => void }) {
+  const { tiers, payloadBytes, dual, apriltag, lda } = config;
+  const fecLevels = config.fecLevels ?? [1];
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<SelfTestProgress | null>(null);
@@ -127,14 +122,13 @@ export function SelfTestPanel() {
     [],
   );
 
-  const config: SelfTestConfig = useMemo(
-    () => ({ tiers: [...tiers].sort((a, b) => a - b), payloadBytes, dual, apriltag, lda, fecLevels: [...fecLevels].sort((a, b) => a - b), seed: DEFAULT_SELFTEST_CONFIG.seed }),
-    [tiers, payloadBytes, dual, apriltag, lda, fecLevels],
-  );
   const matrix = useMemo(() => expandSelfTestMatrix(config), [config]);
 
-  const toggleTier = (tier: Tier, on: boolean) => setTiers((prev) => (on ? [...prev, tier] : prev.filter((t) => t !== tier)));
-  const toggleFec = (level: FecLevel, on: boolean) => setFecLevels((prev) => (on ? [...prev, level] : prev.filter((l) => l !== level)));
+  const toggleTier = (tier: Tier, on: boolean) => onConfigChange({ ...config, tiers: on ? [...config.tiers, tier] : config.tiers.filter((t) => t !== tier) });
+  const toggleFec = (level: FecLevel, on: boolean) => {
+    const next = on ? [...fecLevels, level] : fecLevels.filter((l) => l !== level);
+    onConfigChange({ ...config, fecLevels: next });
+  };
 
   const run = async () => {
     if (running || matrix.length === 0) return;
@@ -254,7 +248,7 @@ export function SelfTestPanel() {
 
       <label className="field">
         Payload size
-        <select value={payloadBytes} onChange={(e) => setPayloadBytes(Number(e.target.value))} disabled={running} data-testid="selftest-payload">
+        <select value={payloadBytes} onChange={(e) => onConfigChange({ ...config, payloadBytes: Number(e.target.value) })} disabled={running} data-testid="selftest-payload">
           {SELFTEST_PAYLOADS.map((b) => (
             <option key={b} value={b}>
               {formatBytes(b)}
@@ -266,20 +260,20 @@ export function SelfTestPanel() {
 
       <div className="stack">
         <label className="toggle">
-          <input type="checkbox" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} data-testid="selftest-dual" />
+          <input type="checkbox" checked={dual} onChange={(e) => onConfigChange({ ...config, dual: e.target.checked })} disabled={running} data-testid="selftest-dual" />
           <span>
             Dual-code rows <span className="subtle">— adds a row per selected grid/palette tier with two codes side by side in one recorded frame.</span>
           </span>
         </label>
         <label className="toggle">
-          <input type="checkbox" checked={apriltag} onChange={(e) => setApriltag(e.target.checked)} disabled={running} data-testid="selftest-apriltag" />
+          <input type="checkbox" checked={apriltag} onChange={(e) => onConfigChange({ ...config, apriltag: e.target.checked })} disabled={running} data-testid="selftest-apriltag" />
           <span>
             AprilTag v3 rows (experimental){" "}
             <span className="subtle">— adds a row per selected grid tier (T1–T3 only; AprilTag v3 cannot combine with palette/FEC v4) with tag36h11 corners and the AprilTag tracker instead of the sealed anchors.</span>
           </span>
         </label>
         <label className="toggle">
-          <input type="checkbox" checked={lda} onChange={(e) => setLda(e.target.checked)} disabled={running} data-testid="selftest-lda" />
+          <input type="checkbox" checked={lda} onChange={(e) => onConfigChange({ ...config, lda: e.target.checked })} disabled={running} data-testid="selftest-lda" />
           <span>
             LDA demod rows <span className="subtle">— adds a row per selected grid/palette tier decoded with LDA demodulation instead of the sealed demodulator.</span>
           </span>

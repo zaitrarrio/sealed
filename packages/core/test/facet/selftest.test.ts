@@ -11,11 +11,16 @@ import {
   DEFAULT_SELFTEST_CONFIG,
   RECORD_CAP_BYTES_NATIVE,
   RECORD_CAP_BYTES_WEB,
+  MATRIX_FILM_GAP_MS,
+  MATRIX_FILM_STALL_MS,
   expandSelfTestMatrix,
   formatSelfTestReport,
+  initialMatrixFilmState,
   loadNativeDecoder,
+  matrixRowDwellMs,
   planSelfTestRecording,
   runSelfTest,
+  stepMatrixFilm,
   summarizeSelfTest,
   type SelfTestCase,
   type SelfTestResult,
@@ -95,6 +100,39 @@ describe("planSelfTestRecording", () => {
     const dual = { ...t1, dual: true };
     const plan = planSelfTestRecording(dual, RECORD_CAP_BYTES_NATIVE);
     if ("frames" in plan) expect(plan.frameBytes).toBe((2 * plan.renderPx + 8) * plan.renderPx * 4);
+  });
+});
+
+describe("matrix playback", () => {
+  it("holds each row long enough to lock and short enough to finish a sweep", () => {
+    for (const row of expandSelfTestMatrix(DEFAULT_SELFTEST_CONFIG)) {
+      const dwell = matrixRowDwellMs(row);
+      expect(dwell).toBeGreaterThanOrEqual(6000);
+      expect(dwell).toBeLessThanOrEqual(20_000);
+    }
+  });
+
+  it("closes a finished row only after the blank, and ignores a brief dropout", () => {
+    let state = initialMatrixFilmState(0);
+    state = stepMatrixFilm(state, { validFrames: 4, stage: "receiving" }, 100).state;
+    const dropout = stepMatrixFilm(state, { validFrames: 4, stage: "receiving" }, 100 + MATRIX_FILM_STALL_MS);
+    expect(dropout.action).toBe("hold");
+    const resumed = stepMatrixFilm(dropout.state, { validFrames: 5, stage: "receiving" }, 100 + MATRIX_FILM_STALL_MS + 50);
+    expect(resumed.action).toBe("keep");
+    expect(resumed.state.phase).toBe("row");
+
+    const held = stepMatrixFilm(resumed.state, { validFrames: 5, stage: "verified" }, 2000);
+    expect(held.action).toBe("hold");
+    const committed = stepMatrixFilm(held.state, { validFrames: 8, stage: "verified" }, 2000 + MATRIX_FILM_GAP_MS);
+    expect(committed.action).toBe("commit");
+    expect(committed.state.phase).toBe("await-blank");
+    const stillOld = stepMatrixFilm(committed.state, { validFrames: 1, stage: "receiving" }, 2600);
+    expect(stillOld.action).toBe("rearm");
+    const quiet = stepMatrixFilm(stillOld.state, { validFrames: 0, stage: "no-sealed-frames" }, 2600 + MATRIX_FILM_GAP_MS);
+    expect(quiet.action).toBe("arm");
+    const next = stepMatrixFilm(quiet.state, { validFrames: 1, stage: "receiving" }, 4000);
+    expect(next.action).toBe("begin");
+    expect(next.state.phase).toBe("row");
   });
 });
 
