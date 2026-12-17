@@ -133,7 +133,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     ],
     experiments: { typedRoutes: false },
     runtimeVersion: { policy: "appVersion" },
-    updates: { url: `https://u.expo.dev/${easProjectId}` },
+    // Wait for a published update before showing the embedded bundle. A 0ms wait
+    // opens the old copy immediately and only applies a download on a later cold start.
+    updates: { url: `https://u.expo.dev/${easProjectId}`, fallbackToCacheTimeout: 15000 },
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",
