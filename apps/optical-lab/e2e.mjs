@@ -134,7 +134,7 @@ async function scenario(name) {
           assert.equal(report.profiles[m.profile].bits, 1, "Auto used a nonbinary mode");
       }
       console.log("Verified", name, {fileBytes: report.result.fileBytes,
-        ms: Math.round(report.result.transferMs), mode:report.profiles[report.changes.at(-1).profile].name});
+        ms: Math.round(report.result.transferMs), frames:report.result.dataFrames, deadline:report.result.deadlinePaints, mode:report.profiles[report.changes.at(-1).profile].name});
       assert.equal(report.result.fileBytes, bytes.length);
       assert.ok(report.result.bytesPerSecond > 0);
       if (name !== "fixed") assert.equal(await camera.evaluate(() => !!window.chroma), false);

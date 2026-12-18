@@ -37,6 +37,7 @@ let socket, pair, online = false, ready = false, ended = false, active = false;
 let stream, worker, wake, mode, run, epoch = 0, started, stepStart, lastFeedback;
 let sweep, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
 let observations = [], result, cameraSize;
+let paintTimer, animation, late = 0, dataFrames = 0;
 const post = data => {
   if (socket?.readyState === 1) socket.send(JSON.stringify(data));
 };
@@ -57,6 +58,8 @@ function end(title, hint, success = false) {
   if (ended) return;
   ended = true;
   active = false;
+  clearTimeout(paintTimer);
+  cancelAnimationFrame(animation);
   if (!pair?.camera && !success) post({type:"stop"});
   stopHardware();
   socket?.close(1000);
@@ -199,7 +202,6 @@ async function startScreen() {
     sweep = new Sweep(side,allowed);
     switchMode("probe",sweep.queue.shift());
   } else switchMode("data",Number(fixed));
-  requestAnimationFrame(render);
 }
 
 function switchMode(phase,profile) {
@@ -214,12 +216,22 @@ function switchMode(phase,profile) {
   show("live",true);
   set("mode",PROFILES[profile].name + " · " + PROFILES[profile].fps + " fps");
   post(mode);
+  clearTimeout(paintTimer);
+  cancelAnimationFrame(animation);
+  render();
 }
 
-function render(t) {
+// Normally align the target to the next compositor tick. If a visible
+// document's animation callbacks stall, drive one paint by a deadline.
+// Never replay missed frames in a burst. A hidden document ends the test.
+function render(timeout = false) {
+  clearTimeout(paintTimer);
+  cancelAnimationFrame(animation);
+  const t = clock();
   if (ended) return;
   if (t - lastFeedback > 6000) return end("No camera feedback","Keep both pages active and check the network.");
   if (t >= nextFrame - 1) {
+    if (timeout) late++;
     const profile = PROFILES[mode.profile], period = 1000 / profile.fps;
     let words;
     if (mode.phase === "probe") {
@@ -232,10 +244,12 @@ function render(t) {
     if (words) {
       paint(ctx,display.width,profile,words);
       frame++;
+      if (mode.phase === "data") dataFrames++;
     }
     nextFrame = Math.max(nextFrame + period, t + period/2);
   }
-  requestAnimationFrame(render);
+  animation = requestAnimationFrame(() => render());
+  paintTimer = setTimeout(() => render(true), Math.max(1, nextFrame + 9 - clock()));
 }
 
 function feedback(msg) {
@@ -243,7 +257,7 @@ function feedback(msg) {
   if (msg.type === "done" && mode.phase === "data") {
     if (!msg.ok) return end("Verification failed","The camera rejected the file. Start a new session.");
     const elapsed = clock() - sentAt;
-    result = {verified:true, fileBytes:testFile.size, transferMs:elapsed, overallMs:clock()-started,
+    result = {verified:true, dataFrames, deadlinePaints:late, fileBytes:testFile.size, transferMs:elapsed, overallMs:clock()-started,
       bytesPerSecond:testFile.size*1000/elapsed};
     set("speed", speed(result.bytesPerSecond));
     set("rate-label","Verified KiB/s");
@@ -268,6 +282,7 @@ function feedback(msg) {
     progress((finished+Math.min(1,msg.ms/1600))/(finished+sweep.queue.length+1+(sweep.recheck ? 0 : 2)));
     if (msg.ms < 1600) return;
     sweep.report(mode.profile,msg);
+    sweep.history.at(-1).displayUpdates = frame;
     table();
     if (sweep.queue.length) return switchMode("probe",sweep.queue.shift());
     const ranked = sweep.ranked();
