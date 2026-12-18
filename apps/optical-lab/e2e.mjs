@@ -42,6 +42,12 @@ function instruments() {
         ctx.translate(640, 360);
         ctx.rotate(Math.PI / 2);
         ctx.drawImage(target, -310, -310, 620, 620);
+        if (window.verifyMono && window.renderCount % 10 === 0) {
+          const pixels = target.getContext("2d").getImageData(0, 0, target.width, target.height).data;
+          for (let i=0; i<pixels.length; i+=4*23) {
+            if (pixels[i] !== pixels[i+1] || pixels[i] !== pixels[i+2]) { window.chroma = true; break; }
+          }
+        }
         ctx.restore();
         ctx.fillStyle = "#fff";
         ctx.fillRect(540, 245, 120, 120);
@@ -82,12 +88,12 @@ async function scenario(name) {
     await screen.locator("#qr").waitFor();
     const supplied = Buffer.alloc(16387);
     for (let i = 0; i < supplied.length; i++) supplied[i] = ((i * 319) ^ (i >> 4)) & 255;
-    if (name === "fixed") {
+    if (name === "fixed" || name === "gray") {
       await screen.selectOption("#payload", "file");
       await screen.setInputFiles("#file", {
         name: "roundtrip.bin", mimeType: "application/octet-stream", buffer: supplied,
       });
-      await screen.selectOption("#profile", "4");
+      await screen.selectOption("#profile", name === "gray" ? "21" : "4");
     }
 
     await screen.click("#copy");
@@ -98,6 +104,7 @@ async function scenario(name) {
     await camera.waitForLoadState("domcontentloaded");
     await camera.evaluate(instruments);
     assert.ok(await camera.evaluate(() => !!window.opener?.document.getElementById("target")), "Sender canvas missing");
+    await camera.evaluate(mono => { window.verifyMono = mono; }, name === "gray" || name === "auto");
     await camera.click("#enable");
     await screen.click("#start", {timeout:8000});
     await screen.locator("#target").waitFor();
@@ -110,11 +117,19 @@ async function scenario(name) {
         null, { timeout: 5000 });
       const report = JSON.parse((await save(screen, "#report")).toString());
       assert.equal(report.result.verified, true);
+      assert.equal(report.acquisition, "monochrome-rings");
+      if (name === "auto") {
+        for (const m of [...report.calibration, ...report.changes])
+          assert.equal(report.profiles[m.profile].bits, 1, "Auto used a nonbinary mode");
+      }
+      console.log("Verified", name, {fileBytes: report.result.fileBytes,
+        ms: Math.round(report.result.transferMs), mode:report.profiles[report.changes.at(-1).profile].name});
       assert.equal(report.result.fileBytes, bytes.length);
       assert.ok(report.result.bytesPerSecond > 0);
+      if (name !== "fixed") assert.equal(await camera.evaluate(() => !!window.chroma), false);
       assert.ok(!JSON.stringify(report).includes("roundtrip.bin"), "File name in measurements");
-      if (name === "fixed") {
-        assert.equal(report.changes[0].profile, 4);
+      if (name === "fixed" || name === "gray") {
+        assert.equal(report.changes[0].profile, name === "gray" ? 21 : 4);
         assert.ok(bytes.equals(supplied), "Recovered file content differs");
       } else {
         assert.equal(bytes.length, 65536);
@@ -145,7 +160,7 @@ async function scenario(name) {
 }
 
 try {
-  for (const name of ["fixed", "auto", "stop"]) await scenario(name);
+  for (const name of ["fixed", "gray", "auto", "stop"]) await scenario(name);
 } finally {
   await browser.close();
 }

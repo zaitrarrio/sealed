@@ -3,8 +3,8 @@ import test from "node:test";
 import { paint, read } from "../public/tiles.js";
 
 // Draw through the Canvas2D API without a browser or native dependencies.
-function fixture(bits, grid, size, seed = 123456789) {
-  const profile = {bits, grid};
+function fixture(bits, grid, size, seed = 123456789, gray = false) {
+  const profile = {bits, grid, gray};
   const words = Array.from({length:grid*grid}, () =>
     Uint8Array.from({length:112}, () => (seed = Math.imul(seed, 1664525) + 1013904223) >>> 24));
   const data = new Uint8ClampedArray(4*size*size).fill(255);
@@ -126,4 +126,47 @@ test("a mixed exposure preserves independent rows from both frames", () => {
   for (let i=0; i<words.length; i++) {
     assert.deepEqual(result[i].word,i<8 ? next.words[i] : words[i]);
   }
+});
+
+test("four-level pilots compensate for nonlinear luminance without chroma", () => {
+  const {data,size,H,profile,words} = fixture(2,8,1001,4567,true);
+  for (const gamma of [0.6,1,1.6,2.0]) {
+    const exposure = data.slice();
+    const lut = Uint8ClampedArray.from({length:256}, (_,v) => 10 + 235*(v/255)**gamma);
+    const levels = new Set();
+    for (let i=0; i<data.length; i+=4) {
+      // Skip the pure white quiet area outside the optical field.
+      if (data[i]===255) continue;
+      if (data[i]!==data[i+1] || data[i]!==data[i+2]) assert.fail("Unexpected colour");
+      levels.add(data[i]);
+      exposure[i] = exposure[i+1] = exposure[i+2] = lut[data[i]];
+    }
+    assert.equal(levels.size,4);
+    const result = read(exposure,size,size,H,profile);
+    assert.deepEqual(result.map(t => t.word),words);
+  }
+});
+
+test("gray pilot loss rejects an obscured packet without contaminating adjacent tiles", () => {
+  const {data,size,H,profile,words} = fixture(2,5,1000,919,true);
+  // Leave all the outer BBWW pilots intact but wash out the inner 22×22 cells.
+  for (let y=423; y<577; y++) data.fill(255, (y*size+423)*4, (y*size+577)*4);
+  const result = read(data,size,size,H,profile);
+  assert.equal(result[12],null);
+  for (let i=0; i<words.length; i++) if (i!==12) assert.deepEqual(result[i].word,words[i]);
+});
+
+test("gray deblurring adapts to measured pilot values", () => {
+  // Exactly two pixels per cell, 1-3-1 kernel on both sensor axes.
+  const {data,size,H,profile,words} = fixture(2,7,400,3232,true);
+  for (const offset of [4,size*4]) {
+    const src = data.slice();
+    for (let i=offset; i<data.length-offset; i++) {
+      data[i] = (src[i-offset]+3*src[i]+src[i+offset])/5;
+    }
+  }
+  const result = read(data,size,size,H,profile);
+  const corrected = result.filter((tile,i) => tile &&
+    tile.word.reduce((errors,value,j) => errors + Number(value !== words[i][j]),0) <= 8);
+  assert.ok(corrected.length >= words.length*0.95, `${corrected.length} packets in RS budget`);
 });

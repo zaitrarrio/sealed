@@ -6,9 +6,15 @@ export const MAX_WIRE = MAX_FILE + 2 + 1024 + 12 + 16;
 export const PROFILES = [
   [2, 1, 6], [4, 1, 12], [6, 1, 15], [6, 2, 15], [6, 3, 15],
   [8, 2, 20], [8, 3, 20], [10, 3, 20], [12, 3, 24], [16, 3, 30], [20, 3, 30], [24, 3, 30],
+  [8, 1, 20], [10, 1, 20], [12, 1, 24], [16, 1, 30], [20, 1, 30], [24, 1, 30],
+  [4, 1, 20], [8, 1, 30],
 ].map(([grid, bits, fps]) => ({
   grid, bits, fps, name: ["", "Mono", "Quad", "RGB"][bits] + " " + grid + "×" + grid,
 }));
+
+for (const [grid, fps] of [[4,12],[6,15],[8,20],[10,20],[12,24],[16,30]]) {
+  PROFILES.push({bits:2, gray:true, grid, fps, name:"Gray " + grid + "×" + grid});
+}
 
 const rs = new ReedSolomon(112, 96);
 const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
@@ -61,7 +67,7 @@ export function probeBytes(run, id) {
   return bytes;
 }
 
-// Selective repeat. A packet becomes eligible for repair after 550 ms,
+// Selective repeat. A packet becomes eligible for repair after a measured delay,
 // regardless of the current grid size. Keep a bounded queue even with no ACKs.
 export class Sender {
   constructor(run, bytes) {
@@ -70,11 +76,21 @@ export class Sender {
     this.count = Math.ceil(bytes.length / PAYLOAD);
     this.frame = this.next = this.delivered = 0;
     this.flight = new Map();
+    this.retryMs = 1100;
   }
-  acknowledge(ids) {
+  acknowledge(ids, now = performance.now()) {
+    // Only sample the oldest unambiguous RTT in each ACK batch. A reply to
+    // a retransmission cannot identify which display update the camera saw.
+    let delay = 0;
     for (const id of ids) {
+      const p = this.flight.get(id);
+      if (p && !p.retry) delay = Math.max(delay, now - p.ts);
       if (this.flight.delete(id))
         this.delivered += Math.min(PAYLOAD, this.bytes.length - PAYLOAD * id);
+    }
+    if (delay > 0) {
+      this.rtt = this.rtt === undefined ? delay : 0.875 * this.rtt + 0.125 * delay;
+      this.retryMs = Math.min(2500, Math.max(300, 1.4 * this.rtt + 80));
     }
   }
   words(profile, now = performance.now()) {
@@ -91,13 +107,14 @@ export class Sender {
     for (let i = 0; i < slots; i++) {
       let packet;
       if (this.next < this.count && this.flight.size < 24576 &&
-          (!head || now - head[1].ts < 550)) {
+          (!head || now - head[1].ts < this.retryMs)) {
         const id = this.next++;
         const bytes = this.bytes.subarray(id * PAYLOAD, (id + 1) * PAYLOAD);
         packet = { id, word: encode(this.run, id, this.bytes.length, bytes) };
       } else {
         if (!head) head = this.flight.entries().next().value;
         packet = head[1];
+        packet.retry = true;
         this.flight.delete(packet.id);
         head = pending.next().value;
       }

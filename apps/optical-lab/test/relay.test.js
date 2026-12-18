@@ -95,7 +95,7 @@ test("pairs both ways, refuses replacement, reports disconnect and expires even 
 });
 
 const mode = { type: "mode", run: 0xffffffff, epoch: 0, profile: 31, phase: "probe" };
-const stats = { type: "stats", run: 0xffffffff, epoch: 1, ms: 1, seen: 1, locked: 0, valid: 0, unique: 0, washed: 0, decodeUs: 33, dropped: 0 };
+const stats = { type: "stats", width:1280, height:720, run: 0xffffffff, epoch: 1, ms: 1, seen: 1, locked: 0, valid: 0, unique: 0, washed: 0, decodeUs: 33, dropped: 0 };
 test("all supported control shapes reach the opposite peer only", async t => {
   const r = room(t);
   const c = await r.join("camera");

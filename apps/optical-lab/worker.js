@@ -2,7 +2,7 @@
 // Only the expiry alarm uses durable storage. Nothing queues for an absent peer.
 const ROOM = /^\/pair\/([a-f0-9]{32})\/(screen|camera)$/;
 const TTL = 4 * 60 * 60 * 1000;
-const counters = ["run", "epoch", "ms", "seen", "locked", "valid", "unique", "washed", "decodeUs", "dropped"];
+const counters = ["width", "height", "run", "epoch", "ms", "seen", "locked", "valid", "unique", "washed", "decodeUs", "dropped"];
 const uint = n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
 
 function allowed(role, msg) {

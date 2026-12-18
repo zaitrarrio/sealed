@@ -65,14 +65,15 @@ test("short tail, replayed and out-of-window acknowledgments cannot inflate prog
 });
 
 test("locked windows only, two independent trials, cold missed windows score zero", () => {
-  const sweep = new Sweep(1440);
+  const sweep = new Sweep(2400);
   const stats = unique => ({seen:10,ms:1000,locked:10,valid:unique*2,unique});
   const n = sweep.queue.length;
+  const [second,first] = sweep.queue.slice(-2);
   for(let i=0;i<n;i++) sweep.report(sweep.queue.shift(),i ? stats(i*10) : {...stats(1e6),locked:0});
-  assert.deepEqual(sweep.queue,[n-2,n-1]);
+  assert.deepEqual(sweep.queue,[second,first]);
   sweep.report(sweep.queue.shift(), stats(10));
   sweep.report(sweep.queue.shift(), stats(0));
-  assert.equal(sweep.ranked()[0].profile,n-2);
+  assert.equal(sweep.ranked()[0].profile,second);
   const cold = new Sweep(10);
   cold.report(cold.queue.shift(),stats(0));
   assert.equal(cold.ranked().length,0);

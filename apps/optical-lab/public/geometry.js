@@ -43,7 +43,7 @@ function ink(r, g, b) {
 }
 
 // Bilinear luminance, with samples centered at (i + 0.5, j + 0.5).
-function light(rgba, w, x, y) {
+export function light(rgba, w, x, y) {
   const i = Math.floor(x - 0.5), j = Math.floor(y - 0.5);
   const p = (j * w + i) * 4, q = p + 4 * w;
   if (i < 0 || j < 0 || i + 1 >= w || q + 6 >= rgba.length) return NaN;
@@ -118,10 +118,10 @@ function candidates(rgba, w, h) {
 }
 
 // Normal equations for homography with H[8] = 1, as in Facet's homographyFromPoints.
-function fit(points) {
+export function fit(points, landmarks = positions) {
   const m = new Float64Array(8 * 9);
   for (const { id, x: u, y: v } of points) {
-    const [x, y] = positions[id];
+    const [x, y] = landmarks[id];
     for (const row of [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]]) {
       for (let i = 0; i < 8; i++) {
         if (!row[i]) continue;
@@ -149,7 +149,7 @@ function fit(points) {
   return Array.from({ length: 8 }, (_, i) => m[9 * i + 8]);
 }
 
-function project(h, x, y) {
+export function project(h, x, y) {
   const w = 1 + h[6] * x + h[7] * y;
   return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w];
 }
@@ -189,8 +189,8 @@ function consensus(points) {
 // A colored disc's pixel centroid drifts under perspective and color fringing.
 // Find the black-to-white boundary along *projected* rays. Differences of
 // opposite radii cancel uniform threshold bias, including exposure changes.
-function refine(h, point, rgba, w) {
-  const [x, y] = positions[point.id];
+export function refine(h, point, rgba, w, landmarks = positions) {
+  const [x, y] = landmarks[point.id];
   const [cx, cy] = project(h, x, y);
   function edge(c, s) {
     const [px, py] = project(h, x + radius * c, y + radius * s);

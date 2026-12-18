@@ -1,8 +1,9 @@
 import { drawCode, session } from "./pair.js";
 import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal, openFile } from "./protocol.js";
-import { drawMarkers } from "./geometry.js";
+import { drawMarkers } from "./mono-geometry.js";
 import { paint } from "./tiles.js";
-import { Adapt, Sweep, rate } from "./control.js";
+import { Sweep, rate } from "./control.js";
+import { Adaptive } from "./adaptive.js";
 
 const el = id => document.getElementById(id);
 const show = (id, on) => { el(id).hidden = !on; };
@@ -35,7 +36,7 @@ function metrics(s) {
 let socket, pair, online = false, ready = false, ended = false, active = false;
 let stream, worker, wake, mode, run, epoch = 0, started, stepStart, lastFeedback;
 let sweep, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
-let observations = [], result;
+let observations = [], result, cameraSize;
 const post = data => {
   if (socket?.readyState === 1) socket.send(JSON.stringify(data));
 };
@@ -67,6 +68,10 @@ function end(title, hint, success = false) {
   el("connection").classList.remove("on");
   set("connection", success ? "Verified" : "Offline");
   if (success) progress(1);
+  if (!pair?.camera && started && !success) {
+    result = {verified:false, overallMs:clock()-started, fileBytes:testFile.size, reason:title};
+    show("results",true);
+  }
 }
 
 function reflectPair() {
@@ -92,7 +97,8 @@ async function init() {
     drawCode(el("qr"),pair.link);
     stage("qr","Scan on the receiving device");
     show("setup",true);
-    PROFILES.forEach((p,i) => el("profile").add(new Option(p.name + " · " + p.fps + " fps",i)));
+    PROFILES.map((p,i) => ({...p,i})).sort((a,b) => a.bits - b.bits || a.grid - b.grid || a.fps - b.fps)
+      .forEach(p => el("profile").add(new Option(p.name + " · " + p.fps + " fps",p.i)));
     el("payload").onchange = () => show("file",el("payload").value === "file");
     el("copy").onclick = async () => {
       try {
@@ -130,7 +136,7 @@ document.addEventListener("visibilitychange", () => {
 });
 el("report").onclick = () => {
   const report = {
-    version:1, profiles:PROFILES, displayPixels:display.width, calibration:sweep?.history || [],
+    version:2, acquisition:"monochrome-rings", selection:el("profile").value, profiles:PROFILES, displayPixels:display.width, cameraSize, calibration:sweep?.history || [],
     changes:switches, observations, result:result || {verified:false},
   };
   const a = document.createElement("a");
@@ -152,7 +158,7 @@ function table() {
     meter.value = rate / top;
     const value = document.createElement("strong");
     value.textContent = speed(rate);
-    row.append(PROFILES[index].name,meter,value);
+    row.append(PROFILES[index].name + " · " + PROFILES[index].fps,meter,value);
     rows.push(row);
   }
   el("rows").replaceChildren(...rows);
@@ -188,8 +194,9 @@ async function startScreen() {
   } catch (e) { return end("Couldn’t prepare file",e.message); }
   if (ended) return;
   const fixed = el("profile").value;
-  if (fixed === "auto") {
-    sweep = new Sweep(side);
+  if (["auto","all","luma"].includes(fixed)) {
+    const allowed = PROFILES.flatMap((p,i) => p.bits === 1 || (fixed === "luma" && p.gray) || fixed === "all" ? [i] : []);
+    sweep = new Sweep(side,allowed);
     switchMode("probe",sweep.queue.shift());
   } else switchMode("data",Number(fixed));
   requestAnimationFrame(render);
@@ -254,6 +261,7 @@ function feedback(msg) {
   }
   if (msg.type !== "stats" || msg.epoch !== epoch) return;
   lastFeedback = clock();
+  cameraSize = [msg.width,msg.height];
   metrics(msg);
   if (mode.phase === "probe") {
     const finished = sweep.history.length;
@@ -264,13 +272,13 @@ function feedback(msg) {
     if (sweep.queue.length) return switchMode("probe",sweep.queue.shift());
     const ranked = sweep.ranked();
     if (!ranked.length) return end("No reliable signal","Fill the view with the square, reduce reflections and try again.");
-    adaptive = new Adapt(ranked);
+    adaptive = new Adaptive(ranked, sweep.eligible);
     progress(0);
     return switchMode("data",adaptive.current);
   }
   if (observations.length < 16000) {
     const {run:ignored,...stats} = msg;
-    observations.push({...stats,profile:mode.profile,displayed:frame,acknowledgedBytes:sender.delivered});
+    observations.push({...stats,profile:mode.profile,displayed:frame,acknowledgedBytes:sender.delivered,retryMs:Math.round(sender.retryMs)});
   }
   if (msg.ms > 2000 && msg.unique === 0) set("hint","Move closer or tilt the screen away from reflections.");
   if (adaptive?.observe(msg)) switchMode("data",adaptive.current);
@@ -320,7 +328,7 @@ function receiveMode(msg) {
   epoch = msg.epoch;
   run = msg.run;
   stepStart = clock();
-  stats = {type:"stats",run,epoch,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
+  stats = {type:"stats",run,epoch,width:video.videoWidth,height:video.videoHeight,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
   seen = new Set();
   if (mode.phase === "data" && !receiver) {
     receiver = new Receiver();

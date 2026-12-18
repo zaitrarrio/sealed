@@ -19,6 +19,30 @@ function palette(bits) {
 }
 const palettes = [null, palette(1), palette(2), palette(3)];
 
+// Four-level luminance uses the 36 spare cells in a 22×22 interior for
+// two copies of each midtone. Opposite corners average out illumination
+// gradients. Negative indices identify pilots, others are dibit offsets.
+const grayLevels = [LOW, 88, 167, HIGH];
+const grayPalette = new Uint32Array(Uint8Array.from(
+  grayLevels.flatMap(value => [value,value,value,255])).buffer);
+const grayCells = new Int16Array(24*24);
+const grayData = [], grayPilots = [[],[],[],[]];
+for (let y=0; y<24; y++) for (let x=0; x<24; x++) {
+  const i = y*24+x;
+  if (x===0 || x===23 || y===0 || y===23) {
+    const edge = y===0 || y===23 ? x : y;
+    if (edge>=2 && edge<22) grayPilots[edge & 2 ? 3 : 0].push(i);
+  } else if (((x>=3 && x<=5) || (x>=18 && x<=20)) &&
+             ((y>=3 && y<=5) || (y>=18 && y<=20))) {
+    const level = (x<12)===(y<12) ? 1 : 2;
+    grayCells[i] = -level;
+    grayPilots[level].push(i);
+  } else {
+    grayCells[i] = grayData.length;
+    grayData.push(i);
+  }
+}
+
 // Reuse one raster per display. Integer edges avoid antialiasing. Expand each
 // module row once and replicate whole scanlines, avoiding a draw call per bit.
 const rasters = new WeakMap();
@@ -36,9 +60,9 @@ function raster(ctx, size, side) {
   return r;
 }
 
-export function paint(ctx, size, { grid, bits }, words) {
+export function paint(ctx, size, { grid, bits, gray = false }, words) {
   const n = CELLS[bits], side = n * grid, mask = (1 << bits) - 1;
-  const colors = palettes[bits];
+  const colors = gray ? grayPalette : palettes[bits];
   const {image, at, edge, width, pixels} = raster(ctx, size, side);
   for (let y = 0; y < side; y++) {
     const row = y % n, base = edge[y] * width;
@@ -52,8 +76,16 @@ export function paint(ctx, size, { grid, bits }, words) {
         // The same BBWW pattern on opposite edges produces 2x2 pilots
         // between tiles. Unused tail cells are also neutral pilots.
         let code;
-        if (border || x === 0 || x === n - 1 || bit >= WORD * 8) {
+        if (border || x === 0 || x === n - 1 || (!gray && bit >= WORD * 8)) {
           code = (border ? x : row) & 2 ? mask : 0;
+        } else if (gray) {
+          const k = grayCells[row*24+x];
+          // Adjacent levels differ by a single bit (reflected Gray code).
+          if (k < 0) code = -k;
+          else {
+            const pair = (word[k >>> 2] >>> (6 - 2*(k & 3))) & 3;
+            code = pair ^ (pair >>> 1);
+          }
         } else {
           const j = bit >>> 3;
           code = ((word[j] << 8 | word[j + 1]) >>> (16 - bits - (bit & 7))) & mask;
@@ -150,7 +182,73 @@ function around(plane, i, stride) {
   return 0.25 * (plane[i-3] + plane[i+3] + plane[i-stride] + plane[i+stride]);
 }
 
-function readTile(rgba, w, h, H, u, v, step, n, bits, rgb, levels, confidence, plane) {
+// Luminance-only path. Reuse the RGB scratch space for one luma plane,
+// one four-neighbour average and eight pilot means. The measured levels
+// need no assumed camera gamma. Black/white references still drive lock.
+const grayWeights = [0,0.12,0.25,0.38,0.48,0.54,0.60];
+function readGray(plane, confidence) {
+  const side = 24, cells = side*side, refs = 2*cells;
+  for (let i=0; i<cells; i++) {
+    const p = i*3;
+    plane[i] = (plane[p] + 2*plane[p+1] + plane[p+2])*0.25;
+  }
+  for (let i=0; i<cells; i++) {
+    const left = i%side ? i-1 : i, right = i%side===side-1 ? i : i+1;
+    const up = i<side ? i : i-side, down = i>=cells-side ? i : i+side;
+    plane[cells+i] = (plane[left]+plane[right]+plane[up]+plane[down])*0.25;
+  }
+  for (let p=0; p<4; p++) {
+    let value=0, neighbor=0;
+    const pilots = grayPilots[p];
+    for (const i of pilots) {
+      value += plane[i];
+      neighbor += plane[cells+i];
+    }
+    plane[refs+p] = value/pilots.length;
+    plane[refs+p+4] = neighbor/pilots.length;
+  }
+  // Try a bounded set of inverse blur filters. Use one sample per byte to
+  // minimize the distance to its closest filtered pilot. The square-root
+  // weight balances residual spread against noise amplification.
+  let best=Infinity, amount=0, low=0, mid=0, high=0, inv0=0, inv1=0, inv2=0;
+  for (const weight of grayWeights) {
+    const a = plane[refs]   - weight*plane[refs+4];
+    const b = plane[refs+1] - weight*plane[refs+5];
+    const c = plane[refs+2] - weight*plane[refs+6];
+    const d = plane[refs+3] - weight*plane[refs+7];
+    if (Math.min(b-a,c-b,d-c) < 0.06) continue;
+    const t0=(a+b)/2, t1=(b+c)/2, t2=(c+d)/2;
+    let error = 0;
+    for (let j=0; j<grayData.length; j+=4) {
+      const i = grayData[j];
+      const value = plane[i] - weight*plane[cells+i];
+      const target = value<t0 ? a : value<t1 ? b : value<t2 ? c : d;
+      error += Math.abs(value-target);
+    }
+    error *= Math.sqrt(1-weight)/(d-a);
+    if (error < best) {
+      best=error; amount=weight;
+      low=t0; mid=t1; high=t2;
+      inv0=2/(b-a); inv1=2/(c-b); inv2=2/(d-c);
+    }
+    if (error < 0.05) break;
+  }
+  if (!Number.isFinite(best)) return null;
+  const word = new Uint8Array(WORD);
+  confidence.fill(1);
+  for (let k=0; k<grayData.length; k++) {
+    const i = grayData[k], j = k >>> 2;
+    const value = plane[i] - amount*plane[cells+i];
+    const code = value < low ? 0 : value < mid ? 1 : value < high ? 3 : 2;
+    word[j] |= code << (6 - 2*(k & 3));
+    const reliability = Math.min(Math.abs(value-low)*inv0,
+      Math.abs(value-mid)*inv1, Math.abs(value-high)*inv2);
+    confidence[j] = Math.min(confidence[j],reliability);
+  }
+  return {word,erasures:weakest(confidence)};
+}
+
+function readTile(rgba, w, h, H, u, v, step, n, bits, rgb, levels, confidence, plane, gray, gain) {
   for (let pass = 0; pass < 2; pass++) {
     if (!calibrate(rgba, w, h, H, u, v, step, n, rgb, levels, pass)) return null;
     u -= step * levels[6];
@@ -168,6 +266,7 @@ function readTile(rgba, w, h, H, u, v, step, n, bits, rgb, levels, confidence, p
       plane[i+2] = (rgb[2] - levels[2])*levels[5];
     }
   }
+  if (gray) return readGray(plane,confidence);
   const word = new Uint8Array(WORD);
   confidence.fill(1);
   let pending = 0, available = 0, j = 0;
@@ -193,7 +292,13 @@ function readTile(rgba, w, h, H, u, v, step, n, bits, rgb, levels, confidence, p
       }
       let code, reliability;
       if (bits === 1) {
-        const mono = (r+2*g+b)*0.25;
+        let mono = (r+2*g+b)*0.25;
+        // Compensate for light spilled from surrounding cells. Restrict the
+        // correction to low-margin decisions, preserving high-confidence bits.
+        if (gain && Math.abs(mono) < 0.55) {
+          const surround = (around(plane,p,stride) + 2*around(plane,p+1,stride) + around(plane,p+2,stride))*0.25;
+          mono -= gain * Math.max(-1, Math.min(1, surround));
+        }
         code = mono > 0 ? 1 : 0;
         reliability = Math.abs(mono);
       } else if (bits === 2) {
@@ -218,7 +323,7 @@ function readTile(rgba, w, h, H, u, v, step, n, bits, rgb, levels, confidence, p
   return null;
 }
 
-export function read(rgba, width, height, H, { grid, bits }) {
+export function read(rgba, width, height, H, { grid, bits, gray = false, gain = 0.4 }) {
   const n = CELLS[bits], step = ACTIVE / (n * grid);
   const rgb = new Float64Array(3), levels = new Float64Array(8);
   const confidence = new Float32Array(WORD);
@@ -227,7 +332,7 @@ export function read(rgba, width, height, H, { grid, bits }) {
   for (let i = 0; i < out.length; i++) {
     const u = ORIGIN + (n*(i%grid) + 0.5)*step;
     const v = ORIGIN + (n*Math.floor(i/grid) + 0.5)*step;
-    out[i] = readTile(rgba, width, height, H, u, v, step, n, bits, rgb, levels, confidence, plane);
+    out[i] = readTile(rgba, width, height, H, u, v, step, n, bits, rgb, levels, confidence, plane, gray, gain);
   }
   return out;
 }

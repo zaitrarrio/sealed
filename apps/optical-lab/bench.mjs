@@ -36,9 +36,9 @@ const server = createServer(async (req, res) => {
   res.writeHead(404).end();
 });
 
-async function simulate({ frames, height: h, size, cold, createCanvas }) {
+async function simulate({ frames, height: h, size, cold, mono, gain, createCanvas }) {
   const root = createCanvas ? './public/' : '/';
-  const { locate, drawMarkers, createTracker } = await import(root + 'geometry.js');
+  const { locate, drawMarkers, createTracker } = await import(root + 'mono-geometry.js');
   const { paint, read } = await import(root + 'tiles.js');
   const { PROFILES, PAYLOAD: payloadSize, encode, decode } = await import(root + 'protocol.js');
   const w = Math.round(h * 8 / 9) * 2;
@@ -155,7 +155,9 @@ async function simulate({ frames, height: h, size, cold, createCanvas }) {
     { name: 'clutter', blind: true },
   ];
   const rows = [];
-  for (const [index, profile] of PROFILES.entries()) {
+  for (const [index, setting] of PROFILES.entries()) {
+    if (mono && setting.bits !== 1) continue;
+    const profile = {...setting, gain};
     const count = profile.grid**2;
     const length = count*2*frames*payloadSize;
     for (const scene of scenes) {
@@ -218,11 +220,11 @@ async function simulate({ frames, height: h, size, cold, createCanvas }) {
       });
     }
   }
-  return { w, h, display: size, frames, cold, profiles: PROFILES, scenes, rows };
+  return { w, h, display: size, frames, cold, gain, profiles: PROFILES, scenes, rows };
 }
 
 async function benchmark() {
-  const options = { frames, height, size, cold: process.argv.includes('--cold') };
+  const options = { frames, height, size, mono:process.argv.includes('--mono'), gain:number('gain',40,0,80)/100, cold: process.argv.includes('--cold') };
   if (process.argv.includes('--node')) {
     const { createCanvas } = require('@napi-rs/canvas');
     return { engine: 'Node ' + process.version, ...await simulate({ ...options, createCanvas }) };

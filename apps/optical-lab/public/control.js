@@ -14,10 +14,12 @@ export function result(profile, stat) {
 // Probe all viable settings, then repeat the top two in reverse order.
 // Use the poorer repeat to avoid promoting a transient peak.
 export class Sweep {
-  constructor(side) {
+  constructor(side, allowed = PROFILES.map((_,i) => i)) {
     this.queue = PROFILES.flatMap(({ bits, grid }, i) =>
-      side * 0.84 >= [0, 32, 24, 20][bits] * grid * 1.75 ? [i] : []);
+      allowed.includes(i) && side * 0.84 >= [0, 32, 24, 20][bits] * grid * 1.75 ? [i] : []);
     if (!this.queue.length) this.queue.push(0);
+    this.queue.sort((a,b) => PROFILES[a].grid - PROFILES[b].grid || PROFILES[a].fps - PROFILES[b].fps);
+    this.eligible = [...this.queue];
     this.history = [];
     this.recheck = false;
   }
