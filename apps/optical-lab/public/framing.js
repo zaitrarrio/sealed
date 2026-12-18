@@ -4,6 +4,12 @@ import { PROFILES } from "./protocol.js";
 export const SEARCH_MS = 30000;
 export const framingHint = "Move back until the whole white square and all eight circles fit inside the camera view.";
 
+// Budget 1.5 camera pixels per module, allowing for the quiet border.
+function fits(i, span) {
+  const {grid, bits} = PROFILES[i];
+  return i === 0 || !span || span*0.84 >= 1.5*[0,32,24,20][bits]*grid;
+}
+
 // Use the shortest projected edge, not the size of the video or sender canvas.
 // The display feasibility check is still applied independently by Sweep.
 export function projectedSide(H) {
@@ -56,6 +62,20 @@ export class GuidedSweep extends Sweep {
     return "probe";
   }
 
+  // Old results nominate candidates only. A loss of geometry tells us
+  // nothing about the payload. A locked but unreadable repeat disqualifies it.
+  recoveryQueue() {
+    const prior = new Map();
+    for (const batch of this.discarded) for (const row of batch) {
+      const i = row.profile;
+      if (!i || !this.eligible.includes(i) || row.seen < 3 || row.lock < 0.4) continue;
+      if (row.unique < 3) prior.delete(i);
+      else prior.set(i, Math.min(prior.get(i) ?? Infinity, row.bytesPerSecond));
+    }
+    const leaders = [...prior.keys()].sort((a,b) => prior.get(b)-prior.get(a)).slice(0,2);
+    return [...leaders, 0];
+  }
+
   // Start the measured probe in a fresh epoch. Never count the framing
   // packets or waiting time as evidence for or against a particular density.
   observe(s, displayed) {
@@ -68,23 +88,25 @@ export class GuidedSweep extends Sweep {
       });
       if (!ready) return s.ms >= SEARCH_MS ? "timeout" : "wait";
       this.gate = null;
-      this.eligible = this.initial.filter(i => {
-        const p = PROFILES[i];
-        // Keep the baseline even at long range. Explicit comparisons and
-        // fixed settings may still test beyond Auto's sampling budget.
-        return !this.auto || i === 0 || !s.span || s.span*0.84 >= 1.5*32*p.grid;
-      });
-      this.queue = this.eligible.filter(i => !this.auto || !this.eligible.some(j =>
-        PROFILES[i].grid === PROFILES[j].grid && PROFILES[j].fps < PROFILES[i].fps));
-      // If the link keeps moving, verify the robust profile again and
-      // start file delivery there. The live controller can still step up.
-      if (this.searches.length >= 3) this.queue = [0];
+      const recovery = this.discarded.length > 0;
+      this.eligible = this.initial.filter(i => (!this.auto && !recovery) || fits(i,s.span));
+      if (recovery) {
+        // These are already confirmation probes. Do not schedule a second
+        // full comparison or another pass over the same candidates.
+        this.recheck = true;
+        this.queue = this.recoveryQueue();
+        this.searches.at(-1).retest = [...this.queue];
+      } else {
+        // At 8×8, camera/display cadence can matter more than density.
+        this.queue = this.eligible.filter(i => !this.auto || PROFILES[i].grid === 8 ||
+          !this.eligible.some(j => PROFILES[i].grid === PROFILES[j].grid && PROFILES[j].fps < PROFILES[i].fps));
+      }
       this.current = this.queue.shift();
       return "probe";
     }
 
     const enough = s.seen >= 3 && s.locked >= s.seen*0.4 && s.unique >= 3;
-    const duration = this.auto ? (this.recheck ? 950 : 700) : 1600;
+    const duration = this.discarded.length ? 950 : this.auto ? (this.recheck ? 950 : 700) : 1600;
     if (s.ms < duration || (!enough && s.ms < 1600)) return "wait";
 
     // A missed lock invalidates this comparison. Return to wide tiles
@@ -94,7 +116,16 @@ export class GuidedSweep extends Sweep {
     this.report(this.current, s);
     Object.assign(this.history.at(-1), {displayUpdates:displayed, span:s.span, rings:s.rings});
     if (lost || (this.current === 0 && !enough) || (!this.queue.length && !this.ranked().length)) {
-      if (this.searches.length >= 3) return "unstable";
+      if (this.searches.length >= 3) {
+        if (this.current === 0) return "unstable";
+        // Final recovery lost the target again. Give the baseline its
+        // own fresh epoch and discard every score from the broken pass.
+        this.discarded.push(this.history);
+        this.history = [];
+        this.queue = [];
+        this.current = 0;
+        return "probe";
+      }
       this.discarded.push(this.history);
       this.history = [];
       this.finalists = undefined;

@@ -11,11 +11,12 @@
 <body>
 <header>
   <a href="/" aria-label="New session"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="3"><path d="M3 13V3h10m10 0h10v10m0 10v10H23m-10 0H3V23"/><path d="M11 11h14v14H11z" fill="currentColor"/></svg>Sealed</a>
-  <span class="tag">Optical lab · v3</span><span id="connection">Connecting</span>
+  <span class="tag">Optical lab · v4</span><span id="connection">Connecting</span>
 </header>
 <main>
   <section id="stage">
     <canvas hidden id="qr" aria-label="Scan with the receiving phone"></canvas>
+    <canvas hidden id="guide" aria-label="Stationary framing target"></canvas>
     <canvas hidden id="target" aria-label="Optical data transmission"></canvas>
     <div hidden id="view"><video id="video" muted playsinline></video><canvas id="overlay"></canvas></div>
     <div id="waiting"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="3"><circle cx="60" cy="60" r="46"/><circle cx="60" cy="60" r="33"/><circle cx="60" cy="60" r="9" fill="currentColor"/></svg></div>
@@ -38,10 +39,11 @@
       <input id="file" type="file" hidden>
       <div class="pick">
         <label for="profile">Mode</label>
-        <select id="profile"><option value="auto">Auto · black &amp; white</option><option value="quick">Quick · black &amp; white</option><option value="luma">Compare grayscale</option><option value="all">Compare all · incl. color</option></select>
+        <select id="profile"><option value="fast">Fast · black &amp; white</option><option value="auto">Auto · black &amp; white</option><option value="quick">Quick · black &amp; white</option><option value="luma">Compare grayscale</option><option value="all">Compare all · incl. color</option></select>
       </div>
       <button id="start" disabled>Start transfer</button>
-      <p class="small">Auto waits for the camera to read the square. Rapid patterns appear during transfer. Avoid this test if you’re sensitive to flashing light.</p>
+      <p class="small" id="description">Fast checks framing, then tunes black-and-white patterns while sending the file.</p>
+      <p class="small">Rapid patterns appear during transfer. Avoid this test if you’re sensitive to flashing light.</p>
       <button id="copy" class="text">Copy private camera link</button>
     </div>
     <div id="receive" hidden>
@@ -49,8 +51,9 @@
         <select id="resolution"><option value="1080">HD · 1080p</option><option value="2160">4K if available</option><option value="720">Light · 720p</option></select>
       </div>
       <button id="enable">Start camera</button>
-      <p class="small">Your camera frames stay on this device. Keep the entire square in view, in any orientation.</p>
+      <p class="small">Zoom, focus and exposure adjust automatically where supported. The browser may ask for zoom access. Camera images stay on this device.</p>
     </div>
+    <p id="optics" class="small" hidden></p>
     <div id="live" hidden>
       <div id="progress-label"><span id="mode"></span><b id="percent"></b></div>
       <progress id="progress" max="1" value="0"></progress>
@@ -68,7 +71,7 @@
       <div id="rows"></div>
       <button id="report" class="text">Save measurements · JSON</button>
     </div>
-    <p id="privacy" class="small">Keep the QR private. It contains the file key. The file travels through the screen. Cloudflare relays timing, profile settings and packet acknowledgments.</p>
+    <p id="privacy" class="small">Keep the QR private. It contains the file key. The file travels through the screen. Cloudflare relays timing, camera settings, mode selections and packet acknowledgments.</p>
   </aside>
 </main>
 </body>

@@ -3,6 +3,8 @@ import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal
 import { drawMarkers } from "./mono-geometry.js";
 import { paint } from "./tiles.js";
 import { GuidedSweep, projectedSide, framingHint } from "./framing.js";
+import { AutoCamera, captureOptions } from "./camera.js";
+import { FastStart } from "./fast.js";
 import { Sweep, rate } from "./control.js";
 import { Adaptive, quickStart } from "./adaptive.js";
 
@@ -20,7 +22,7 @@ const status = (step, title, hint) => {
   set("hint", hint);
 };
 function stage(id, caption = "") {
-  for (const name of ["qr", "target", "waiting", "view"]) show(name, id === name);
+  for (const name of ["qr", "guide", "target", "waiting", "view"]) show(name, id === name);
   show("caption", !!caption);
   set("caption", caption);
 }
@@ -36,8 +38,9 @@ function metrics(s) {
 
 let socket, pair, online = false, ready = false, ended = false, active = false;
 let stream, worker, wake, mode, run, epoch = 0, started, stepStart, lastFeedback;
-let sweep, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
-let observations = [], result, cameraSize;
+let sweep, fast, readyAt, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
+let observations = [], result, cameraSize, optics;
+const cameraControls = [];
 let paintTimer, animation, late = 0, dataFrames = 0;
 const post = data => {
   if (socket?.readyState === 1) socket.send(JSON.stringify(data));
@@ -50,6 +53,7 @@ async function keepAwake() {
   } catch { /* background tabs and some phones don't expose wake locks */ }
 }
 function stopHardware() {
+  optics?.stop();
   stream?.getTracks().forEach(track => track.stop());
   video.srcObject = null;
   worker?.terminate();
@@ -67,6 +71,7 @@ function end(title, hint, success = false) {
   document.body.classList.remove("sending");
   for (const id of ["setup","receive","stop"]) show(id, false);
   show("restart",true);
+  show("optics",false);
   stage("waiting", success ? "Verified · AES-GCM" : "Session ended");
   status(success ? "COMPLETE" : "SESSION CLOSED", title, hint);
   el("connection").classList.remove("on");
@@ -78,14 +83,37 @@ function end(title, hint, success = false) {
   }
 }
 
+// Show a steady target of the same size as the transmitter while the phone
+// is being positioned. No probe packets or file data until Start transfer.
+function guide() {
+  stage("guide");
+  document.body.classList.add("sending");
+  const canvas = el("guide");
+  const size = canvas.width = canvas.height = Math.min(2400, Math.round(el("stage").clientWidth * devicePixelRatio));
+  const g = canvas.getContext("2d",{alpha:false});
+  g.fillStyle = "white";
+  g.fillRect(0,0,size,size);
+  drawMarkers(g,size);
+  g.fillStyle = "#888";
+  g.fillRect(size*0.08,size*0.08,size*0.84,size*0.84);
+}
+
 function reflectPair() {
   el("connection").classList.toggle("on",online);
   set("connection", online ? "Paired" : pair.camera ? "Waiting for screen" : "Waiting for camera");
   el("start").disabled = !ready || !online;
   el("enable").disabled = !online;
   if (!pair.camera && !active) {
-    status("01 / SCREEN",ready ? "Ready to send" : "Pair a camera",
-      ready ? "The square will grow when you start. Leave space around all eight circles." :
+    if (ready && online) {
+      readyAt ??= clock();
+      guide();
+    } else {
+      readyAt = undefined;
+      document.body.classList.remove("sending");
+      stage("qr","Scan on the receiving device");
+    }
+    status("01 / SCREEN",ready ? "Align the camera" : "Pair a camera",
+      ready ? "Fit the eight circles in the phone preview. Look for a green outline, then start." :
       online ? "Tap Start camera on the receiving device." : "Scan this code with the receiving phone. Open the link and allow camera access.");
   }
 }
@@ -95,7 +123,7 @@ async function init() {
     status("02 / RECEIVER","Use this camera","Point the camera at the screen. The sender starts the test.");
     show("receive",true);
     stage("waiting","Waiting for permission");
-    set("privacy","Only control messages and packet numbers return to the screen. Stop closes the camera.");
+    set("privacy","Camera settings, timing and packet numbers return to the screen. Images stay here. Stop closes the camera.");
     el("enable").onclick = startCamera;
   } else {
     drawCode(el("qr"),pair.link);
@@ -103,6 +131,16 @@ async function init() {
     show("setup",true);
     PROFILES.map((p,i) => ({...p,i})).sort((a,b) => a.bits - b.bits || a.grid - b.grid || a.fps - b.fps)
       .forEach(p => el("profile").add(new Option(p.name + " · " + p.fps + " fps",p.i)));
+    el("profile").onchange = () => {
+      const descriptions = {
+        fast:"Fast checks framing, then tunes black-and-white patterns while sending the file.",
+        auto:"Auto compares black-and-white patterns before sending. Allow extra setup time.",
+        quick:"Quick starts immediately at up to 20 fps without waiting for camera lock.",
+        all:"Research mode. Comparing every family can take a minute or longer before the file starts.",
+        luma:"Research mode. Compares binary and grayscale patterns before sending.",
+      };
+      set("description", descriptions[el("profile").value] || "Fixed settings skip tuning. Keep the square in view.");
+    };
     el("payload").onchange = () => show("file",el("payload").value === "file");
     el("copy").onclick = async () => {
       try {
@@ -117,6 +155,10 @@ async function init() {
   socket.onmessage = event => {
     if (ended) return;
     const msg = JSON.parse(event.data);
+    if (msg.type === "optics" && !pair.camera) {
+      if (cameraControls.length < 64) cameraControls.push({...msg,atMs:started ? Math.round(clock()-started) : null});
+      return;
+    }
     if (msg.type === "peer") {
       if (!msg.online && (active || stream)) return end("Peer disconnected","Start a new session to reconnect.");
       online = msg.online;
@@ -140,7 +182,8 @@ document.addEventListener("visibilitychange", () => {
 });
 el("report").onclick = () => {
   const report = {
-    version:3, framing:sweep?.searches, interrupted:sweep?.discarded, acquisition:"monochrome-rings", selection:el("profile").value, profiles:PROFILES, displayPixels:display.width, cameraSize, calibration:sweep?.history || [],
+    version:4, cameraControls, alignmentMs:readyAt == null ? undefined : Math.round(started-readyAt),
+    framing:fast?.searches ?? sweep?.searches, interrupted:sweep?.discarded, acquisition:"monochrome-rings", selection:el("profile").value, profiles:PROFILES, displayPixels:display.width, cameraSize, calibration:sweep?.history || [],
     changes:switches, observations, result:result || {verified:false},
   };
   const a = document.createElement("a");
@@ -202,6 +245,10 @@ async function startScreen() {
     sender = new Sender(run, await seal(pair.key,run,testFile));
   } catch (e) { return end("Couldn’t prepare file",e.message); }
   if (ended) return;
+  if (fixed === "fast") {
+    fast = new FastStart(side);
+    return switchMode("probe",0);
+  }
   if (fixed === "quick") {
     adaptive = quickStart(new Sweep(side).eligible);
     return switchMode("data",adaptive.current);
@@ -221,7 +268,7 @@ function switchMode(phase,profile) {
     sentAt ??= stepStart;
     switches.push({atMs:Math.round(stepStart-started),profile});
     status("03 / TRANSFER","Sending file","Missing packets move to new positions. Keep both pages visible.");
-  } else if (sweep.gate) {
+  } else if (fast || sweep.gate) {
     status("02 / FRAMING","Fit the square",framingHint);
     progress(0);
     show("results", false);
@@ -276,14 +323,15 @@ function feedback(msg) {
   if (!mode || msg.run !== run) return;
   if (msg.type === "done" && mode.phase === "data") {
     if (!msg.ok) return end("Verification failed","The camera rejected the file. Start a new session.");
-    const elapsed = clock() - sentAt;
-    result = {verified:true, dataFrames, deadlinePaints:late, fileBytes:testFile.size, transferMs:elapsed, overallMs:clock()-started,
+    const now = clock(), elapsed = now - sentAt;
+    result = {verified:true, dataFrames, deadlinePaints:late, fileBytes:testFile.size, transferMs:elapsed, setupMs:sentAt-started, overallMs:now-started,
+      overallBytesPerSecond:testFile.size*1000/(now-started),
       bytesPerSecond:testFile.size*1000/elapsed};
     set("speed", speed(result.bytesPerSecond));
     set("rate-label","Verified KiB/s");
     if (!sweep) {
       show("results",true);
-      el("results").querySelector("h2").textContent = adaptive ? "Quick · black & white" : "Fixed mode";
+      el("results").querySelector("h2").textContent = fast ? "Fast · black & white" : adaptive ? "Quick · black & white" : "Fixed mode";
     }
     return end("File verified", "The receiver authenticated the file in " + (elapsed/1000).toFixed(2) +
       " s of transfer time. Total " + (result.overallMs/1000).toFixed(2) + " s including setup and tuning.",true);
@@ -302,8 +350,8 @@ function feedback(msg) {
   cameraSize = [msg.width,msg.height];
   metrics(msg);
   if (mode.phase === "probe") {
-    const framing = !!sweep.gate;
-    const action = sweep.observe(msg,frame);
+    const framing = !!(fast || sweep.gate);
+    const action = (fast || sweep).observe(msg,frame);
     if (action === "timeout" || action === "unstable") {
       if (!msg.seen) return end("No camera frames","Check camera access or try the 720p camera option.");
       if (!msg.locked) return end("Square not found",framingHint);
@@ -319,6 +367,11 @@ function feedback(msg) {
         progress((done+Math.min(1,msg.ms/1600))/(done+sweep.queue.length+1+(sweep.recheck ? 0 : 2)));
       }
       return;
+    }
+    if (fast) {
+      adaptive = fast.adaptive;
+      progress(0);
+      return switchMode("data",adaptive.current);
     }
     if (!sweep.gate && sweep.history.length) table();
     if (action === "probe") return switchMode("probe",sweep.current);
@@ -348,14 +401,33 @@ async function startCamera() {
   el("enable").disabled = true;
   try {
     const height = Number(el("resolution").value);
-    stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{
-      facingMode:{ideal:"environment"},width:{ideal:Math.round(height*16/9)},height:{ideal:height},frameRate:{ideal:60},
-    }});
+    const devices = navigator.mediaDevices;
+    const zoom = devices.getSupportedConstraints?.().zoom === true;
+    try {
+      stream = await devices.getUserMedia(captureOptions(height,zoom));
+    } catch (err) {
+      // A track may be usable even when this camera has no zoom.
+      if (!zoom || !["NotFoundError","OverconstrainedError","TypeError","NotSupportedError"].includes(err.name)) throw err;
+      stream = await devices.getUserMedia(captureOptions(height,false));
+    }
     if (ended) return stopHardware();
     video.srcObject = stream;
     await video.play();
     if (ended) return;
-    stream.getVideoTracks()[0].onended = () => end("Camera stopped","Check camera permissions and pair again.");
+    const track = stream.getVideoTracks()[0];
+    track.onended = () => end("Camera stopped","Check camera permissions and pair again.");
+    optics = new AutoCamera(track, actual => {
+      if (ended) return;
+      post(actual);
+      const parts = [];
+      if (Number.isFinite(actual.zoom)) parts.push("Zoom " + actual.zoom.toFixed(2) + "×");
+      if (actual.focusMode === "continuous") parts.push("Autofocus");
+      if (actual.exposureMode === "continuous") parts.push("Auto exposure");
+      set("optics",parts.join(" · ") || "Using device camera defaults");
+      show("optics",true);
+    });
+    await optics.start();
+    if (ended) return;
     keepAwake();
     worker = new Worker("./decode-worker.js",{type:"module"});
     worker.onmessage = ({data}) => captured(data);
@@ -363,7 +435,7 @@ async function startCamera() {
     show("receive",false);
     show("stop",true);
     stage("view");
-    status("02 / CAMERA","Camera ready","Start on the other screen. The square will grow. Leave space around all eight circles.");
+    status("02 / CAMERA","Camera ready","Fit the white square inside the guide, then start on the other screen.");
     post({type:"ready"});
     schedule();
   } catch (e) {
@@ -384,6 +456,7 @@ function receiveMode(msg) {
   stats = {type:"stats",run,epoch,rings:0,span:0,width:video.videoWidth,height:video.videoHeight,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
   seen = new Set();
   if (mode.phase === "data" && !receiver) {
+    optics?.report();
     receiver = new Receiver();
     sentAt = lastProgress = stepStart;
   }
@@ -400,12 +473,13 @@ function schedule() {
 async function capture() {
   if (ended) return;
   schedule();
-  if (!mode || verifying || video.readyState < 2 || (!video.requestVideoFrameCallback && video.currentTime === lastTime)) return;
+  if (verifying || video.readyState < 2 || (!video.requestVideoFrameCallback && video.currentTime === lastTime)) return;
   lastTime = video.currentTime;
-  if (inFlight) { stats.dropped++; return; }
+  if (inFlight) { if (stats) stats.dropped++; return; }
   inFlight = true;
   const width = video.videoWidth, height = video.videoHeight;
-  const params = {...mode,width,height};
+  const params = mode ? {...mode,width,height} : {phase:"align",epoch:-1,run:-1,width,height};
+  params.meter = !!(optics?.actual.available & 16);
   try {
     if (useBitmap) {
       const bitmap = await createImageBitmap(video);
@@ -468,7 +542,19 @@ function captured(data) {
     else end("Decode failed","Try lower camera resolution.");
     return;
   }
+  if (data.epoch === -1 && !mode) {
+    optics?.observe(data,"align",0);
+    outline(data);
+    const aligned = !!data.H;
+    if (el("hint").dataset.aligned !== String(aligned)) {
+      el("hint").dataset.aligned = String(aligned);
+      set("hint", aligned ? "Square in view. Hold still and start on the sending screen." :
+        "Fit all eight circles inside the dashed guide. Move back if any are cut off.");
+    }
+    return;
+  }
   if (data.epoch !== epoch || data.run !== run) return;
+  optics?.observe(data,mode.phase,PROFILES[mode.profile].grid**2);
   stats.seen++;
   stats.decodeUs += data.us;
   stats.washed += data.washed;
@@ -506,6 +592,7 @@ async function verify() {
     show("download",true);
     set("speed",speed(file.size * 1000/(clock()-sentAt)));
     set("rate-label","Verified KiB/s");
+    optics?.report();
     post({type:"done",run,ok:true});
     end("File verified",file.name + " · " + file.size.toLocaleString() + " bytes. Camera off.",true);
   } catch {

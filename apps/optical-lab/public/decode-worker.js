@@ -1,4 +1,4 @@
-import { createTracker } from "./mono-geometry.js";
+import { createTracker, ringLevels } from "./mono-geometry.js";
 import { read } from "./tiles.js";
 import { decode, PROFILES, probeBytes, MAX_WIRE } from "./protocol.js";
 
@@ -21,7 +21,7 @@ self.onmessage = ({data}) => {
     const H = locate(rgba, width, height, diagnostic);
     const packets = [];
     let washed = 0;
-    if (H) {
+    if (H && phase !== "align") {
       // The probe epoch is also in the light. A stale display update must
       // not inflate a new setting's score, even with identical geometry.
       const tag = phase === "probe" ? (run ^ epoch) >>> 0 : run;
@@ -37,7 +37,8 @@ self.onmessage = ({data}) => {
         } else packets.push(packet);
       }
     }
-    postMessage({ run, epoch, H, rings:diagnostic.rings, width, height, washed, packets, us: Math.round((performance.now() - start)*1000) });
+    const levels = H && data.meter ? ringLevels(H,rgba,width,height) : null;
+    postMessage({ run, epoch, levels, H:diagnostic.relaxed && !packets.length ? null : H, rings:diagnostic.rings, width, height, washed, packets, us: Math.round((performance.now() - start)*1000) });
   } catch {
     postMessage({ error: true, bitmap: !!bitmap });
   } finally {

@@ -110,6 +110,45 @@ test("all supported control shapes reach the opposite peer only", async t => {
   assert.deepEqual(c.sent, fromScreen);
 });
 
+test("camera can report supported optics and adjustments without a run", async t => {
+  const r = room(t);
+  const s = await r.join("screen");
+  const c = await r.join("camera");
+  s.sent.length = 0;
+  const messages = [
+    { type:"optics", available:0 },
+    { type:"optics", available:63, zoom:1.2, focusDistance:0.6, exposureTime:500,
+      exposureCompensation:-0.5, focusMode:"manual", exposureMode:"continuous" },
+    { type:"optics", available:7, zoom:0, focusDistance:0, exposureTime:0 },
+    { type:"optics", available:60, focusMode:"single-shot", exposureMode:"none", exposureCompensation:1e12 },
+  ];
+  for (const msg of messages) r.send(c, msg);
+  assert.deepEqual(s.sent,messages);
+  r.send(s,messages[1]);
+  assert.equal(s.code,4008);
+  assert.ok(c.sent.every(msg => msg.type === "peer"));
+});
+
+test("optics rejects unknown fields, device IDs, malformed controls and numeric overflow", async t => {
+  const r = room(t);
+  const s = await r.join("screen");
+  for (const patch of [
+    { available:undefined }, { available:-1 }, { available:64 }, { available:1.5 }, { available:"1" },
+    { run:1 }, { deviceId:"secret" }, { groupId:"private" }, { label:"camera" }, { ignored:1 },
+    { focusMode:["manual"] }, { exposureMode:"auto" }, { zoom:{min:1} }, { zoom:"1" },
+    { exposureCompensation:null }, { exposureCompensation:-1e13 }, { focusDistance:-1 },
+    { zoom:-0.1 }, { exposureTime:-1 }, { exposureTime:1e13 },
+  ]) {
+    const c = await r.join("camera");
+    r.send(c,{ type:"optics", available:1, ...patch });
+    assert.equal(c.code,4008);
+  }
+  const c = await r.join("camera");
+  new PairRoom(r.state).webSocketMessage(c,'{"type":"optics","available":1,"zoom":1e999}');
+  assert.equal(c.code,4008);
+  assert.ok(s.sent.every(msg => msg.type === "peer"));
+});
+
 test("rejects arbitrary data, role confusion, unknown fields, invalid values, binary and oversized messages", async t => {
   const r = room(t);
   const s = await r.join("screen");

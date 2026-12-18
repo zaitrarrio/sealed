@@ -132,31 +132,48 @@ for (let bits = 0; bits < 256; bits++) {
   }
 }
 
-function polish(H, points, rgba, w, minimum) {
+function polish(H, points, rgba, w, minimum, tolerance = 0.9) {
   const refined = points.map(p => refine(H, p, rgba, w, marks)).filter(Boolean);
   if (refined.length < minimum) return null;
   const pose = fit(refined, marks);
   if (!pose) return null;
   for (const p of refined) {
     const [x, y] = project(pose, ...marks[p.id]);
-    if (!(Math.hypot(x - p.x, y - p.y) < 0.9)) return null;
+    if (!(Math.hypot(x - p.x, y - p.y) < tolerance)) return null;
   }
   return pose;
 }
 
 export function locate(rgba, w, h, diagnostic) {
+  if (diagnostic) diagnostic.relaxed = false;
   if (w < 48 || h < 48 || rgba.length !== w*h*4) return null;
   const points = findRings(rgba, w, h);
   if (diagnostic) diagnostic.rings = points.length;
+  let full;
   // If clutter resembles a ring, retry without the weakest candidate.
   for (let n = points.length; n >= 6; n--) {
     const pose = match(points.slice(0, n));
     if (!pose) continue;
+    if (n === 8) full = pose;
     const first = polish(pose.H, pose.tagged, rgba, w, 6);
     const second = first && polish(first, pose.tagged, rgba, w, 6);
     if (second) return second;
   }
-  return null;
+  // Mild lens distortion can push a valid large target just outside the
+  // planar error budget. Only after all strict fits fail, require all eight
+  // independently refined rings and a short edge of at least 750 pixels.
+  if (!full) return null;
+  const corners = [[0,0],[1,0],[1,1],[0,1]].map(([x,y]) => project(full.H,x,y));
+  const side = Math.min(...corners.map(([x,y],i) => {
+    const [u,v] = corners[(i+1)%4];
+    return Math.hypot(x-u,y-v);
+  }));
+  if (!(side >= 750)) return null;
+  const tolerance = Math.min(2, side / 450);
+  const first = polish(full.H, full.tagged, rgba, w, 8, tolerance);
+  const pose = first && polish(first, full.tagged, rgba, w, 8, tolerance);
+  if (pose && diagnostic) diagnostic.relaxed = true;
+  return pose;
 }
 
 // Only a verified current-frame fit can propagate. Seven rings include at
@@ -165,6 +182,7 @@ export function createTracker() {
   const all = marks.map((_, id) => ({ id }));
   let last = null;
   return (rgba, w, h, diagnostic) => {
+    if (diagnostic) diagnostic.relaxed = false;
     if (last && rgba.length === w*h*4) {
       const pose = polish(last, all, rgba, w, 7);
       last = pose && polish(pose, all, rgba, w, 7);
@@ -173,4 +191,21 @@ export function createTracker() {
     last = locate(rgba, w, h, diagnostic);
     return last;
   };
+}
+
+// Known dark centers and light annuli are independent of the payload.
+// Ignore isolated reflections by using medians across the eight landmarks.
+export function ringLevels(H,rgba,w,h) {
+  const blacks = [], whites = [];
+  for (const [x,y] of marks) {
+    const center = light(rgba,w,...project(H,x,y));
+    const white = light(rgba,w,...project(H,x+0.017,y));
+    if (Number.isFinite(center) && Number.isFinite(white)) {
+      blacks.push(center);
+      whites.push(white);
+    }
+  }
+  if (blacks.length < 5) return null;
+  const median = values => values.sort((a,b)=>a-b)[values.length >> 1];
+  return {black:median(blacks),white:median(whites)};
 }

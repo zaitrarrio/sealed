@@ -5,6 +5,20 @@ const TTL = 4 * 60 * 60 * 1000;
 const counters = ["width", "height", "run", "epoch", "ms", "seen", "locked", "valid", "unique", "washed", "decodeUs", "dropped"];
 const uint = n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
 
+// Before a transfer starts the camera can report supported controls and
+// actual settings. Never forward arbitrary track settings or device IDs.
+function optics(msg) {
+  if (!uint(msg.available) || msg.available > 63) return false;
+  return Object.entries(msg).every(([key, value]) => {
+    if (key === "type" || key === "available") return true;
+    if (key === "focusMode" || key === "exposureMode")
+      return ["none", "manual", "single-shot", "continuous"].includes(value);
+    if (!Number.isFinite(value) || Math.abs(value) > 1e12) return false;
+    return key === "exposureCompensation" ||
+      (["zoom", "focusDistance", "exposureTime"].includes(key) && value >= 0);
+  });
+}
+
 function allowed(role, msg) {
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return false;
   const count = Object.keys(msg).length;
@@ -15,6 +29,7 @@ function allowed(role, msg) {
   }
   if (role !== "camera") return false;
   if (msg.type === "ready") return count === 1;
+  if (msg.type === "optics") return optics(msg);
   if (!uint(msg.run)) return false;
   if (msg.type === "stats") {
     // Older tabs omit both fields. Do not admit arbitrary telemetry.

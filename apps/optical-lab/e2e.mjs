@@ -2,6 +2,7 @@
 // Chromium still runs the UI, Worker, actual camera pipeline, feedback relay,
 // encryption and download. Only the camera source and clipboard are simulated.
 // LATE=1 adds delayed acquisition. LATE=only runs that regression in isolation.
+// FAST=only checks just the two portrait Fast transfers.
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -27,11 +28,41 @@ function instruments() {
       const target = window.opener?.document.getElementById("target");
       if (!target) throw Error("Missing sender canvas in the opener");
       const canvas = document.createElement("canvas");
-      canvas.width = window.holdTarget ? 1080 : 1280;
-      canvas.height = window.holdTarget ? 1920 : 720;
+      const portrait = window.holdTarget || window.fastCapture;
+      const side = window.fastCapture ? 900 : 620;
+      canvas.width = portrait ? 1080 : 1280;
+      canvas.height = portrait ? 1920 : 720;
       const ctx = canvas.getContext("2d", { alpha: false });
       const stream = canvas.captureStream(30);
       window.sensorTrack = stream.getVideoTracks()[0];
+      if (window.mockOptics) {
+        // Exercise control negotiation on one track. The canvas pixels do
+        // not simulate the optical effects of applying these constraints.
+        const track = window.sensorTrack;
+        const current = {
+          ...track.getSettings(), deviceId:"fixture-device-id", groupId:"fixture-group-id",
+          zoom:1, focusMode:"manual", focusDistance:0.4, exposureMode:"continuous",
+          exposureCompensation:0, exposureTime:500,
+        };
+        const capabilities = {
+          zoom:{min:1,max:3,step:0.1},
+          focusMode:["manual","continuous"], focusDistance:{min:0,max:1,step:0.05},
+          exposureMode:["manual","continuous"], exposureCompensation:{min:-2,max:2,step:0.1},
+          exposureTime:{min:100,max:2000,step:100},
+        };
+        Object.defineProperties(track, {
+          getCapabilities:{ value:() => structuredClone(capabilities) },
+          getSettings:{ value:() => ({...current}) },
+          applyConstraints:{ value:async ({advanced=[], ...base} = {}) => {
+            for (const patch of [base, ...advanced]) {
+              for (const [key,value] of Object.entries(patch)) {
+                if (!Object.hasOwn(capabilities,key)) continue;
+                current[key] = value?.exact ?? value?.ideal ?? value;
+              }
+            }
+          }},
+        });
+      }
       window.renderCount = 0;
       const timer = setInterval(() => {
         if (window.sensorTrack.readyState === "ended") {
@@ -40,7 +71,13 @@ function instruments() {
         }
         ctx.fillStyle = "#293341";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        if (target.hidden || !target.width) return;
+        if (target.hidden || !target.width) {
+          // Before Start, feed only the stationary guide to the phone.
+          const guide = window.opener.document.getElementById("guide");
+          if (window.fastCapture && !window.holdTarget && guide && !guide.hidden)
+            ctx.drawImage(guide,(canvas.width-side)/2,(canvas.height-side)/2,side,side);
+          return;
+        }
         if (window.holdTarget) {
           window.blankSince ??= performance.now();
           return;
@@ -48,7 +85,7 @@ function instruments() {
         ctx.save();
         ctx.translate(canvas.width / 2, canvas.height / 2);
         ctx.rotate(Math.PI / 2);
-        ctx.drawImage(target, -310, -310, 620, 620);
+        ctx.drawImage(target, -side/2, -side/2, side, side);
         if (window.verifyMono && window.renderCount % 10 === 0) {
           const pixels = target.getContext("2d").getImageData(0, 0, target.width, target.height).data;
           for (let i=0; i<pixels.length; i+=4*23) {
@@ -75,11 +112,14 @@ async function save(page, selector) {
 }
 
 async function scenario(name, trial) {
+  const fast = name === "fast" || name === "fastLate";
+  const blankMs = name === "fastLate" ? 4000 : name === "late" ? 14000 : 0;
+  const large = name === "sustained" || name === "fastLate";
   const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, acceptDownloads: true });
   const errors = [];
   const messages = new Map();
-  const heldModes = [], blankStats = [];
-  let holding = name === "late";
+  const modes = [], blankStats = [];
+  let holding = blankMs > 0;
   let screen, camera, report;
   try {
     await context.addInitScript(instruments);
@@ -89,7 +129,7 @@ async function scenario(name, trial) {
         try {
           const { type, phase, profile, seen, locked, valid } = JSON.parse(payload);
           messages.set(type, (messages.get(type) ?? 0) + 1);
-          if (holding && type === "mode") heldModes.push({phase, profile});
+          if (type === "mode") modes.push({phase, profile});
           if (holding && type === "stats") blankStats.push({seen, locked, valid});
         } catch { errors.push("Invalid control"); }
       }));
@@ -97,21 +137,21 @@ async function scenario(name, trial) {
     screen = await context.newPage();
     await screen.goto(origin);
     await screen.locator("#qr").waitFor();
-    const supplied = Buffer.alloc(16387);
+    if (fast) assert.equal(await screen.inputValue("#profile"), "fast", "Expected Fast by default");
+    const supplied = Buffer.alloc(name === "fast" ? 65536 : 16387);
     for (let i = 0; i < supplied.length; i++) supplied[i] = ((i * 319) ^ (i >> 4)) & 255;
-    if (name === "fixed" || name === "gray") {
+    if (name === "fixed" || name === "gray" || name === "fast") {
       await screen.selectOption("#payload", "file");
       await screen.setInputFiles("#file", {
         name: "roundtrip.bin", mimeType: "application/octet-stream", buffer: supplied,
       });
-      await screen.selectOption("#profile", name === "gray" ? "21" : "4");
+      if (!fast) await screen.selectOption("#profile", name === "gray" ? "21" : "4");
     }
 
     if (name === "mono") await screen.selectOption("#profile", "2");
-    if (name === "quick" || name === "sustained") {
-      await screen.selectOption("#profile","quick");
-      if (name === "sustained") await screen.selectOption("#payload","1048576");
-    }
+    if (name === "auto" || name === "late") await screen.selectOption("#profile","auto");
+    if (name === "quick" || name === "sustained") await screen.selectOption("#profile","quick");
+    if (large) await screen.selectOption("#payload","1048576");
     await screen.click("#copy");
     await screen.waitForFunction(() => window.copiedLink?.startsWith(location.origin + "/#"));
     const popup = screen.waitForEvent("popup");
@@ -120,20 +160,32 @@ async function scenario(name, trial) {
     await camera.waitForLoadState("domcontentloaded");
     await camera.evaluate(instruments);
     assert.ok(await camera.evaluate(() => !!window.opener?.document.getElementById("target")), "Sender canvas missing");
-    await camera.evaluate(test => {
-      window.verifyMono = test !== "fixed";
-      window.holdTarget = test === "late";
-    }, name);
+    await camera.evaluate(({ mono, holding, fast, mockOptics }) => {
+      window.verifyMono = mono;
+      window.holdTarget = holding;
+      window.fastCapture = fast;
+      window.mockOptics = mockOptics;
+    }, {mono:name !== "fixed", holding, fast, mockOptics:name === "fast"});
     await camera.click("#enable");
+    if (fast) {
+      await screen.locator("#guide").waitFor({ timeout:8000 });
+      assert.ok(await screen.locator("#target").isHidden(), "Data target visible before start");
+      if (!holding) {
+        assert.equal(await camera.evaluate(() => window.sensorTrack.getSettings().focusMode),
+          "continuous", "Automatic focus must engage before camera readiness");
+        await camera.waitForFunction(() => document.getElementById("hint").dataset.aligned === "true", null, {timeout:8000});
+        assert.ok(!messages.has("ack") && !messages.has("stats"), "Alignment must stay local");
+      }
+      assert.equal(modes.length,0,"No transmission until start");
+    }
     await screen.click("#start", {timeout:8000});
     await screen.locator("#target").waitFor();
     if (holding) {
-      // Fourteen seconds with no screen in the frame cost eight low-density
-      // probes under the previous policy. Verify the real wire commands here.
-      await camera.waitForFunction(() => performance.now() - window.blankSince >= 14000,
-        null, { timeout: 25000 });
-      assert.ok(heldModes.length && heldModes.every(m => m.phase === "probe" && m.profile === 0),
-        "Auto advanced past 2×2 while the screen was out of view");
+      // Verify that a blank stream cannot trigger a density sweep or data.
+      await camera.waitForFunction(ms => performance.now() - window.blankSince >= ms,
+        blankMs, { timeout: blankMs + 11000 });
+      assert.ok(modes.length && modes.every(m => m.phase === "probe" && m.profile === 0),
+        "Advanced past 2×2 while the screen was out of view");
       assert.ok(blankStats.some(s => s.seen >= 3), "Missing blank camera observations");
       assert.ok(blankStats.every(s => s.locked === 0 && s.valid === 0), "False lock during blank capture");
       assert.ok(!messages.has("ack") && !messages.has("done"), "False delivery during blank capture");
@@ -150,6 +202,16 @@ async function scenario(name, trial) {
         null, { timeout: 5000 });
       report = JSON.parse((await save(screen, "#report")).toString());
       assert.equal(report.result.verified, true);
+      assert.ok(!/deviceId|groupId|fixture-device-id|fixture-group-id/.test(JSON.stringify(report)),
+        "Camera identifiers in measurements");
+      if (name === "fast") {
+        const controls = report.cameraControls.at(-1);
+        assert.equal(controls.available,63);
+        assert.equal(controls.zoom,1);
+        assert.equal(controls.focusMode,"continuous");
+        assert.equal(controls.exposureMode,"continuous");
+        assert.equal(controls.exposureCompensation,0);
+      }
       const epochs = new Map();
       for (const r of report.observations) epochs.set(r.epoch,r);
       console.log("Received",JSON.stringify([...epochs.values()].map(r => ({
@@ -178,12 +240,12 @@ async function scenario(name, trial) {
         assert.equal(report.changes[0].profile, name === "gray" ? 21 : 4);
         assert.ok(bytes.equals(supplied), "Recovered file content differs");
       } else {
-        assert.equal(bytes.length, name === "sustained" ? 1048576 : 65536);
+        assert.equal(bytes.length, large ? 1048576 : 65536);
         assert.ok(report.result.overallMs >= report.result.transferMs);
         if (name === "auto" || name === "late") {
           if (name === "late") {
             assert.deepEqual(report.cameraSize, [1080,1920]);
-            assert.equal(report.version,3);
+            assert.ok(report.version >= 4);
             assert.ok(report.framing[0].ready && report.framing[0].ms >= 13000);
             assert.ok(report.framing[0].span > 590 && report.framing[0].span < 650);
             assert.ok(report.calibration.every(m => report.profiles[m.profile].grid <= 10));
@@ -194,6 +256,30 @@ async function scenario(name, trial) {
         } else {
           assert.equal(report.calibration.length, 0);
           if (name === "mono") assert.equal(report.changes[0].profile, 2);
+          if (fast) {
+            if (name === "fast") assert.ok(bytes.equals(supplied), "Recovered Fast file differs");
+            assert.ok(report.version >= 4);
+            assert.equal(report.selection,"fast");
+            assert.deepEqual(report.cameraSize,[1080,1920]);
+            assert.deepEqual(modes[0], {phase:"probe", profile:0});
+            assert.ok(modes.length > 1 && modes.slice(1).every(m => m.phase === "data"),
+              "Fast must move directly from framing to file delivery");
+            const frame = report.framing[0];
+            assert.ok(frame.ready && frame.span > 870 && frame.span < 930);
+            assert.ok(frame.ms >= blankMs - 750 && frame.unique >= 3 && frame.locked >= 3);
+            assert.ok(report.changes[0].atMs >= blankMs);
+            const initial = report.changes[0].profile;
+            assert.equal(initial, modes[1].profile);
+            assert.ok(Number.isFinite(frame.cameraFps) && frame.cameraFps > 0);
+            if (frame.cameraFps >= 24 && frame.span >= 610) {
+              assert.equal(initial, 19, "Fast should launch at binary 8×8, 30 fps");
+            } else {
+              assert.ok(report.profiles[initial].grid <= 8 && report.profiles[initial].fps < 30,
+                "Expected a conservative fallback");
+            }
+            console.log("Fast framing", {ms:frame.ms, span:frame.span, firstProfile:initial,
+              cameraFps:frame.cameraFps, fps:report.profiles[initial].fps});
+          }
         }
         assert.ok(messages.get("stats") > 1, "Missing live measurements");
       }
@@ -221,9 +307,13 @@ async function scenario(name, trial) {
 }
 
 async function suite() {
+  if (process.env.FAST === "only") {
+    for (const name of ["fast", "fastLate"]) await scenario(name);
+    return;
+  }
   if (process.env.LATE) await scenario("late");
   if (process.env.LATE === "only") return;
-  for (const name of ["fixed", "gray", "auto", "stop"]) await scenario(name);
+  for (const name of ["fast", "fastLate", "fixed", "gray", "auto", "stop"]) await scenario(name);
   if (process.env.PAIRED) {
     const pairs = {mono:[],quick:[]};
     for (let n=1; n<=5; n++) {
