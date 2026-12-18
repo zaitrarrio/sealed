@@ -102,7 +102,7 @@ test("all supported control shapes reach the opposite peer only", async t => {
   const s = await r.join("screen");
   c.sent.length = 0;
   s.sent.length = 0;
-  const fromCamera = [{ type: "ready" }, stats, { type: "ack", run: 0, ids: Array(1024).fill(0xffffffff) }, { type: "done", run: 42, ok: true }];
+  const fromCamera = [{ type: "ready" }, stats, {...stats, decodeUs:5_000_000_000}, { type: "ack", run: 0, ids: Array(1024).fill(0xffffffff) }, { type: "done", run: 42, ok: true }];
   const fromScreen = [mode, { ...mode, phase: "data" }, { ...mode, phase: "idle" }, { type: "stop" }];
   for (const msg of fromCamera) r.send(c, msg);
   for (const msg of fromScreen) r.send(s, msg);
@@ -113,7 +113,7 @@ test("all supported control shapes reach the opposite peer only", async t => {
 test("rejects arbitrary data, role confusion, unknown fields, invalid values, binary and oversized messages", async t => {
   const r = room(t);
   const s = await r.join("screen");
-  for (const msg of [mode, { ...stats, ms: -1 }, { ...stats, epoch: 1.5 }, { ...stats, seen: 0x100000000 },
+  for (const msg of [mode, { ...stats, ms: -1 }, { ...stats, decodeUs:14_400_000_001 }, { ...stats, decodeUs:0.5 }, { ...stats, epoch: 1.5 }, { ...stats, seen: 0x100000000 },
     { ...stats, image: "forbidden" }, { type: "done", run: 0, ok: 1 }, { type: "peer", online: false },
     { type: "ack", run: 0, ids: Array(1025).fill(1) }, { type: "ack", run: 0, ids: ["1"] }, null, "x"]) {
     const c = await r.join("camera");

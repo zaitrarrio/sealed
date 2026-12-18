@@ -45,7 +45,7 @@ jobs:
           pid=$!
           trap 'kill "$pid" || true' EXIT
           curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8787/health || { cat "$RUNNER_TEMP/lab.log"; exit 1; }
-          EVIDENCE=local node e2e.mjs
+          QUICK=1 EVIDENCE=local node e2e.mjs
       - name: Stress camera geometry and payload recovery
         run: node bench.mjs --frames=2 --json > dist/bench.json
       - name: Check deployed lab with generated data

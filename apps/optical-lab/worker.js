@@ -16,7 +16,8 @@ function allowed(role, msg) {
   if (role !== "camera") return false;
   if (msg.type === "ready") return count === 1;
   if (!uint(msg.run)) return false;
-  if (msg.type === "stats") return count === counters.length + 1 && counters.every(key => uint(msg[key]));
+  if (msg.type === "stats") return count === counters.length + 1 && counters.every(key =>
+    key === "decodeUs" ? Number.isSafeInteger(msg[key]) && msg[key] >= 0 && msg[key] <= TTL * 1000 : uint(msg[key]));
   if (msg.type === "ack") return count === 3 && Array.isArray(msg.ids) && msg.ids.length <= 1024 && msg.ids.every(uint);
   if (msg.type === "done") return count === 3 && typeof msg.ok === "boolean";
   return false;

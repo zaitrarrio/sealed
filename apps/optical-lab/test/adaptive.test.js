@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Adaptive } from "../public/adaptive.js";
-import { PAYLOAD } from "../public/protocol.js";
+import { Sweep } from "../public/control.js";
+import { Adaptive, quickStart } from "../public/adaptive.js";
+import { PAYLOAD, PROFILES } from "../public/protocol.js";
 
 // Use cumulative counts within an epoch, resetting exactly as the camera does.
 function drive(rows, eligible) {
@@ -70,4 +71,25 @@ test("slowest mode can still probe for recovery after a long weak period", () =>
   for (let i=0; i<6; i++) assert.equal(tick(0), 0);
   for (let i=0; i<5; i++) assert.equal(tick(7), 0);
   assert.equal(tick(7), 1);
+});
+
+test("quick start ignores color and rolls down the binary ladder under glare", () => {
+  const a = quickStart(new Sweep(2000).eligible);
+  assert.deepEqual(a.order, [12, 2, 1, 0]);
+  assert.ok(a.eligible.every(i => PROFILES[i].bits === 1));
+  for (const i of [2, 1, 0]) {
+    assert.ok(a.observe({ms:1000,unique:0,locked:20}));
+    assert.equal(a.current, i);
+  }
+  assert.equal(quickStart(new Sweep(290).eligible).current, 1);
+  assert.equal(quickStart(new Sweep(100).eligible).current, 0);
+});
+
+test("quick start uses file packets to test a speedup and back off on a failed trial", () => {
+  const a = quickStart(new Sweep(1200).eligible);
+  assert.equal(a.observe({ms:1000,unique:900,locked:24}),false);
+  assert.equal(a.observe({ms:2000,unique:1800,locked:48}),true);
+  assert.equal(a.current,19);
+  assert.equal(a.observe({ms:500,unique:0,locked:10}),true);
+  assert.equal(a.current,12);
 });

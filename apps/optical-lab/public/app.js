@@ -3,7 +3,7 @@ import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal
 import { drawMarkers } from "./mono-geometry.js";
 import { paint } from "./tiles.js";
 import { Sweep, rate } from "./control.js";
-import { Adaptive } from "./adaptive.js";
+import { Adaptive, quickStart } from "./adaptive.js";
 
 const el = id => document.getElementById(id);
 const show = (id, on) => { el(id).hidden = !on; };
@@ -84,7 +84,7 @@ function reflectPair() {
   el("enable").disabled = !online;
   if (!pair.camera && !active) {
     status("01 / SCREEN",ready ? "Ready to send" : "Pair a camera",
-      ready ? "Keep the screen in view. Auto tests several patterns before sending the file." :
+      ready ? "Keep the entire screen in view. Quick sends immediately. Auto first compares patterns." :
       online ? "Tap Start camera on the receiving device." : "Scan this code with the receiving phone. Open the link and allow camera access.");
   }
 }
@@ -179,6 +179,11 @@ async function startScreen() {
     for (let i = 0; i < random.length; i += 65536) crypto.getRandomValues(random.subarray(i, i+65536));
     testFile = new File([random],"sealed-test.bin");
   }
+  const fixed = el("profile").value;
+  const profile = PROFILES[Number(fixed)];
+  if (profile && testFile.size > 4 * 3600 * profile.fps * profile.grid ** 2 * PAYLOAD) {
+    return set("hint","This fixed mode cannot finish in the four-hour session. Choose a faster mode or a smaller file.");
+  }
   keepAwake();
   active = true;
   started = clock();
@@ -196,7 +201,10 @@ async function startScreen() {
     sender = new Sender(run, await seal(pair.key,run,testFile));
   } catch (e) { return end("Couldn’t prepare file",e.message); }
   if (ended) return;
-  const fixed = el("profile").value;
+  if (fixed === "quick") {
+    adaptive = quickStart(new Sweep(side).eligible);
+    return switchMode("data",adaptive.current);
+  }
   if (["auto","all","luma"].includes(fixed)) {
     const allowed = PROFILES.flatMap((p,i) => p.bits === 1 || (fixed === "luma" && p.gray) || fixed === "all" ? [i] : []);
     sweep = new Sweep(side,allowed);
@@ -229,6 +237,13 @@ function render(timeout = false) {
   cancelAnimationFrame(animation);
   const t = clock();
   if (ended) return;
+  // Final ACKs arrive before the camera authenticates the entire file.
+  // The receiver stops emitting frame stats during that bounded wait.
+  if (mode.phase === "data" && sender.delivered === sender.bytes.length) {
+    if (t - lastFeedback > 60000) return end("Verification timed out","The receiver did not confirm the file.");
+    paintTimer = setTimeout(() => render(true),500);
+    return;
+  }
   if (t - lastFeedback > 6000) return end("No camera feedback","Keep both pages active and check the network.");
   if (t >= nextFrame - 1) {
     if (timeout) late++;
@@ -263,7 +278,7 @@ function feedback(msg) {
     set("rate-label","Verified KiB/s");
     if (!sweep) {
       show("results",true);
-      el("results").querySelector("h2").textContent = "Fixed mode";
+      el("results").querySelector("h2").textContent = adaptive ? "Quick · black & white" : "Fixed mode";
     }
     return end("File verified", "The receiver authenticated the file in " + (elapsed/1000).toFixed(2) +
       " s of transfer time. Total " + (result.overallMs/1000).toFixed(2) + " s including setup and tuning.",true);
@@ -271,6 +286,10 @@ function feedback(msg) {
   if (msg.type === "ack" && mode.phase === "data") {
     sender.acknowledge(msg.ids);
     progress(sender.delivered/sender.bytes.length);
+    if (sender.delivered === sender.bytes.length) {
+      lastFeedback = clock();
+      set("hint","All packets acknowledged. Waiting for file authentication.");
+    }
     return;
   }
   if (msg.type !== "stats" || msg.epoch !== epoch) return;
@@ -296,7 +315,7 @@ function feedback(msg) {
     observations.push({...stats,profile:mode.profile,displayed:frame,acknowledgedBytes:sender.delivered,retryMs:Math.round(sender.retryMs)});
   }
   if (msg.ms > 2000 && msg.unique === 0) set("hint","Move closer or tilt the screen away from reflections.");
-  if (adaptive?.observe(msg)) switchMode("data",adaptive.current);
+  if (sender.delivered < sender.bytes.length && adaptive?.observe(msg)) switchMode("data",adaptive.current);
 }
 
 // Camera. At most one frame is queued for decoding. Browsers without transferable

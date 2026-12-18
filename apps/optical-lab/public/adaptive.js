@@ -86,3 +86,17 @@ export class Adaptive {
     return this.change(next);
   }
 }
+
+// Start with a moderate binary pitch. Each observation carries real file data.
+// Keep a conservative fallback per pitch, then allow higher densities and fps
+// only as measured upgrades. A cold profile has no prior throughput estimate.
+export function quickStart(eligible) {
+  const mono = eligible.filter(i => PROFILES[i].bits === 1);
+  const start = mono.filter(i => PROFILES[i].grid <= 8 && PROFILES[i].fps <= 20)
+    .sort((a,b) => PROFILES[b].grid - PROFILES[a].grid || PROFILES[a].fps - PROFILES[b].fps);
+  const ranked = start.filter((i,n) => !n || PROFILES[i].grid !== PROFILES[start[n-1]].grid)
+    .map(profile => ({profile, score:0}));
+  const controller = new Adaptive(ranked.length ? ranked : [{profile:0,score:0}], mono);
+  controller.delay = 2;
+  return controller;
+}
