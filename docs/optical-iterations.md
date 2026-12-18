@@ -53,15 +53,45 @@ node iterate.mjs --full
 
 The software round rejects wrong packets, stale poses, missed reacquisition, incomplete recoverable repair trials and regressions specified in [iterate.mjs](../apps/optical-lab/iterate.mjs). It also checks aggregate binary yield and limits per-scene regressions to 5%. These engineering cutoffs are proposed criteria. All the above measurements are synthetic and use separate denominators. They are not physical transfer speeds.
 
-[Full iteration summary](optical-results/d28f98c.json) · [1080p synthetic results](optical-results/1080p-synthetic.csv)
+[Initial iteration](optical-results/d28f98c.json) · [Deployed module rerun](optical-results/d8123a1.json) · [1080p synthetic results](optical-results/1080p-synthetic.csv)
 
-The full round on commit `d28f98c` predates the browser scheduling change. At 1080p, the decoder locked on all 910 target exposures and rejected all 26 clutter controls. Across 26 settings and seven visible scenes, it accepted 62,137 correct packets and zero incorrect packets. Many packets were lost, especially when the target was too small for the grid. The CSV’s ceiling column uses target frame rate and decode time alone. It excludes display, sensor, control and repair overhead.
+The full round on commit `d28f98c` predates the browser scheduling change. A rerun on `d8123a1` matched the deployed Worker hash, passed all six checks and reproduced every row’s lock, washout and packet counts. Timing varies. At 1080p, the decoder locked on all 910 target exposures and rejected all 26 clutter controls. Across 26 settings and seven visible scenes, it accepted 62,137 correct packets and zero incorrect packets. Many packets were lost, especially when the target was too small for the grid. The CSV’s ceiling column uses target frame rate and decode time alone. It excludes display, sensor, control and repair overhead.
+
+### Does color pay for itself?
+
+The synthetic [modulation comparison](optical-results/modulation.csv) holds packet count, drawn area and pose constant. Each profile sends the same 80 useful bytes per tile and therefore the same nominal rate for a given grid. Packing more bits into each symbol lets color use fewer, wider modules. It also makes the result sensitive to how a particular camera processes color. Six 10×10 frames at a 560-pixel target produced the following exact packet counts.
+
+| Impairment | Binary | Four colors | RGB |
+| --- | ---: | ---: | ---: |
+| Clear | 600 | 600 | 600 |
+| Blur | 125 | 600 | 600 |
+| 4:2:0 subsampling | 600 | 0 | 5 |
+| Glare | 497 | 498 | 499 |
+| Blur and 4:2:0 | 125 | 0 | 369 |
+| Blur, 4:2:0 and glare | 89 | 0 | 283 |
+
+Reducing the grid to 8×8 under the combined impairment gave 311, 312 and 312 respectively out of 384. A coarser binary grid beat every denser option in that scene. The odd improvement for RGB after blur plus 4:2:0 versus 4:2:0 alone warrants checking sampling phase and filtering on actual camera frames. This result supports testing a spread of pitches before spending complexity on extra channels. The four **colors** here differ from the four **gray levels** experiment, which includes gamma and uses different pilots.
 
 ## Sender timing and browser controls
 
 An earlier [Chrome trace](https://github.com/zaitrarrio/sealed/actions/runs/50237637502) showed 187 locked camera frames and only six sender updates in one fixed mode. A late animation callback now competes with a deadline timer. Each tick draws at most one fresh pattern and cancels the other callback. An actual background tab still stops.
 
 In a [live endpoint check](https://github.com/zaitrarrio/sealed/actions/runs/50238544716) after that change, the 64 KiB Auto file took 611 ms after tuning and 18,178 ms overall. Fixed 6×6 binary needed 1,977 ms overall. This prompted the Quick policy. The two browser windows used a synthetic 1280×720 camera, a 620-pixel square rotated 90° and a stationary 120×120-pixel white patch. The simulated sensor reads the sender canvas directly. Browser draw calls do not measure physical panel refreshes.
+
+### Replicated browser comparison
+
+The [paired workflow](https://github.com/zaitrarrio/sealed/actions/runs/50238935261) used Chrome 158, the simulated camera above and the live Maximal endpoint. The [individual timings](optical-results/browser-round.json) cover local and deployed runs. Below are **deployed** measurements from Start transfer to authenticated confirmation. The clock excludes opening the pages, scanning the invitation and granting camera permission.
+
+| Policy | File | Verified | Median elapsed | Verified KiB/s across trials |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed binary 6×6, 15 fps | 64 KiB | 5/5 | 1.974 s | 32.4 |
+| Quick binary | 64 KiB | 5/5 | 0.913 s | 70.1 |
+| Auto binary | 64 KiB | 1/1 | 18.269 s | 3.5 |
+| Quick binary | 1 MiB | 1/1 | 8.816 s | 116.2 |
+
+The five pairs alternated order. Quick delivered 2.17 times the aggregate verified bytes per second of the conservative reference, with an observed worst time of 0.988 s versus 1.989 s. It passed this screening comparison. For the short files, Quick's denser initial grid and faster cadence explain the difference. The files finished before the first speed trial. This test cannot attribute the gain to adaptation itself. In the longer transfer the controller changed from 8×8 at 20 fps to 8×8 at 30 fps after about two seconds. A fixed 8×8 control at each cadence is the next way to isolate the controller's contribution.
+
+The Auto run selected binary 10×10 and spent 0.586 seconds transferring after setup. The additional sweep cost made it much slower overall here. Use Quick for a first short transfer. Auto remains the default measurement sweep to gather comparison data. Keep the evidence for a single long transfer distinct from the five short pairs.
 
 ## Repeat on commodity devices
 
