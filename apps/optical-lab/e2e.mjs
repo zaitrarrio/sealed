@@ -3,6 +3,8 @@
 // encryption and download. Only the camera source and clipboard are simulated.
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
+import { writeFile, mkdir } from "node:fs/promises";
+import { compare } from "./compare.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const origin = new URL(process.env.LAB_URL || "http://127.0.0.1:8787").origin;
@@ -67,11 +69,11 @@ async function save(page, selector) {
   return Buffer.concat(chunks);
 }
 
-async function scenario(name) {
+async function scenario(name, trial) {
   const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, acceptDownloads: true });
   const errors = [];
   const messages = new Map();
-  let screen, camera;
+  let screen, camera, report;
   try {
     await context.addInitScript(instruments);
     context.on("weberror", event => errors.push(event.error().name));
@@ -120,7 +122,7 @@ async function scenario(name) {
       const bytes = await save(camera, "#download");
       await screen.waitForFunction(() => document.getElementById("connection").textContent === "Verified",
         null, { timeout: 5000 });
-      const report = JSON.parse((await save(screen, "#report")).toString());
+      report = JSON.parse((await save(screen, "#report")).toString());
       assert.equal(report.result.verified, true);
       const epochs = new Map();
       for (const r of report.observations) epochs.set(r.epoch,r);
@@ -130,8 +132,10 @@ async function scenario(name) {
         elapsed:r.ms, decodedMs:Math.round(r.decodeUs/1000),
       }))));
       if (process.env.EVIDENCE) {
-        const { writeFile } = await import("node:fs/promises");
-        await writeFile("dist/" + process.env.EVIDENCE + "-" + name + ".json",JSON.stringify(report,null,2));
+        const key = process.env.EVIDENCE + "-" + name;
+        if (trial) await mkdir("dist/" + key,{recursive:true});
+        const path = "dist/" + key + (trial ? "/" + trial : "") + ".json";
+        await writeFile(path,JSON.stringify(report,null,2));
       }
       assert.equal(report.acquisition, "monochrome-rings");
       if (name !== "gray" && name !== "fixed") {
@@ -166,6 +170,7 @@ async function scenario(name) {
     await camera.waitForFunction(() => window.sensorTrack?.readyState === "ended", null, { timeout: 5000 });
     assert.deepEqual(errors, []);
     console.log(name, "passed", Object.fromEntries(messages));
+    return report;
   } catch (error) {
     for (const page of [screen, camera]) {
       if (page && !page.isClosed()) {
@@ -182,9 +187,23 @@ async function scenario(name) {
 }
 
 try {
-  const cases = ["fixed", "gray", "mono", "auto", "stop"];
-  if (process.env.QUICK) cases.push("quick", "sustained");
-  for (const name of cases) await scenario(name);
+  for (const name of ["fixed", "gray", "auto", "stop"]) await scenario(name);
+  if (process.env.PAIRED) {
+    const pairs = {mono:[],quick:[]};
+    for (let n=1; n<=5; n++) {
+      for (const name of n % 2 ? ["mono","quick"] : ["quick","mono"]) {
+        pairs[name].push(await scenario(name,n));
+      }
+    }
+    const result = compare(pairs.mono,pairs.quick);
+    console.log("Synthetic pairs", JSON.stringify(result));
+    if (process.env.EVIDENCE)
+      await writeFile("dist/" + process.env.EVIDENCE + "-synthetic-pairs.json",JSON.stringify(result,null,2));
+  } else {
+    await scenario("mono");
+    if (process.env.QUICK) await scenario("quick");
+  }
+  if (process.env.QUICK || process.env.PAIRED) await scenario("sustained");
 } finally {
   await browser.close();
 }

@@ -50,7 +50,7 @@ jobs:
         run: node bench.mjs --frames=2 --json > dist/bench.json
       - name: Check deployed lab with generated data
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feature/optical-feedback'
-        run: EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
+        run: PAIRED=1 EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
       - name: Run the full paired optimization round
         if: github.event_name == 'workflow_dispatch'
         run: |

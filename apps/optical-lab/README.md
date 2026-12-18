@@ -8,11 +8,11 @@ This browser experiment uses a screen as the forward channel and a camera as the
 
 1. Open the lab in a foreground tab on the sending display. A fresh QR appears. Anyone who can see this QR could copy the session key, so keep it private.
 2. Scan it with the receiving phone, or use **Copy private camera link** to open the receiver in a browser with a webcam. Tap **Start camera** and grant camera access. Only the receiving device processes the camera feed.
-3. Aim the camera so the square fills most of the image while all eight circles remain visible. Start with **64 KiB test file** and **Auto · black & white**. Tap **Start transfer** on the sending screen. The display will show rapidly changing patterns. Avoid this test if you are sensitive to flashing light. Use **Stop** to end it.
+3. Aim the camera so the square fills most of the image while all eight circles remain visible. Start with **64 KiB test file** and **Quick · black & white** for immediate transfer. Leave **Auto · black & white** selected for the full calibration test. Tap **Start transfer** on the sending screen. The display will show rapidly changing patterns. Avoid this test if you are sensitive to flashing light. Use **Stop** to end it.
 4. A green outline shows where the camera found the screen. Hold the devices still for the baseline. For a new trial, rotate the device or move the reflection across a corner. If the entire target is clipped, move the light or change angle. Data hidden in every exposure cannot be recovered.
 5. On success, the receiver offers **Save verified file**. The sender reports verified file bytes per transfer second plus total elapsed time including tuning. **Save measurements** exports JSON locally. The report excludes the file, name, images, pairing link and secret. It includes display and available camera dimensions, timings, packet counts, profile selections and the input byte count. A failed initiated test also offers the report while the tab is open.
 
-**Auto · black & white** limits both discovery and later adaptation to two light levels. **Compare grayscale** adds locally calibrated four-level luminance. **Compare all** also allows quad and RGB. Fixed modes bypass calibration and rate adaptation, retaining local correction and selective retransmission. They are useful for controlled comparisons. The camera selector requests 720p, 1080p or 4K, subject to the browser and camera. Dense modes need sufficient pixels on both devices.
+**Quick · black & white** starts with file packets at up to 8×8 and 20 fps. It can fall back to larger tiles or try a faster setting after two healthy windows. **Auto · black & white** limits both discovery and later adaptation to two light levels. **Compare grayscale** adds locally calibrated four-level luminance. **Compare all** also allows quad and RGB. Fixed modes bypass calibration and rate adaptation, retaining local correction and selective retransmission. They are useful for controlled comparisons. The camera selector requests 720p, 1080p or 4K, subject to the browser and camera. Dense modes need sufficient pixels on both devices.
 
 The experimental file limit is 128 MiB. The current Web Crypto path buffers the whole file and intermediate data in memory. Try small files first, especially on phones. There is no resume across page refreshes. The camera stops on completion or cancellation. Keep both pages in the foreground. The relay times out a room after four hours. A stalled receive ends after 30 seconds without new packets.
 
@@ -37,7 +37,14 @@ node iterate.mjs
 node iterate.mjs --full
 ```
 
-For browser tests, set CHROME to a local Chrome executable or install the Playwright browser. Run the local Worker with `wrangler dev --local --port 8787`. With the same environment in a second terminal run `node e2e.mjs`. The camera fixture rotates the sender canvas by 90 degrees, covers part with white and sends it through a MediaStream and browser video element. No camera permission is required for this test. The [workflow](../../.github/workflows/optical-feedback.yml) checks local Wrangler and can test the live deployment with generated data.
+For browser tests, set CHROME to a local Chrome executable or install the Playwright browser. Run the local Worker with `wrangler dev --local --port 8787`. With the same environment in a second terminal run `node e2e.mjs`. The camera fixture rotates the sender canvas by 90 degrees, covers part with white and sends it through a MediaStream and browser video element. No camera permission is required for this test. To run five alternating pairs against the local Worker with the simulated camera and test adaptive delivery of 1 MiB, run the following. The comparison counts the time to prepare and authenticate the file.
+
+```sh
+PAIRED=1 EVIDENCE=local node e2e.mjs
+node compare.mjs dist/local-mono dist/local-quick
+```
+
+Use a distinct evidence prefix per batch. Keep generated browser measurements separate from phone measurements. The [workflow](../../.github/workflows/optical-feedback.yml) checks local Wrangler and can test the live deployment with generated data.
 
 ## Wire and privacy boundaries
 
