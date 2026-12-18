@@ -90,7 +90,23 @@ function resultLine(r: SelfTestResult): string {
   return `${(r.goodputComputeBound / 1024).toFixed(1)} KB/s compute-bound · ${lock} · ${decode}${r.decoder ? ` · ${r.decoder}` : ""}`;
 }
 
-export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLine: () => string; config: SelfTestConfig; onConfigChange: (config: SelfTestConfig) => void }) {
+export function SelfTestPanel({
+  deviceLine,
+  config,
+  onConfigChange,
+  idPrefix = "selftest",
+  showLda = true,
+  showRun = true,
+  lead,
+}: {
+  deviceLine: () => string;
+  config: SelfTestConfig;
+  onConfigChange: (config: SelfTestConfig) => void;
+  idPrefix?: string;
+  showLda?: boolean;
+  showRun?: boolean;
+  lead?: string;
+}) {
   const { tiers, dual, apriltag, lda } = config;
   const fecLevels = config.fecLevels ?? [1];
   const [running, setRunning] = useState(false);
@@ -214,11 +230,9 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
 
   return (
     <Stack>
-      <P>
-        This phone alone, no camera: it generates each test stream, records the video it generates, then decodes the recording with the native decoder and reports per test.
-      </P>
-      <Notice>{SELFTEST_NOTE}</Notice>
-      {runControls("top")}
+      <P>{lead ?? "This phone alone, no camera: it generates each test stream, records the video it generates, then decodes the recording with the native decoder and reports per test."}</P>
+      {showRun ? <Notice>{SELFTEST_NOTE}</Notice> : null}
+      {showRun ? runControls("top") : null}
       {!nativeFacetAvailable() ? (
         <Notice tone="danger">
           Native decoder unavailable on this build — grid and T4 rows will decode in JavaScript (slow), and the report will say so. Timings from such a run are not native timings.
@@ -237,7 +251,7 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
             if (running) return;
             onConfigChange({ ...config, tiers: v ? [...config.tiers, tier] : config.tiers.filter((t) => t !== tier) });
           }}
-          testID={`selftest-tier-${tier}`}
+          testID={`${idPrefix}-tier-${tier}`}
         />
       ))}
 
@@ -252,7 +266,7 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
             if (running) return;
             onConfigChange({ ...config, fecLevels: v ? [...fecLevels, level] : fecLevels.filter((l) => l !== level) });
           }}
-          testID={`selftest-fec-${level}`}
+          testID={`${idPrefix}-fec-${level}`}
         />
       ))}
 
@@ -274,7 +288,7 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
         onChange={(v) => {
           if (!running) onConfigChange({ ...config, dual: v });
         }}
-        testID="selftest-dual"
+        testID={`${idPrefix}-dual`}
       />
       <Toggle
         label="AprilTag v3 rows (experimental)"
@@ -283,17 +297,19 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
         onChange={(v) => {
           if (!running) onConfigChange({ ...config, apriltag: v });
         }}
-        testID="selftest-apriltag"
+        testID={`${idPrefix}-apriltag`}
       />
-      <Toggle
-        label="LDA demod rows"
-        detail="Adds one LDA-demod row per enabled grid/palette tier, decoded with the LDA demodulator instead of the sealed one."
-        value={lda}
-        onChange={(v) => {
-          if (!running) onConfigChange({ ...config, lda: v });
-        }}
-        testID="selftest-lda"
-      />
+      {showLda ? (
+        <Toggle
+          label="LDA demod rows"
+          detail="Adds one LDA-demod row per enabled grid/palette tier, decoded with the LDA demodulator instead of the sealed one."
+          value={lda}
+          onChange={(v) => {
+            if (!running) onConfigChange({ ...config, lda: v });
+          }}
+          testID={`${idPrefix}-lda`}
+        />
+      ) : null}
       {running ? <P tone="subtle">Configuration is locked while the self-test runs.</P> : null}
 
       <Card>
@@ -312,7 +328,7 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
       </Card>
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {runControls("end")}
+      {showRun ? runControls("end") : null}
 
       {running && progress ? (
         <Card>

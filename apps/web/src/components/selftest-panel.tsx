@@ -9,11 +9,8 @@
  * frames, so progress paints and Stop stays responsive without a worker.
  */
 import {
-  FEC_LEVELS,
-  FEC_PARITY,
   RECORD_CAP_BYTES_WEB,
   SELFTEST_NOTE,
-  SELFTEST_PAYLOADS,
   expandSelfTestMatrix,
   formatSelfTestReport,
   loadNativeDecoder,
@@ -23,25 +20,13 @@ import {
   type SelfTestConfig,
   type SelfTestProgress,
   type SelfTestReport,
-  type FecLevel,
   type SelfTestResult,
-  type Tier,
 } from "@sealed/core";
-import { PALETTE_OPTIONS } from "./fec-select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, percent } from "../lib/bytes";
 import { nativeWasmUrl } from "../lib/native-wasm";
+import { MatrixFields } from "./matrix-config";
 import { Notice, Progress, errorMessage } from "./ui";
-
-const TIER_OPTIONS: readonly { tier: Tier; label: string }[] = [
-  { tier: 0, label: "T0 QR" },
-  { tier: 1, label: "T1 grid" },
-  { tier: 2, label: "T2 grid" },
-  { tier: 3, label: "T3 grid" },
-  { tier: 4, label: "T4 patch" },
-  { tier: 5, label: "T5 learned" },
-  ...PALETTE_OPTIONS,
-];
 
 /** The WASM decoder factory, loaded once per page; null when unavailable so the engine reports the fallback. */
 let nativeFactory: Promise<NativeDecoderFactory | null> | null = null;
@@ -101,8 +86,6 @@ function resultLine(r: SelfTestResult): string {
 }
 
 export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConfig; onConfigChange: (config: SelfTestConfig) => void }) {
-  const { tiers, payloadBytes, dual, apriltag, lda } = config;
-  const fecLevels = config.fecLevels ?? [1];
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<SelfTestProgress | null>(null);
@@ -123,12 +106,6 @@ export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConf
   );
 
   const matrix = useMemo(() => expandSelfTestMatrix(config), [config]);
-
-  const toggleTier = (tier: Tier, on: boolean) => onConfigChange({ ...config, tiers: on ? [...config.tiers, tier] : config.tiers.filter((t) => t !== tier) });
-  const toggleFec = (level: FecLevel, on: boolean) => {
-    const next = on ? [...fecLevels, level] : fecLevels.filter((l) => l !== level);
-    onConfigChange({ ...config, fecLevels: next });
-  };
 
   const run = async () => {
     if (running || matrix.length === 0) return;
@@ -213,91 +190,7 @@ export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConf
       {matrix.length === 0 && !running && <p className="subtle" style={{ margin: 0 }}>Select at least one tier to run on this device.</p>}
 
       <h2>Configuration</h2>
-      <fieldset className="stack" disabled={running}>
-        <legend>Tiers</legend>
-        <div className="row">
-          {TIER_OPTIONS.map(({ tier, label }) => (
-            <label key={tier} className="toggle">
-              <input
-                type="checkbox"
-                checked={tiers.includes(tier)}
-                onChange={(e) => toggleTier(tier, e.target.checked)}
-                data-testid={`selftest-tier-${tier}`}
-              />
-              <span>{label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset className="stack" disabled={running}>
-        <legend>FEC levels (grid and palette tiers)</legend>
-        <div className="row">
-          {FEC_LEVELS.map((level) => (
-            <label key={level} className="toggle">
-              <input type="checkbox" checked={fecLevels.includes(level)} onChange={(e) => toggleFec(level, e.target.checked)} data-testid={`selftest-fec-${level}`} />
-              <span>
-                FEC-{level} · parity {FEC_PARITY[level]}
-                {level === 1 ? " (default)" : ""}
-              </span>
-            </label>
-          ))}
-        </div>
-        <span className="subtle">Each selected level adds a row per grid/palette tier (T1–T3, Mono/Quad/Octal). At least one level must stay selected for those tiers to run.</span>
-      </fieldset>
-
-      <label className="field">
-        Payload size
-        <select value={payloadBytes} onChange={(e) => onConfigChange({ ...config, payloadBytes: Number(e.target.value) })} disabled={running} data-testid="selftest-payload">
-          {SELFTEST_PAYLOADS.map((b) => (
-            <option key={b} value={b}>
-              {formatBytes(b)}
-            </option>
-          ))}
-        </select>
-        <span className="hint">Grid tiers use the full payload; T0 is capped at 32 KB, T4/T5 at 16 KB and Mono at 64 KB — the preview below shows the effective sizes.</span>
-      </label>
-
-      <div className="stack">
-        <label className="toggle">
-          <input type="checkbox" checked={dual} onChange={(e) => onConfigChange({ ...config, dual: e.target.checked })} disabled={running} data-testid="selftest-dual" />
-          <span>
-            Dual-code rows <span className="subtle">— adds a row per selected grid/palette tier with two codes side by side in one recorded frame.</span>
-          </span>
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={apriltag} onChange={(e) => onConfigChange({ ...config, apriltag: e.target.checked })} disabled={running} data-testid="selftest-apriltag" />
-          <span>
-            AprilTag v3 rows (experimental){" "}
-            <span className="subtle">— adds a row per selected grid tier (T1–T3 only; AprilTag v3 cannot combine with palette/FEC v4) with tag36h11 corners and the AprilTag tracker instead of the sealed anchors.</span>
-          </span>
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={lda} onChange={(e) => onConfigChange({ ...config, lda: e.target.checked })} disabled={running} data-testid="selftest-lda" />
-          <span>
-            LDA demod rows <span className="subtle">— adds a row per selected grid/palette tier decoded with LDA demodulation instead of the sealed demodulator.</span>
-          </span>
-        </label>
-      </div>
-
-      <div className="card stack" data-testid="selftest-matrix">
-        <p style={{ margin: 0 }}>
-          <strong>
-            {matrix.length} test{matrix.length === 1 ? "" : "s"}
-          </strong>{" "}
-          <span className="subtle">will run, in this order:</span>
-        </p>
-        {matrix.length > 0 && (
-          <ul className="muted" style={{ margin: 0, paddingLeft: 20 }}>
-            {matrix.map((c) => (
-              <li key={c.id}>
-                {c.label}
-                {c.cappedFrom !== null && <span className="subtle"> (capped from {formatBytes(c.cappedFrom)})</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <MatrixFields config={config} onChange={onConfigChange} disabled={running} idPrefix="selftest" showLda />
 
       {error && <Notice tone="danger">{error}</Notice>}
       {runControls("end")}

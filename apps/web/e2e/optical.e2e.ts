@@ -95,7 +95,7 @@ test("Benchmark: filming a test stream reports progress and verifies the bytes",
   page.on("pageerror", (e) => console.error("pageerror:", e.message));
   const { sender, size } = await prepareBenchmarkStream({ size: 16 * 1024, tier: 0, seed: 77 });
   writeFacetY4m(video, sender, { width: W, height: H, codePx: CODE_PX, frames: 300, fps: 10 });
-  await page.goto("/bench?mode=score");
+  await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
   await expect(report).toHaveAttribute("data-stage", "verified", { timeout: 120_000 });
@@ -110,7 +110,7 @@ test("Benchmark at QR version 30: larger codes decode through the camera path an
   page.on("pageerror", (e) => console.error("pageerror:", e.message));
   const { sender } = await prepareBenchmarkStream({ size: 32 * 1024, tier: 0, seed: 78, qr: { symbolSize: 1664 } });
   writeFacetY4m(video, sender, { width: W, height: H, codePx: 720, frames: 200, fps: 10 });
-  await page.goto("/bench?mode=score");
+  await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
   await expect(report).toHaveAttribute("data-stage", "verified", { timeout: 120_000 });
@@ -202,31 +202,14 @@ test("Torch back-channel: a receiver's torch flashing \"done\" makes the sender 
   await context.close();
 });
 
-test("Benchmark → transfers: a setting kept on the showing side is what offline sends then use", async () => {
+test("Benchmark: playing the matrix shows the codes", async () => {
   const context = await browser.newContext({ baseURL: APP, viewport: { width: 1280, height: 720 }, reducedMotion: "no-preference" });
   const page = await context.newPage();
-  await page.goto("/bench?mode=play");
-  await page.getByTestId("bench-tier").selectOption("0");
-  await expect(page.getByTestId("bench-saved")).toContainText("840 B × 1 at 10/s");
-  await expect(page.getByTestId("bench-saved")).toContainText("(the default)");
-  await page.getByTestId("bench-qr-size").selectOption("1664");
-  await page.getByTestId("bench-codes").selectOption("2");
-  await page.getByTestId("bench-fps").selectOption("3");
-  await page.getByTestId("bench-show").click();
+  await page.goto("/lab?job=benchmark");
+  await page.getByTestId("bench-play-matrix").click();
   await expect(page.getByTestId("facet-canvas")).toBeVisible();
   await page.getByTestId("stop-stream").click();
-  await page.getByTestId("bench-use").click();
-  await expect(page.getByTestId("bench-use-saved")).toBeVisible();
-
-  // Kept across reloads, and drawn by Broadcast.
-  await page.goto("/bench?mode=play");
-  await page.getByTestId("bench-tier").selectOption("0");
-  await expect(page.getByTestId("bench-saved")).toContainText("v30 · 1,664 B × 2 at 20/s");
-  await page.goto("/broadcast");
-  await page.getByTestId("file-input").setInputFiles({ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
-  await page.getByTestId("broadcast-ack").check();
-  await page.getByTestId("start-broadcast").click();
-  await expect(page.getByText("broadcast · v30 · 1,664 B × 2 at 20/s")).toBeVisible();
+  await expect(page.getByTestId("benchmark-window")).toBeVisible();
   await context.close();
 });
 

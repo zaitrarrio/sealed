@@ -764,6 +764,26 @@ legend {
   object-fit: cover;
 }
 
+.receiver-window {
+  width: 100%;
+}
+
+.receiver-window .scanner {
+  max-width: none;
+  width: 100%;
+}
+
+.benchmark-live .benchmark-window {
+  max-height: 38vh;
+  overflow: auto;
+}
+
+.benchmark-live .receiver-window .scanner {
+  aspect-ratio: auto;
+  height: min(62vh, 720px);
+  min-height: 280px;
+}
+
 .scanner.is-mirrored video {
   transform: scaleX(-1);
 }

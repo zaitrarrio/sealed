@@ -16,7 +16,7 @@ import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PixelRatio, Platform, Share, Text, View, useWindowDimensions } from "react-native";
+import { PixelRatio, Platform, ScrollView, Share, Text, View, useWindowDimensions } from "react-native";
 import { MonitorTelemetryCard } from "../src/components/MonitorTelemetry";
 import { TorchWatcher } from "../src/components/TorchWatcher";
 import { TorchPlayer, isPaletteTier, type TorchMessage } from "@sealed/core";
@@ -28,58 +28,88 @@ import { SelfTestPanel } from "../src/components/SelfTestPanel";
 import { createGridDecoder, nativeFacetAvailable, nativeFormat } from "../src/lib/native-facet";
 import { formatBytes } from "../src/lib/bytes";
 import { session, useSession } from "../src/lib/session";
-import { Button, Card, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage, fonts } from "../src/ui/kit";
-
-type Role = "show" | "film" | "selftest";
-type TierChoice = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8";
+import { Button, Card, Notice, P, Progress, Row, Segmented, Stack, Toggle, errorMessage, fonts } from "../src/ui/kit";
 
 function deviceLine(): string {
   return `${Device.manufacturer ?? ""} ${Device.modelName ?? "phone"} · ${Platform.OS} ${Device.osVersion ?? ""}`.replace(/\s+/g, " ").trim();
 }
 
-function roleFromMode(mode: string | undefined): Role {
-  if (mode === "play" || mode === "show") return "show";
-  if (mode === "score" || mode === "film") return "film";
-  return "selftest";
-}
+type TierChoice = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8";
 
-export default function Bench() {
-  const params = useLocalSearchParams<{ mode?: string }>();
-  const mode = typeof params.mode === "string" ? params.mode : "device";
-  const role = roleFromMode(mode);
-  const setRole = (next: Role) => {
-    router.setParams({ mode: next === "show" ? "play" : next === "film" ? "score" : "device" });
-  };
-  const [matrixConfig, setMatrixConfig] = useState<SelfTestConfig>(() => ({
+function freshMatrix(): SelfTestConfig {
+  return {
     ...DEFAULT_SELFTEST_CONFIG,
     tiers: [...DEFAULT_SELFTEST_CONFIG.tiers],
     fecLevels: [...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])],
-  }));
-  const matrix = useMemo(() => expandSelfTestMatrix(matrixConfig), [matrixConfig]);
-  const heading = role === "show" ? "Play the test" : role === "film" ? "Score the test" : "On this device";
-  const blurb =
-    role === "show"
-      ? "This phone shows the codes. On the other phone, open Lab and choose Score the test, then point that camera here."
-      : role === "film"
-        ? "Point this camera at the phone that is playing the test. Lab → Play the test is the other half."
-        : "This phone builds each test and decodes it. No second phone. A camera measurement is Play the test and Score the test, also in Lab.";
-  return (
-    <Screen>
-      <Title eyebrow="Lab">{heading}</Title>
-      <P>{blurb}</P>
+  };
+}
+
+/** Old bench links open the matching job on Lab. */
+export default function Bench() {
+  const params = useLocalSearchParams<{ mode?: string }>();
+  const mode = typeof params.mode === "string" ? params.mode : "device";
+  const job = mode === "play" || mode === "show" || mode === "score" || mode === "film" ? "benchmark" : "selftest";
+  useEffect(() => {
+    router.replace({ pathname: "/lab", params: { job } });
+  }, [job]);
+  return null;
+}
+
+/** Benchmark job. The camera sits under the matrix while scoring. */
+export function BenchmarkJob() {
+  const s = useSession();
+  const [config, setConfig] = useState<SelfTestConfig>(freshMatrix);
+  const matrix = useMemo(() => expandSelfTestMatrix({ ...config, lda: false }), [config]);
+  const [playing, setPlaying] = useState(false);
+  const [scoring, setScoring] = useState(false);
+  const demod = s.settings.demod ?? "sealed";
+
+  if (playing) {
+    return <MatrixPlayback cases={matrix} onStop={() => setPlaying(false)} reduceMotion={s.settings.reduceMotion ?? false} />;
+  }
+
+  const fields = (
+    <>
+      <SelfTestPanel
+        deviceLine={deviceLine}
+        config={config}
+        onConfigChange={(next) => {
+          setConfig(next);
+          if (next.apriltag !== config.apriltag) void session.updateSettings({ experimentalApriltagTracking: next.apriltag });
+        }}
+        idPrefix="bench"
+        showLda={false}
+        showRun={false}
+        lead="Tiers, FEC, payload, dual-code, and AprilTag are the rows this benchmark plays and scores."
+      />
       <Segmented
-        label="Measurement"
-        value={role}
-        onChange={setRole}
+        label="Score reads every row with"
+        value={demod}
+        onChange={(v) => void session.updateSettings({ demod: v })}
         options={[
-          ["selftest", "On this device"],
-          ["show", "Play the test"],
-          ["film", "Score the test"],
+          ["sealed", "Sealed"],
+          ["lda", "LDA"],
         ]}
       />
-      <Button title="All lab tools" tone="ghost" onPress={() => router.push("/lab")} />
-      {role === "show" ? <ShowStream cases={matrix} /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} config={matrixConfig} onConfigChange={setMatrixConfig} /> : <FilmStream />}
-    </Screen>
+    </>
+  );
+
+  return (
+    <Stack>
+      <P>One phone plays every row. The other scores every row. This matrix belongs to the benchmark.</P>
+      <Card>
+        {scoring ? <ScrollView style={{ maxHeight: 240 }}>{fields}</ScrollView> : fields}
+        <Button title="Play the matrix" disabled={matrix.length === 0 || scoring} testID="bench-play-matrix" onPress={() => setPlaying(true)} />
+        <Button
+          title={scoring ? "Stop scoring" : "Score the matrix"}
+          tone="primary"
+          disabled={matrix.length === 0}
+          testID="bench-film"
+          onPress={() => setScoring((on) => !on)}
+        />
+      </Card>
+      {scoring ? <FilmStream placed onStop={() => setScoring(false)} /> : null}
+    </Stack>
   );
 }
 
@@ -413,15 +443,15 @@ function matrixFilmLine(r: BenchmarkReport): string {
   return `${tier}${fec} · ${r.stage}${rate}`;
 }
 
-function FilmStream() {
+function FilmStream({ placed = false, onStop }: { placed?: boolean; onStop?: () => void }) {
   const s = useSession();
   const [run, setRun] = useState(0);
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState(placed);
   const meter = useRef(new BenchmarkMeter());
   const matrixOn = useRef(false);
   const filmState = useRef<MatrixFilmState | null>(null);
   const [report, setReport] = useState<BenchmarkReport | null>(null);
-  const [matrixMode, setMatrixMode] = useState(false);
+  const [matrixMode, setMatrixMode] = useState(placed);
   const [rows, setRows] = useState<BenchmarkReport[]>([]);
   matrixOn.current = matrixMode;
   const [copied, setCopied] = useState(false);
@@ -541,6 +571,13 @@ function FilmStream() {
     setRunning(true);
   };
 
+  useEffect(() => {
+    if (!placed) return;
+    start();
+    // The benchmark page mounts this once, already in matrix mode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placed]);
+
   const onCode = useCallback((text: string) => {
     meter.current.pushCode(text);
     if (meter.current.report().tier === 0) {
@@ -598,6 +635,8 @@ function FilmStream() {
 
   return (
     <Stack>
+      {!placed ? (
+        <>
       {s.settings.timingBench ? (
         <Segmented
           label="Channel (conditions while filming)"
@@ -634,6 +673,8 @@ function FilmStream() {
         testID="bench-apriltag-film"
       />
       {!running ? <Button title={report ? "Score again" : "Start scoring"} tone="primary" onPress={start} testID="bench-film" /> : null}
+        </>
+      ) : null}
       {running ? (
         <PixelCamera
           key={run}
@@ -665,7 +706,7 @@ function FilmStream() {
           </Row>
         </>
       ) : null}
-      {running ? <Button title="Stop" tone="ghost" onPress={() => setRunning(false)} /> : null}
+      {running ? <Button title="Stop" tone="ghost" onPress={() => { setRunning(false); onStop?.(); }} /> : null}
       {recordDecode && recStats && recStats.frames > 0 ? (
         <Card>
           <P>{`Recording — ${formatRecordingStats(recStats)}`}</P>

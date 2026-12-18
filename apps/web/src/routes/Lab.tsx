@@ -1,78 +1,70 @@
-/** Lab: every measurement and codec experiment. Send and Receive do not read these settings. */
-import { Link } from "react-router";
-import { FecSelect, useFecLevel } from "../components/fec-select";
-import { OpticalModemField } from "../components/optical-modem-field";
-import { PageTitle } from "../components/ui";
-import { session, useSession } from "../lib/session";
+/** Lab: one page for a simulation, a self-test, or a benchmark. */
+import { DEFAULT_SELFTEST_CONFIG, type SelfTestConfig } from "@sealed/core";
+import { Suspense, lazy, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router";
+import { PageTitle, Spinner } from "../components/ui";
+import { LearnedBenchmarkPanel } from "../components/learned-benchmark-panel";
+import { SelfTestPanel } from "../components/selftest-panel";
+
+const BenchmarkPanel = lazy(() => import("./Bench").then((m) => ({ default: m.BenchmarkPanel })));
+
+type Job = "simulation" | "selftest" | "benchmark";
+
+function jobFromParam(value: string | null): Job {
+  if (value === "simulation" || value === "research") return "simulation";
+  if (value === "benchmark" || value === "play" || value === "score" || value === "show" || value === "film") return "benchmark";
+  return "selftest";
+}
+
+function freshMatrix(): SelfTestConfig {
+  return {
+    ...DEFAULT_SELFTEST_CONFIG,
+    tiers: [...DEFAULT_SELFTEST_CONFIG.tiers],
+    fecLevels: [...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])],
+  };
+}
 
 export function LabPage() {
-  const s = useSession();
-  const [fecLevel, setFecLevel] = useFecLevel();
+  const [params, setParams] = useSearchParams();
+  const job = jobFromParam(params.get("job"));
+  const setJob = (next: Job) => setParams({ job: next }, { replace: true });
+  const [selfTest, setSelfTest] = useState<SelfTestConfig>(freshMatrix);
+  const blurb = useMemo(() => {
+    if (job === "simulation") return "This device runs the synthetic suite. No camera and no second device.";
+    if (job === "benchmark") return "One device plays the matrix. The other scores it with the camera.";
+    return "This device builds each row, records the frames, and decodes them. No camera.";
+  }, [job]);
+
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Lab">Measurements</PageTitle>
-      <p className="muted">Send and Receive stay on the everyday path. Everything that measures a codec, ranks a protocol, or films a test lives on this page.</p>
+      <p className="muted">{blurb}</p>
+      <div className="radio-row" role="radiogroup" aria-label="Run">
+        {(
+          [
+            ["simulation", "Simulation"],
+            ["selftest", "Self-test"],
+            ["benchmark", "Benchmark"],
+          ] as const
+        ).map(([value, label]) => (
+          <label key={value}>
+            <input type="radio" name="lab-job" value={value} checked={job === value} onChange={() => setJob(value)} data-testid={`lab-job-${value}`} />
+            {label}
+          </label>
+        ))}
+      </div>
 
-      <section className="stack">
-        <h2>On this device</h2>
-        <p className="muted">This device builds each test and decodes it. No second device, and no camera.</p>
-        <Link to="/bench?mode=device" className="btn block" data-testid="lab-bench">
-          On this device
-        </Link>
-      </section>
+      {job === "simulation" && <LearnedBenchmarkPanel />}
+      {job === "selftest" && <SelfTestPanel config={selfTest} onConfigChange={setSelfTest} />}
+      {job === "benchmark" && (
+        <Suspense fallback={<Spinner label="Opening the benchmark" />}>
+          <BenchmarkPanel />
+        </Suspense>
+      )}
 
-      <section className="stack">
-        <h2>Two devices</h2>
-        <p className="muted">One device plays the codes. The other points its camera at that screen and writes the score. Open Play on the device that will show the codes, and Score on the device that will film them.</p>
-        <div className="row">
-          <Link to="/bench?mode=play" className="btn" data-testid="lab-bench-play">
-            Play the test
-          </Link>
-          <Link to="/bench?mode=score" className="btn" data-testid="lab-bench-score">
-            Score the test
-          </Link>
-        </div>
-      </section>
-
-      <section className="stack">
-        <h2>Rank send protocols</h2>
-        <p className="muted">Plays every send configuration for 20 seconds. Record that screen with the device that will receive, then mark which codes the recording could read. Open sends then use the fastest one that worked.</p>
-        <Link to="/calibrate" className="btn" data-testid="open-calibrate">
-          Rank protocols
-        </Link>
-      </section>
-
-      <section className="stack">
-        <h2>Research simulation</h2>
-        <p className="muted">A synthetic suite on this device. It does not use the camera.</p>
-        <Link to="/bench?mode=research" className="btn" data-testid="lab-bench-research">
-          Research simulation
-        </Link>
-      </section>
-
-      <section className="stack">
-        <h2>Screen modem</h2>
-        <p className="muted">Remembered for these tests. Everyday sends stay on QR.</p>
-        <OpticalModemField />
-      </section>
-
-      <section className="stack">
-        <h2>Colour demodulation</h2>
-        <p className="muted">How Score the test reads each grid cell. Sealed is the built-in decoder. LDA learns colours from frames it has already decoded. It does not change Send or Receive.</p>
-        <label className="field">
-          Colour demodulation
-          <select value={s.settings.demod ?? "sealed"} onChange={(e) => void session.updateSettings({ demod: e.target.value as "sealed" | "lda" })} data-testid="lab-demod">
-            <option value="sealed">Sealed</option>
-            <option value="lda">LDA</option>
-          </select>
-        </label>
-      </section>
-
-      <section className="stack">
-        <h2>FEC level</h2>
-        <p className="muted">Inner error-correction parity for test grid and palette streams. FEC-1 · parity 48 is what Send and Receive use. AprilTag v3 cannot combine with palette or FEC other than FEC-1.</p>
-        <FecSelect value={fecLevel} onChange={setFecLevel} testId="lab-fec" />
-      </section>
+      <Link to="/calibrate" className="subtle" data-testid="open-calibrate">
+        Rank protocols
+      </Link>
     </div>
   );
 }
