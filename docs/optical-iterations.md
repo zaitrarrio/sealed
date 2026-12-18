@@ -26,7 +26,11 @@ Resolve four questions independently. How much of the display can the sensor see
 
 **Quick** starts with actual file data up to an 8×8 binary grid at 20 frames/s. No separate calibration runs. Two healthy measurement windows permit the first speed trial. The fallback ladder uses progressively larger tiles down to 2×2. All transmitted packets can advance the file.
 
-**Auto** provides a calibrated reference. The sender probes display-feasible patterns. Each trial has a new epoch carried in both the command and the probe data. The receiver must recover the exact expected probe bytes. A missed window scores zero. Rank by unique checked bytes over elapsed time with at least three observations, three distinct packets and 40% frame lock. Repeat the leaders in reverse order and use the lower result. A winning probe still has to pass an independent file transfer.
+**Auto** begins by showing a full-size target with a sparse binary 2×2 grid. This lets the camera move back after scanning the smaller QR. Two consecutive feedback intervals must each add unique, checked packets and lock on at least 40% of the newly observed frames. At least three frames must have locked and three distinct packets must have arrived. A 30-second deadline bounds each search. Once the camera is ready, the sender measures a fresh baseline with a new epoch.
+
+Auto considers both display and camera resolution. It budgets at least 1.5 projected camera pixels per binary module on the shortest edge, retaining the 2×2 fallback. During calibration it tests the lower cadence at each eligible grid size, then permits faster measured upgrades during transfer. Auto uses a 700 ms minimum initial probe and a 950 ms minimum confirmation window. It allows up to a 1,600 ms threshold for weak signals. A setting with good lock but no usable data ends the climb to finer grids. A lost lock restarts framing. A third acquisition tries only the robust baseline before transfer. Explicit grayscale and color comparisons retain longer windows and a wider set of candidates.
+
+**Scoring** follows acquisition. Each trial has a new epoch carried in both the command and the probe data. The receiver must recover the exact expected probe bytes. A missed window scores zero. Rank by unique checked bytes over elapsed time with at least three observations, three distinct packets and 40% frame lock. Repeat the leaders in reverse order and use the lower result. A winning probe still has to pass an independent file transfer.
 
 During the file transfer, keep the 80-byte packet size fixed across mode changes. The screen moves packets between positions, tracks outstanding IDs and adjusts retry delay from unambiguous acknowledgments. A partially clipped tile can be lost while its neighbors survive. A drop in new-packet rate below half the measured reference prompts a lower-capacity mode after two poor windows, sooner on a locked blackout. After stability, a trial must deliver 10% more than the preceding rate to stay. Failed trials back off. The adaptive controller can only probe settings allowed by the selected mode family.
 
@@ -72,13 +76,25 @@ The synthetic [modulation comparison](optical-results/modulation.csv) holds pack
 
 Reducing the grid to 8×8 under the combined impairment gave 311, 312 and 312 respectively out of 384. A coarser binary grid beat every denser option in that scene. The odd improvement for RGB after blur plus 4:2:0 versus 4:2:0 alone warrants checking sampling phase and filtering on actual camera frames. This result supports testing a spread of pitches before spending complexity on extra channels. The four **colors** here differ from the four **gray levels** experiment, which includes gamma and uses different pilots.
 
+## Reproduce a late camera lock
+
+Run `node experiments/framing.mjs` to render [42 front-facing portrait test cases](optical-results/framing.json) with a half-pixel offset. The two largest squares extend beyond the image and all 14 such trials lose registration. At 760 pixels the 8×8 mode recovers all 64 packets while 24×24 recovers zero. These simplified exposures illustrate different failure types. The simulator cannot infer whether the operator moved or the lens refocused.
+
+With the local Worker and browser dependencies ready, run `LATE=only EVIDENCE=aim node e2e.mjs`. Chrome feeds a blank 1080×1920 stream to the receiver for 14 seconds and then shows a 620-pixel rotated target with a white patch. The test checks that no higher setting or transfer starts before visibility, and verifies acquisition, measured geometry, monochrome settings, authenticated file download and camera shutdown. The browser suite runs this locally and on the deployed lab.
+
+Version 3 of the report separates `framing` from scored `calibration`, prior `interrupted` sweeps and active transfer `observations`. The first lock and first packet times are measured at the feedback interval. `span` is the last frame’s shortest projected edge in camera pixels. Zero means no current fit. `rings` reports candidate count on a miss and is zero when a fit is available. Retain failed attempts. Charge all waiting time to the end-to-end measurement.
+
+### Version 3 browser check
+
+[Workflow 50370257652](https://github.com/zaitrarrio/sealed/actions/runs/50370257652) passed on the local Worker and the live endpoint. The deployed version held the coarse probe across 403 blank frames in 14 seconds. The first reporting interval with frame lock and valid packets arrived at 14.120 s. Framing completed at 14.365 s, with a 620 px measured short edge. Auto selected a binary 10×10 grid. The 64 KiB file verified in 21.767 s overall including the deliberate delay, with 0.590 s in the file phase. With the target visible from the start, the separate landscape simulation finished in 6.793 s overall. These were single synthetic runs. Real camera performance requires a new measurement.
+
 ## Sender timing and browser controls
 
 An earlier [Chrome trace](https://github.com/zaitrarrio/sealed/actions/runs/50237637502) showed 187 locked camera frames and only six sender updates in one fixed mode. A late animation callback now competes with a deadline timer. Each tick draws at most one fresh pattern and cancels the other callback. An actual background tab still stops.
 
 In a [live endpoint check](https://github.com/zaitrarrio/sealed/actions/runs/50238544716) after that change, the 64 KiB Auto file took 611 ms after tuning and 18,178 ms overall. Fixed 6×6 binary needed 1,977 ms overall. This prompted the Quick policy. The two browser windows used a synthetic 1280×720 camera, a 620-pixel square rotated 90° and a stationary 120×120-pixel white patch. The simulated sensor reads the sender canvas directly. Browser draw calls do not measure physical panel refreshes.
 
-### Replicated browser comparison
+### Historical browser comparison before the framing change
 
 The [paired workflow](https://github.com/zaitrarrio/sealed/actions/runs/50238935261) used Chrome 158, the simulated camera above and the live Maximal endpoint. The [individual timings](optical-results/browser-round.json) cover local and deployed runs. Below are **deployed** measurements from Start transfer to authenticated confirmation. The clock excludes opening the pages, scanning the invitation and granting camera permission.
 
@@ -91,7 +107,7 @@ The [paired workflow](https://github.com/zaitrarrio/sealed/actions/runs/50238935
 
 The five pairs alternated order. Quick delivered 2.17 times the aggregate verified bytes per second of the conservative reference, with an observed worst time of 0.988 s versus 1.989 s. It passed this screening comparison. For the short files, Quick's denser initial grid and faster cadence explain the difference. The files finished before the first speed trial. This test cannot attribute the gain to adaptation itself. In the longer transfer the controller changed from 8×8 at 20 fps to 8×8 at 30 fps after about two seconds. A fixed 8×8 control at each cadence is the next way to isolate the controller's contribution.
 
-The Auto run selected binary 10×10 and spent 0.586 seconds transferring after setup. The additional sweep cost made it much slower overall here. Use Quick for a first short transfer. Auto remains the default measurement sweep to gather comparison data. Keep the evidence for a single long transfer distinct from the five short pairs.
+The Auto run selected binary 10×10 and spent 0.586 seconds transferring after setup. The additional sweep cost made it much slower overall here. Use Quick for a first short transfer. Auto remains the default measurement sweep to gather comparison data. Keep the evidence for a single long transfer distinct from the five short pairs. These measurements predate the shorter v3 sweep.
 
 ## Repeat on commodity devices
 

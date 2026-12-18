@@ -1,0 +1,304 @@
+{
+  "experiment": "Synthetic portrait framing with a half-pixel offset. No physical camera or glare.",
+  "engine": "v24.24.0",
+  "canvas": "0.1.100",
+  "displayPx": 1838,
+  "width": 1080,
+  "height": 1920,
+  "rows": [
+    {
+      "projectedPx": 1400,
+      "grid": 2,
+      "locked": false,
+      "recovered": 0,
+      "slots": 4
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 2,
+      "locked": false,
+      "recovered": 0,
+      "slots": 4
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 2,
+      "locked": true,
+      "recovered": 4,
+      "slots": 4
+    },
+    {
+      "projectedPx": 900,
+      "grid": 2,
+      "locked": true,
+      "recovered": 4,
+      "slots": 4
+    },
+    {
+      "projectedPx": 760,
+      "grid": 2,
+      "locked": true,
+      "recovered": 4,
+      "slots": 4
+    },
+    {
+      "projectedPx": 540,
+      "grid": 2,
+      "locked": true,
+      "recovered": 4,
+      "slots": 4
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 6,
+      "locked": false,
+      "recovered": 0,
+      "slots": 36
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 6,
+      "locked": false,
+      "recovered": 0,
+      "slots": 36
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 6,
+      "locked": true,
+      "recovered": 36,
+      "slots": 36
+    },
+    {
+      "projectedPx": 900,
+      "grid": 6,
+      "locked": true,
+      "recovered": 36,
+      "slots": 36
+    },
+    {
+      "projectedPx": 760,
+      "grid": 6,
+      "locked": true,
+      "recovered": 36,
+      "slots": 36
+    },
+    {
+      "projectedPx": 540,
+      "grid": 6,
+      "locked": true,
+      "recovered": 36,
+      "slots": 36
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 8,
+      "locked": false,
+      "recovered": 0,
+      "slots": 64
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 8,
+      "locked": false,
+      "recovered": 0,
+      "slots": 64
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 8,
+      "locked": true,
+      "recovered": 64,
+      "slots": 64
+    },
+    {
+      "projectedPx": 900,
+      "grid": 8,
+      "locked": true,
+      "recovered": 64,
+      "slots": 64
+    },
+    {
+      "projectedPx": 760,
+      "grid": 8,
+      "locked": true,
+      "recovered": 64,
+      "slots": 64
+    },
+    {
+      "projectedPx": 540,
+      "grid": 8,
+      "locked": true,
+      "recovered": 64,
+      "slots": 64
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 12,
+      "locked": false,
+      "recovered": 0,
+      "slots": 144
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 12,
+      "locked": false,
+      "recovered": 0,
+      "slots": 144
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 12,
+      "locked": true,
+      "recovered": 144,
+      "slots": 144
+    },
+    {
+      "projectedPx": 900,
+      "grid": 12,
+      "locked": true,
+      "recovered": 144,
+      "slots": 144
+    },
+    {
+      "projectedPx": 760,
+      "grid": 12,
+      "locked": true,
+      "recovered": 144,
+      "slots": 144
+    },
+    {
+      "projectedPx": 540,
+      "grid": 12,
+      "locked": true,
+      "recovered": 144,
+      "slots": 144
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 16,
+      "locked": false,
+      "recovered": 0,
+      "slots": 256
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 16,
+      "locked": false,
+      "recovered": 0,
+      "slots": 256
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 16,
+      "locked": true,
+      "recovered": 256,
+      "slots": 256
+    },
+    {
+      "projectedPx": 900,
+      "grid": 16,
+      "locked": true,
+      "recovered": 256,
+      "slots": 256
+    },
+    {
+      "projectedPx": 760,
+      "grid": 16,
+      "locked": true,
+      "recovered": 256,
+      "slots": 256
+    },
+    {
+      "projectedPx": 540,
+      "grid": 16,
+      "locked": true,
+      "recovered": 0,
+      "slots": 256
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 20,
+      "locked": false,
+      "recovered": 0,
+      "slots": 400
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 20,
+      "locked": false,
+      "recovered": 0,
+      "slots": 400
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 20,
+      "locked": true,
+      "recovered": 400,
+      "slots": 400
+    },
+    {
+      "projectedPx": 900,
+      "grid": 20,
+      "locked": true,
+      "recovered": 204,
+      "slots": 400
+    },
+    {
+      "projectedPx": 760,
+      "grid": 20,
+      "locked": true,
+      "recovered": 245,
+      "slots": 400
+    },
+    {
+      "projectedPx": 540,
+      "grid": 20,
+      "locked": true,
+      "recovered": 0,
+      "slots": 400
+    },
+    {
+      "projectedPx": 1400,
+      "grid": 24,
+      "locked": false,
+      "recovered": 0,
+      "slots": 576
+    },
+    {
+      "projectedPx": 1130,
+      "grid": 24,
+      "locked": false,
+      "recovered": 0,
+      "slots": 576
+    },
+    {
+      "projectedPx": 1000,
+      "grid": 24,
+      "locked": true,
+      "recovered": 255,
+      "slots": 576
+    },
+    {
+      "projectedPx": 900,
+      "grid": 24,
+      "locked": true,
+      "recovered": 171,
+      "slots": 576
+    },
+    {
+      "projectedPx": 760,
+      "grid": 24,
+      "locked": true,
+      "recovered": 0,
+      "slots": 576
+    },
+    {
+      "projectedPx": 540,
+      "grid": 24,
+      "locked": true,
+      "recovered": 0,
+      "slots": 576
+    }
+  ]
+}
