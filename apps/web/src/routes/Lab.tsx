@@ -62,6 +62,15 @@ export function LabPage() {
         </Suspense>
       )}
 
+      <div className="stack">
+        <a href="https://sealed-optics.maximalize.workers.dev/" target="_blank" rel="noopener noreferrer" data-testid="open-optical-feedback">
+          Open live optical transfer lab ↗
+        </a>
+        <p className="muted">
+          Pair a second camera to compare black-and-white, grayscale and color modes. This experiment uses a
+          network connection for measurements and packet acknowledgments. File bytes travel through the screen.
+        </p>
+      </div>
       <Link to="/calibrate" className="subtle" data-testid="open-calibrate">
         Rank protocols
       </Link>

@@ -1,0 +1,52 @@
+# Sealed Optical Lab
+
+[Start a two-device transfer](https://sealed-optics.maximalize.workers.dev/) · [Experiment plan](../../docs/optical-iterations.md) · [Evidence and sources](../../docs/optical-research.md)
+
+This browser experiment uses a screen as the forward channel and a camera as the receiver. The file, file name and authentication tag travel through the optical channel. Both devices need an internet connection to exchange control messages. For fully offline use, use Sealed’s existing Air-gap or Broadcast modes. This lab has its own wire format. It does not interoperate with Facet streams or the mobile app.
+
+## Run a measurement
+
+1. Open the lab in a foreground tab on the sending display. A fresh QR appears. Anyone who can see this QR could copy the session key, so keep it private.
+2. Scan it with the receiving phone, or use **Copy private camera link** to open the receiver in a browser with a webcam. Tap **Start camera** and grant camera access. Only the receiving device processes the camera feed.
+3. Aim the camera so the square fills most of the image while all eight circles remain visible. Start with **64 KiB test file** and **Auto · black & white**. Tap **Start transfer** on the sending screen. The display will show rapidly changing patterns. Avoid this test if you are sensitive to flashing light. Use **Stop** to end it.
+4. A green outline shows where the camera found the screen. Hold the devices still for the baseline. For a new trial, rotate the device or move the reflection across a corner. If the entire target is clipped, move the light or change angle. Data hidden in every exposure cannot be recovered.
+5. On success, the receiver offers **Save verified file**. The sender reports verified file bytes per transfer second plus total elapsed time including tuning. **Save measurements** exports JSON locally. The report excludes the file, name, images, pairing link and secret. It includes display and available camera dimensions, timings, packet counts, profile selections and the input byte count. A failed initiated test also offers the report while the tab is open.
+
+**Auto · black & white** limits both discovery and later adaptation to two light levels. **Compare grayscale** adds locally calibrated four-level luminance. **Compare all** also allows quad and RGB. Fixed modes bypass calibration and rate adaptation, retaining local correction and selective retransmission. They are useful for controlled comparisons. The camera selector requests 720p, 1080p or 4K, subject to the browser and camera. Dense modes need sufficient pixels on both devices.
+
+The experimental file limit is 128 MiB. The current Web Crypto path buffers the whole file and intermediate data in memory. Try small files first, especially on phones. There is no resume across page refreshes. The camera stops on completion or cancellation. Keep both pages in the foreground. The relay times out a room after four hours. A stalled receive ends after 30 seconds without new packets.
+
+## Build and test
+
+Use Node 24 from the repository root. The static build strips types from the existing GF(256) and Reed–Solomon sources. It creates two ignored JavaScript modules in public and an equivalent single-file Cloudflare Worker in dist. No dependencies are downloaded by the browser.
+
+```sh
+cd apps/optical-lab
+node build.mjs
+node --test test/*.test.js
+```
+
+For a standalone development toolchain, place the dev packages outside the workspace. This keeps the monorepo lockfile unchanged.
+
+```sh
+TOOLS="$(mktemp -d)"
+npm install --prefix "$TOOLS" --no-audit --no-fund @napi-rs/canvas@0.1.100 playwright@1.56.0 wrangler@4.149.0
+export NODE_PATH="$TOOLS/node_modules"
+export PATH="$TOOLS/node_modules/.bin:$PATH"
+node iterate.mjs
+node iterate.mjs --full
+```
+
+For browser tests, set CHROME to a local Chrome executable or install the Playwright browser. Run the local Worker with `wrangler dev --local --port 8787`. With the same environment in a second terminal run `node e2e.mjs`. The camera fixture rotates the sender canvas by 90 degrees, covers part with white and sends it through a MediaStream and browser video element. No camera permission is required for this test. The [workflow](../../.github/workflows/optical-feedback.yml) checks local Wrangler and can test the live deployment with generated data.
+
+## Wire and privacy boundaries
+
+- A random 128-bit room ID identifies one screen and one camera. A separate random 256-bit AES key is embedded in the pairing URL fragment and removed from the receiver address bar on load. Fragments may live in scanner history or a clipboard. Keep the link private. A person who copies it can impersonate a receiver. This experimental protocol has no device identity check or independent audit.
+- The file envelope is a 12-byte random IV followed by AES-GCM ciphertext with a 128-bit authentication tag. The cleartext contains a two-byte big-endian UTF-8 file name length, name and file bytes. Additional authenticated data binds the protocol version and random run number. The receiver does not expose bytes before successful authentication. The sender relies on the receiver’s completion signal. Use test data until there is a security review.
+- Each optical tile carries 112 bytes. The first 12 encode the run, packet ID and total wire length in big-endian 32-bit fields. The following 80 bytes are data, padded in the last packet. CRC-32 covers those 92 bytes. Sixteen Reed–Solomon parity bytes protect the resulting 96 bytes. A direct CRC check avoids syndrome work on intact tiles. Corrupted tiles get hard correction and a bounded erasure retry. The final file authentication is separate from the CRC.
+- A hibernating Durable Object forwards only validated messages between connected peers. The screen announces the run, phase, epoch and mode. The receiver sends readiness, counters, frame dimensions, ACKs and completion. The relay can infer timing and approximate size. It has no file upload endpoint and does not persist measurements. An expiry alarm is its durable state. A 16 KiB ASCII cap and 60 messages per second per socket bound normal control traffic. There is no global abuse quota.
+- WebSocket control is required for this experiment. The data plane never substitutes a network file transfer on a failed optical test. Destination links, keys and file names must stay out of logs, screenshots and reports.
+
+## Deployment
+
+The live Worker is **sealed-optics** in **Maximal**, bound to the SQLite-backed **PairRoom** class as **ROOMS**. The existing web app and relay use different Workers. Confirm the account’s Workers subdomain is **maximalize** before updating. Use the Worker module in `dist/worker.mjs` for API deployment. It contains the static responses and needs no ASSETS binding. The Wrangler configuration instead maps public through ASSETS with the same response policy. The initial v1 SQLite migration is applied only once. The workflow does not store Cloudflare credentials or publish on push.

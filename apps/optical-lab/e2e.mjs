@@ -96,6 +96,11 @@ async function scenario(name) {
       await screen.selectOption("#profile", name === "gray" ? "21" : "4");
     }
 
+    if (name === "mono") await screen.selectOption("#profile", "2");
+    if (name === "quick" || name === "sustained") {
+      await screen.selectOption("#profile","quick");
+      if (name === "sustained") await screen.selectOption("#payload","1048576");
+    }
     await screen.click("#copy");
     await screen.waitForFunction(() => window.copiedLink?.startsWith(location.origin + "/#"));
     const popup = screen.waitForEvent("popup");
@@ -104,7 +109,7 @@ async function scenario(name) {
     await camera.waitForLoadState("domcontentloaded");
     await camera.evaluate(instruments);
     assert.ok(await camera.evaluate(() => !!window.opener?.document.getElementById("target")), "Sender canvas missing");
-    await camera.evaluate(mono => { window.verifyMono = mono; }, name === "gray" || name === "auto");
+    await camera.evaluate(mono => { window.verifyMono = mono; }, name !== "fixed");
     await camera.click("#enable");
     await screen.click("#start", {timeout:8000});
     await screen.locator("#target").waitFor();
@@ -129,12 +134,12 @@ async function scenario(name) {
         await writeFile("dist/" + process.env.EVIDENCE + "-" + name + ".json",JSON.stringify(report,null,2));
       }
       assert.equal(report.acquisition, "monochrome-rings");
-      if (name === "auto") {
+      if (name !== "gray" && name !== "fixed") {
         for (const m of [...report.calibration, ...report.changes])
           assert.equal(report.profiles[m.profile].bits, 1, "Auto used a nonbinary mode");
       }
       console.log("Verified", name, {fileBytes: report.result.fileBytes,
-        ms: Math.round(report.result.transferMs), frames:report.result.dataFrames, deadline:report.result.deadlinePaints, mode:report.profiles[report.changes.at(-1).profile].name});
+        ms: Math.round(report.result.transferMs), overallMs: Math.round(report.result.overallMs), frames:report.result.dataFrames, deadline:report.result.deadlinePaints, mode:report.profiles[report.changes.at(-1).profile].name});
       assert.equal(report.result.fileBytes, bytes.length);
       assert.ok(report.result.bytesPerSecond > 0);
       if (name !== "fixed") assert.equal(await camera.evaluate(() => !!window.chroma), false);
@@ -143,9 +148,15 @@ async function scenario(name) {
         assert.equal(report.changes[0].profile, name === "gray" ? 21 : 4);
         assert.ok(bytes.equals(supplied), "Recovered file content differs");
       } else {
-        assert.equal(bytes.length, 65536);
-        assert.ok(report.calibration.length > 2, "Sweep report incomplete");
-        assert.ok(messages.get("mode") > 2, "Automatic sweep did not change modes");
+        assert.equal(bytes.length, name === "sustained" ? 1048576 : 65536);
+        assert.ok(report.result.overallMs >= report.result.transferMs);
+        if (name === "auto") {
+          assert.ok(report.calibration.length > 2, "Sweep report incomplete");
+          assert.ok(messages.get("mode") > 2, "Automatic sweep did not change modes");
+        } else {
+          assert.equal(report.calibration.length, 0);
+          if (name === "mono") assert.equal(report.changes[0].profile, 2);
+        }
         assert.ok(messages.get("stats") > 1, "Missing live measurements");
       }
       assert.ok(messages.get("ack") > 0, "Missing optical acknowledgments");
@@ -171,7 +182,9 @@ async function scenario(name) {
 }
 
 try {
-  for (const name of ["fixed", "gray", "auto", "stop"]) await scenario(name);
+  const cases = ["fixed", "gray", "mono", "auto", "stop"];
+  if (process.env.QUICK) cases.push("quick", "sustained");
+  for (const name of cases) await scenario(name);
 } finally {
   await browser.close();
 }

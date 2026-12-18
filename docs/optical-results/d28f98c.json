@@ -1,0 +1,519 @@
+{
+  "full": true,
+  "engine": "v24.24.0",
+  "moduleSha256": "938b2a128a6ef01858fd7f765ad74fb5c45da458d02af8a138b455d007b2c918",
+  "notice": "Synthetic experiments. Decode times, packet yield and simulated clocks do not measure physical transfer speed.",
+  "criteria": {
+    "geometry": true,
+    "integrity": true,
+    "recovery": true,
+    "delay": true,
+    "controller": true,
+    "equalization": true
+  },
+  "monoYield": [
+    {
+      "scene": "front",
+      "slots": 8380,
+      "direct": 1648,
+      "equalized": 2220
+    },
+    {
+      "scene": "tilt",
+      "slots": 8380,
+      "direct": 552,
+      "equalized": 910
+    },
+    {
+      "scene": "mirror",
+      "slots": 8380,
+      "direct": 652,
+      "equalized": 994
+    },
+    {
+      "scene": "glare",
+      "slots": 8380,
+      "direct": 789,
+      "equalized": 1335
+    },
+    {
+      "scene": "corner",
+      "slots": 8380,
+      "direct": 979,
+      "equalized": 1423
+    },
+    {
+      "scene": "split",
+      "slots": 8380,
+      "direct": 921,
+      "equalized": 1576
+    },
+    {
+      "scene": "4:2:0",
+      "slots": 8380,
+      "direct": 1000,
+      "equalized": 1212
+    }
+  ],
+  "registrationMs": {
+    "cold": {
+      "median": 3.6312,
+      "p95": 5.8553,
+      "max": 20.065
+    },
+    "tracked": {
+      "median": 0.3563,
+      "p95": 5.5943,
+      "max": 7.7842
+    }
+  },
+  "combinedLuma": {
+    "px560": [
+      {
+        "mode": "binary",
+        "slots": 600,
+        "accepted": 55
+      },
+      {
+        "mode": "gray4",
+        "slots": 600,
+        "accepted": 435
+      }
+    ],
+    "px640": [
+      {
+        "mode": "binary",
+        "slots": 600,
+        "accepted": 475
+      },
+      {
+        "mode": "gray4",
+        "slots": 600,
+        "accepted": 460
+      }
+    ]
+  },
+  "layout": {
+    "slots": 2992,
+    "accepted": {
+      "clean": {
+        "32x32": 2992,
+        "64x16": 2992,
+        "128x8": 2992,
+        "16x64": 2992,
+        "8x128": 2992
+      },
+      "cut": {
+        "32x32": 2418,
+        "64x16": 2315,
+        "128x8": 1877,
+        "16x64": 2255,
+        "8x128": 1644
+      },
+      "scan": {
+        "32x32": 2474,
+        "64x16": 2316,
+        "128x8": 1904,
+        "16x64": 2372,
+        "8x128": 1864
+      },
+      "glare": {
+        "32x32": 2263,
+        "64x16": 2048,
+        "128x8": 1956,
+        "16x64": 2078,
+        "8x128": 1758
+      },
+      "cover": {
+        "32x32": 2474,
+        "64x16": 2482,
+        "128x8": 2185,
+        "16x64": 2347,
+        "8x128": 2023
+      },
+      "combined": {
+        "32x32": 1875,
+        "64x16": 1598,
+        "128x8": 1266,
+        "16x64": 1648,
+        "8x128": 1101
+      }
+    }
+  },
+  "controller": [
+    {
+      "phases": [
+        "front",
+        "4:2:0",
+        "front"
+      ],
+      "legacy": {
+        "packets": 296607,
+        "pctIdeal": 73.47,
+        "duringPctIdeal": 59.86,
+        "afterPctIdeal": 65.61,
+        "maxStallS": 4.25,
+        "dropResponseS": 6,
+        "recoveryS": 19,
+        "switches": 8
+      },
+      "auto": {
+        "packets": 367116,
+        "pctIdeal": 92.47,
+        "duringPctIdeal": 81.65,
+        "afterPctIdeal": 91.04,
+        "maxStallS": 1.75,
+        "dropResponseS": 2,
+        "recoveryS": 3.25,
+        "switches": 8
+      }
+    },
+    {
+      "phases": [
+        "front",
+        "tilt",
+        "front"
+      ],
+      "legacy": {
+        "packets": 342243,
+        "pctIdeal": 87.75,
+        "duringPctIdeal": 68.3,
+        "afterPctIdeal": 86.69,
+        "maxStallS": 2,
+        "dropResponseS": 4,
+        "recoveryS": 10.25,
+        "switches": 8
+      },
+      "auto": {
+        "packets": 386295,
+        "pctIdeal": 93.39,
+        "duringPctIdeal": 84.09,
+        "afterPctIdeal": 92.74,
+        "maxStallS": 1,
+        "dropResponseS": 1.5,
+        "recoveryS": 3,
+        "switches": 7
+      }
+    },
+    {
+      "phases": [
+        "front",
+        "glare",
+        "front"
+      ],
+      "legacy": {
+        "packets": 404515,
+        "pctIdeal": 94.25,
+        "duringPctIdeal": 68.13,
+        "afterPctIdeal": 100,
+        "maxStallS": 0.25,
+        "dropResponseS": 0,
+        "recoveryS": 0,
+        "switches": 0
+      },
+      "auto": {
+        "packets": 419193,
+        "pctIdeal": 96.93,
+        "duringPctIdeal": 91.43,
+        "afterPctIdeal": 97.5,
+        "maxStallS": 0.25,
+        "dropResponseS": 1.75,
+        "recoveryS": 2.5,
+        "switches": 6
+      }
+    },
+    {
+      "phases": [
+        "4:2:0",
+        "glare",
+        "front"
+      ],
+      "legacy": {
+        "packets": 96080,
+        "pctIdeal": 27.27,
+        "duringPctIdeal": 31.86,
+        "afterPctIdeal": 20.05,
+        "maxStallS": 0.25,
+        "dropResponseS": null,
+        "recoveryS": null,
+        "switches": 0
+      },
+      "auto": {
+        "packets": 319029,
+        "pctIdeal": 89.76,
+        "duringPctIdeal": 66.42,
+        "afterPctIdeal": 96.32,
+        "maxStallS": 0.5,
+        "dropResponseS": 11.25,
+        "recoveryS": 4.75,
+        "switches": 5
+      }
+    }
+  ],
+  "delay700KiBs": {
+    "fixed": 53.348,
+    "adaptive": 98.489
+  },
+  "frequency": [
+    {
+      "condition": {
+        "name": "clear"
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "deltaPercentagePoints": 0
+    },
+    {
+      "condition": {
+        "name": "disk 1.5",
+        "radius": 1.5
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "deltaPercentagePoints": 0
+    },
+    {
+      "condition": {
+        "name": "disk 2.5",
+        "radius": 2.5
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 0.9838,
+        "tunedGain": 1,
+        "matchedBlocks": 2590,
+        "tunedFraction": 0.99923
+      },
+      "deltaPercentagePoints": -0.07716
+    },
+    {
+      "condition": {
+        "name": "disk 3.5",
+        "radius": 3.5
+      },
+      "binary": {
+        "rawFraction": 0.85532,
+        "tunedGain": 1,
+        "matchedBlocks": 2591,
+        "tunedFraction": 0.99961
+      },
+      "dct": {
+        "rawFraction": 0.82793,
+        "tunedGain": 4,
+        "matchedBlocks": 2521,
+        "tunedFraction": 0.97261
+      },
+      "deltaPercentagePoints": -2.70062
+    },
+    {
+      "condition": {
+        "name": "disk 4.5",
+        "radius": 4.5
+      },
+      "binary": {
+        "rawFraction": 0.11574,
+        "tunedGain": 4,
+        "matchedBlocks": 537,
+        "tunedFraction": 0.20718
+      },
+      "dct": {
+        "rawFraction": 0.28048,
+        "tunedGain": 4,
+        "matchedBlocks": 928,
+        "tunedFraction": 0.35802
+      },
+      "deltaPercentagePoints": 15.08488
+    },
+    {
+      "condition": {
+        "name": "disk 5.5",
+        "radius": 5.5
+      },
+      "binary": {
+        "rawFraction": 0.03858,
+        "tunedGain": 0,
+        "matchedBlocks": 100,
+        "tunedFraction": 0.03858
+      },
+      "dct": {
+        "rawFraction": 0.06829,
+        "tunedGain": 0,
+        "matchedBlocks": 177,
+        "tunedFraction": 0.06829
+      },
+      "deltaPercentagePoints": 2.97068
+    },
+    {
+      "condition": {
+        "name": "Gaussian 1",
+        "sigma": 1
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "deltaPercentagePoints": 0
+    },
+    {
+      "condition": {
+        "name": "Gaussian 1.5",
+        "sigma": 1.5
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 0.97994,
+        "tunedGain": 1,
+        "matchedBlocks": 2590,
+        "tunedFraction": 0.99923
+      },
+      "deltaPercentagePoints": -0.07716
+    },
+    {
+      "condition": {
+        "name": "Gaussian 2",
+        "sigma": 2
+      },
+      "binary": {
+        "rawFraction": 0.86304,
+        "tunedGain": 1,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 0.86574,
+        "tunedGain": 4,
+        "matchedBlocks": 2558,
+        "tunedFraction": 0.98688
+      },
+      "deltaPercentagePoints": -1.31173
+    },
+    {
+      "condition": {
+        "name": "Gaussian 2.5",
+        "sigma": 2.5
+      },
+      "binary": {
+        "rawFraction": 0.46489,
+        "tunedGain": 4,
+        "matchedBlocks": 2549,
+        "tunedFraction": 0.98341
+      },
+      "dct": {
+        "rawFraction": 0.62539,
+        "tunedGain": 4,
+        "matchedBlocks": 2293,
+        "tunedFraction": 0.88465
+      },
+      "deltaPercentagePoints": -9.87654
+    },
+    {
+      "condition": {
+        "name": "Gaussian 3",
+        "sigma": 3
+      },
+      "binary": {
+        "rawFraction": 0.19059,
+        "tunedGain": 4,
+        "matchedBlocks": 1734,
+        "tunedFraction": 0.66898
+      },
+      "dct": {
+        "rawFraction": 0.37191,
+        "tunedGain": 4,
+        "matchedBlocks": 1648,
+        "tunedFraction": 0.6358
+      },
+      "deltaPercentagePoints": -3.3179
+    },
+    {
+      "condition": {
+        "name": "horizontal motion 7",
+        "motion": 7
+      },
+      "binary": {
+        "rawFraction": 1,
+        "tunedGain": 0,
+        "matchedBlocks": 2592,
+        "tunedFraction": 1
+      },
+      "dct": {
+        "rawFraction": 0.85262,
+        "tunedGain": 1,
+        "matchedBlocks": 2340,
+        "tunedFraction": 0.90278
+      },
+      "deltaPercentagePoints": -9.72222
+    },
+    {
+      "condition": {
+        "name": "horizontal motion 11",
+        "motion": 11
+      },
+      "binary": {
+        "rawFraction": 0.34684,
+        "tunedGain": 0,
+        "matchedBlocks": 899,
+        "tunedFraction": 0.34684
+      },
+      "dct": {
+        "rawFraction": 0.1277,
+        "tunedGain": 0,
+        "matchedBlocks": 331,
+        "tunedFraction": 0.1277
+      },
+      "deltaPercentagePoints": -21.91358
+    }
+  ],
+  "evidenceSHA256": {
+    "geometry": "d81573bcb5c621efd87505d57fa5ee01a7dac1d671b207eef7c41cc46fda912b",
+    "adaptation": "79c25544f2ef79e2b9110ec21fd56e8b15b2c0b09c8ade1dea1a00ee0f87f3ca",
+    "fixed-timeout": "bd83dc96d517d086c614bc50c73451f951f05e819aff6922824dc113c039370b",
+    "repair": "348bf0509c18078b7008719142a134f43e73ba5222d76e201c9397e713ca6045",
+    "frequency": "875efbe033be7884c4bdb83c44a1f85d505e17143fdf29aa9121d79923e5e684",
+    "stripes": "81e520097af2372c9bcf409ca7d1eb7cd1de6093e6da4bd989a0f27c832e1332",
+    "color": "c2921febdffda4fc11741a77ba6c9b27b0521326f06e7a1086d18416a07e309c",
+    "gray": "a559b6841cf22f7b56fea68a641e6cf6cf81b30d4695164e425e79abaaa32ebf",
+    "gray-holdout": "dd0ed4f9ee42e6559a65f75dfe6a9aeceb64e34b672048ec938029c27ab25945",
+    "direct": "f7ac5a013db1535a92deed78d40ad7ab640e4ede56fcb7b813c31512a12b29b2",
+    "equalized": "e75b4993088452b640afc4580a0e3a99f5db213dde8afe6ff5064a519d5c95f1",
+    "all-profiles": "6ee77285f36f562c9e7ff55ec99eb9a1758efb3e81c01f852e823b3924a6ecf1"
+  }
+}

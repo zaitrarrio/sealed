@@ -1,0 +1,66 @@
+# How to improve Sealed’s screen-to-camera link
+
+[Open the live lab](https://sealed-optics.maximalize.workers.dev/) · [Run the software](../apps/optical-lab/README.md) · [Research and engineering sources](optical-research.md)
+
+## Objective
+
+Maximize original file bytes successfully authenticated per wall-clock second. Start the clock on **Start transfer**. Stop it when the sender receives confirmation of successful authentication. Count zero useful bytes for failed files and charge their elapsed time. Report transfer-only speed separately to expose the price of calibration. Count each source byte at most once. Keep corruption, lost sessions and time to regain a signal visible alongside throughput.
+
+A 128 MB file in 120 seconds requires 1,066,667 verified B/s including setup. With a 20-second setup the remaining 100 seconds require 1,280,000 B/s. At 80 useful bytes per tile and 30 new frames/s that consumes 534 successful tiles every frame. Even the 24×24 profile would need at least 92.6% of its slots, before other overhead. A 24×24 binary frame alone has 768 modules across the data area. A 1080-pixel square fully in camera view offers only 1.18 sensor pixels per module. Treat this target as unproven. Measure the projected square and useful exposures before attempting this file size.
+
+## Starting from the channel
+
+Resolve four questions independently. How much of the display can the sensor see? Which spatial frequencies and light levels survive the lens and image pipeline? How much of a single refresh is visible to the rolling shutter? How many distinct verified packets can the processor recover before the next exposure? Increasing nominal bits per cell helps only when it improves the last number.
+
+| Candidate | Why test it | Current decision and evidence that would change it |
+| --- | --- | --- |
+| Direct black and white | One decision boundary, no hue dependency, maximum nominal contrast | Default for discovery, tracking, data and fallback. Use per-tile reference levels, bounded blur correction and independent integrity checks. |
+| Four luminance levels | Same packet with 24 rather than 32 modules per side | Available under **Compare grayscale**. Four local calibration levels and a bounded search over blur corrections. Promote only if it wins verified paired file trials at several exposures. |
+| Color | More data at a given optical pitch if independent channels survive capture | Optional comparator. Keep disabled for default acquisition and adaptation. Test the camera's actual processing, including chroma subsampling. |
+| Strips aligned to readout | Limits damage from a clean horizontal exposure boundary | Keep square packets. Revisit strips if the dominant loss is a stable, aligned tear and they win after rotation and glare tests. |
+| Orthogonal spatial carriers | Redistribute energy toward frequencies that survive blur | Retain a luminance DCT experiment. Test adaptive carrier loading if severe defocus dominates after better focus and local equalization. This test covers sign-coded coefficients, not an optimized OFDM modem. |
+| Pulse timing or inter-frame differences | May reject slowly varying light | A display’s accessible update cadence, missing camera frames and the need for a clean reference can eliminate that gain. Test a matched two-frame differential code only after measuring frame continuity. Use static pilots as the control. |
+| Existing Facet, QR and fountain modes | Interoperability and operation with no network | Keep the shipped offline path intact. Run the existing Lab’s benchmark as an external reference. A connected retry system and a one-way fountain stream have different overhead. No superiority claim follows from comparing nominal rates. |
+
+## One closed loop
+
+The sender probes display-feasible patterns. Each trial has a new epoch carried in both the command and the probe data. The receiver must recover the exact expected probe bytes. A missed window scores zero. Rank by unique checked bytes over elapsed time with at least three observations, three distinct packets and 40% frame lock. Repeat the leaders in reverse order and use the lower result. A winning probe still has to pass an independent file transfer.
+
+During the file transfer, keep the 80-byte packet size fixed across mode changes. The screen moves packets between positions, tracks outstanding IDs and adjusts retry delay from unambiguous acknowledgments. A partially clipped tile can be lost while its neighbors survive. A drop in new-packet rate below half the measured reference prompts a lower-capacity mode after two poor windows, sooner on a locked blackout. After stability, a trial must deliver 10% more than the preceding rate to stay. Failed trials back off. The adaptive controller can only probe settings allowed by the selected mode family.
+
+## Reproduce the decisions
+
+From the [lab directory](../apps/optical-lab), follow its setup instructions, then run the following commands. Each experiment writes machine-readable results. The complete round writes source-module and evidence hashes in `dist/iteration/summary.json`. The **Optical lab** workflow also runs the full round on manual dispatch and saves the JSON with the Worker bundle.
+
+```sh
+node build.mjs
+node --test test/*.test.js
+node iterate.mjs --full
+```
+
+| Dimension | Paired experiment | Observed result from this revision |
+| --- | --- | --- |
+| Pose tracking | `node experiments/geometry.mjs --mono` | 88/88 visible frames locked, 8/8 blackouts rejected, first frame reacquisition after all 4 blackouts. Median geometry time fell from 3.63 to 0.36 ms. P95 remained 5.59 ms with reacquisition. |
+| Binary blur | `node bench.mjs --node --mono --gain=0`, then repeat with `--gain=40` | 6,541 to 9,670 correct tiles across the same 720p exposures and settings. The 8×8, 20 fps tilt case rose from 96 to 275 of 320. The smallest 2×2 mixed case lost two tiles. These totals include deliberately oversampled modes and repeated densities. |
+| Luminance | `node experiments/grayscale.mjs`, repeat with `--side=640` | With simulated blur, glare, gamma and 4:2:0, the 10×10 binary and gray modes recovered 55 and 435 of 600 at 560 px, then 475 and 460 at 640 px. Resolution changes the winner. |
+| Modulation | `node experiments/color.mjs` | Compares exact recovery for binary, quad and RGB at matched tile count and 15 fps. The data regions occupy the same area, so module pitch changes. Geometry is supplied. |
+| Packet shape | `node experiments/stripes.mjs --frames=17 --seed=292130` | Across 11 rolls, square packets recovered 1,875/2,992 under combined glare and scanning. Horizontal 128×8 strips recovered 1,266. Under an aligned tear alone the strips won. |
+| Spatial transform | `node experiments/frequency.mjs` | At 2.5 px Gaussian sigma, equalized binary recovered 98.34% of held-out blocks, DCT 88.47%. At 4.5 px disk radius the rates were 20.72% and 35.80%. Ideal timing and geometry, matched peak and mean, different RMS amplitudes. |
+| Retry scheduling | `node experiments/repair.mjs` and `--fixed-rto` | Shuffling verified 120/120 partially visible files vs 108/120 without shuffling. Both stalled on 12 completely blocked trials. Simulated 700 ms ACK lag gave 98.49 KiB/s with measured timeouts vs 53.35 with fixed timeouts. Assumes zero execution cost. |
+| Controller | `node experiments/adaptation.mjs` | In 100 seeded 60-second replays of a color-degrading transition, median longest stalls fell from 4.25 to 1.75 seconds and recovery from 19 to 3.25 seconds. The replay freezes the first 12 profiles’ earlier observations for comparison. It does not characterize the new binary-only default. |
+
+The software round rejects wrong packets, stale poses, missed reacquisition, incomplete recoverable repair trials and regressions specified in [iterate.mjs](../apps/optical-lab/iterate.mjs). It also checks aggregate binary yield and limits per-scene regressions to 5%. These engineering cutoffs are proposed criteria. All the above measurements are synthetic and use separate denominators. They are not physical transfer speeds.
+
+[Full iteration summary](optical-results/d28f98c.json) · [1080p synthetic results](optical-results/1080p-synthetic.csv)
+
+The full round on commit `d28f98c` predates the browser scheduling change. At 1080p, the decoder locked on all 910 target exposures and rejected all 26 clutter controls. Across 26 settings and seven visible scenes, it accepted 62,137 correct packets and zero incorrect packets. Many packets were lost, especially when the target was too small for the grid. The CSV’s ceiling column uses target frame rate and decode time alone. It excludes display, sensor, control and repair overhead.
+
+## Repeat on commodity devices
+
+1. Choose one sender, one receiver and a fixed location. Record device models, browser, display brightness and refresh rate, measured camera dimensions, approximate distance, orientation, lighting and revision. Use the generated file sizes to avoid transferring private data.
+2. Run 64 KiB initially. Then compare 1 MiB, and 10 MiB once stable. For the first comparison select fixed **Mono 6×6 · 15 fps** versus **Auto · black & white**. For the next comparison select the winning binary policy versus **Compare grayscale**. Keep colors optional. Hold file size, hardware, camera setting and lighting fixed within each group.
+3. Alternate A/B and B/A to reduce warm-up bias. Save the JSON from every trial, including failures. Pair filenames across folders. For an interruption before a report exists, record the failure and elapsed time separately and do not advance that batch. Run at least five pairs per condition. Repeat front-facing, 37° roll, 90° roll, tilted, stationary glare, moving glare and brief complete blockage. Require a clean stop without false completion under sustained blockage.
+4. Run `node compare.mjs reference-folder candidate-folder`. A candidate moves to replication if it verifies every file, gains at least 10% verified bytes over total elapsed time, and keeps the observed p95 elapsed time within 10% of the reference. Five pairs are a screening run. Repeat at least 20 pairs on a second day and a second camera before selecting a general default. Record worst failures and uncertainty alongside medians.
+5. Change one mechanism and rerun both the synthetic control and the losing physical condition. Revert a regression even if it raises the best-case peak. If lock is low, improve registration or framing. If lock is high but CRC yield is low, change pitch, contrast, equalization or hold time. If packets repeat, inspect presentation cadence and ACK latency. If decode plus readback approaches the frame budget, compare a cropped luma path, SIMD WebAssembly and WebGPU using identical frames. Count copies, queue drops and verification time. Keep the worker CPU path until an accelerator wins the end-to-end comparison.
+
+The hardware experiment requires an actual display and camera. A browser fixture that copies the canvas into a simulated camera can validate a complete protocol round trip, but it bypasses lens, sensor, lighting and true display timing.
