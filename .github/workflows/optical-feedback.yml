@@ -16,7 +16,7 @@ concurrency:
 jobs:
   lab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: apps/optical-lab
@@ -45,13 +45,19 @@ jobs:
           pid=$!
           trap 'kill "$pid" || true' EXIT
           curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8787/health || { cat "$RUNNER_TEMP/lab.log"; exit 1; }
-          node e2e.mjs
+          EVIDENCE=local node e2e.mjs
       - name: Stress camera geometry and payload recovery
         run: node bench.mjs --frames=2 --json > dist/bench.json
       - name: Check deployed lab with generated data
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feature/optical-feedback'
-        run: LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
+        run: EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
+      - name: Run the full paired optimization round
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/optics" --no-audit --no-fund @napi-rs/canvas@0.1.100
+          node iterate.mjs --full
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: sealed-optics
           path: apps/optical-lab/dist/

@@ -117,6 +117,17 @@ async function scenario(name) {
         null, { timeout: 5000 });
       const report = JSON.parse((await save(screen, "#report")).toString());
       assert.equal(report.result.verified, true);
+      const epochs = new Map();
+      for (const r of report.observations) epochs.set(r.epoch,r);
+      console.log("Received",JSON.stringify([...epochs.values()].map(r => ({
+        profile:r.profile, displayUpdates:r.displayed, locked:r.locked, seen:r.seen,
+        valid:r.valid, unique:r.unique, dropped:r.dropped, retryMs:r.retryMs,
+        elapsed:r.ms, decodedMs:Math.round(r.decodeUs/1000),
+      }))));
+      if (process.env.EVIDENCE) {
+        const { writeFile } = await import("node:fs/promises");
+        await writeFile("dist/" + process.env.EVIDENCE + "-" + name + ".json",JSON.stringify(report,null,2));
+      }
       assert.equal(report.acquisition, "monochrome-rings");
       if (name === "auto") {
         for (const m of [...report.calibration, ...report.changes])
