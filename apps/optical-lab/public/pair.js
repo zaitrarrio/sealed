@@ -54,17 +54,40 @@ export function drawCode(canvas, url) {
 }
 
 const base64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
-export async function session() {
-  const hash = location.hash.slice(1);
-  const camera = !!hash;
-  if (camera && !/^[0-9a-f]{32}\.[\w-]{43}$/.test(hash)) throw Error("Invalid pairing link. Scan the screen again.");
+const invitation = /^[0-9a-f]{32}\.[\w-]{43}$/;
+const preference = "sealed.optics.role";
+
+// A scanned invitation overrides the saved role. Store only a role, never
+// the private link, room or key. Explicit routes also work without storage.
+export function entry(url, browser) {
+  const hash = url.hash.slice(1);
+  const token = invitation.test(hash) ? hash : "";
+  let role = url.searchParams.has("receive") ? "receive" : url.searchParams.has("send") ? "send" : null;
+  if (hash) role = "receive";
+  try {
+    if (!role) role = browser.localStorage.getItem(preference);
+    else if (!hash || token) browser.localStorage.setItem(preference,role);
+  } catch { /* Private browsing can disable storage. */ }
+  const camera = role === "receive";
+  return { camera, home:camera ? "/?receive" : "/?send", token, invalid:!!hash && !token };
+}
+
+// Never navigate to scanned text. Accept only this deployment's exact link.
+export function scannedToken(text, origin) {
+  const prefix = origin + "/#";
+  if (typeof text !== "string" || !text.startsWith(prefix)) return "";
+  const token = text.slice(prefix.length);
+  return invitation.test(token) ? token : "";
+}
+
+export async function session(camera, hash = "") {
+  if (camera && !invitation.test(hash)) throw Error("Invalid pairing link. Scan the screen again.");
   const room = camera ? hash.slice(0,32) :
     [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,"0")).join("");
   const raw = camera ? Uint8Array.from(atob(hash.slice(33).replaceAll("-","+").replaceAll("_","/")+"="),
     c => c.charCodeAt(0)) : crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey("raw",raw,"AES-GCM",false,[camera ? "decrypt" : "encrypt"]);
-  const link = location.origin + "/#" + room + "." + base64(raw);
-  if (camera) history.replaceState(null, "", "/");
+  const link = camera ? undefined : location.origin + "/#" + room + "." + base64(raw);
   const socketURL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host +
     "/pair/" + room + (camera ? "/camera" : "/screen");
   return {camera, key, link, socketURL};

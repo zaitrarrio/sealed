@@ -2,7 +2,7 @@
 // Chromium still runs the UI, Worker, actual camera pipeline, feedback relay,
 // encryption and download. Only the camera source and clipboard are simulated.
 // LATE=1 adds delayed acquisition. LATE=only runs that regression in isolation.
-// FAST=only checks just the two portrait Fast transfers.
+// FAST=only checks the portrait Fast transfers and receiver restart.
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -72,7 +72,12 @@ function instruments() {
         ctx.fillStyle = "#293341";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (target.hidden || !target.width) {
-          // Before Start, feed only the stationary guide to the phone.
+          // Repeat sessions must actually read the new QR from the camera.
+          const qr = window.opener.document.getElementById("qr");
+          if (qr && !qr.hidden && !window.holdTarget) {
+            ctx.drawImage(qr,(canvas.width-490)/2,(canvas.height-490)/2,490,490);
+            return;
+          }
           const guide = window.opener.document.getElementById("guide");
           if (window.fastCapture && !window.holdTarget && guide && !guide.hidden)
             ctx.drawImage(guide,(canvas.width-side)/2,(canvas.height-side)/2,side,side);
@@ -111,6 +116,53 @@ async function save(page, selector) {
   return Buffer.concat(chunks);
 }
 
+async function restartReceiver(camera) {
+  let connections = 0;
+  camera.on("websocket", () => connections++);
+  // Compare routes inside the browser so a malformed link cannot leak into CI.
+  const receiverLinks = () => camera.evaluate(() => {
+    const start = location.origin + "/?receive";
+    return location.href === start && ["header a","#restart"].every(selector =>
+      document.querySelector(selector).href === start);
+  });
+  assert.ok(await receiverLinks(), "Pairing should remove the key and preserve receiver navigation");
+  await camera.click("#restart");
+  for (const reload of [false, true]) {
+    if (reload) await camera.reload();
+    await camera.locator("#receive").waitFor({timeout:5000});
+    assert.ok(await receiverLinks(), "New session and reload should retain receiver mode");
+    assert.ok(await camera.locator("#enable").isVisible() && await camera.locator("#enable").isEnabled());
+    for (const id of ["qr","setup","download","live","stop"])
+      assert.ok(await camera.locator("#"+id).isHidden(), "Unexpected receiver state: " + id);
+    assert.ok(await camera.evaluate(() => !window.sensorTrack), "Camera opened without a tap");
+    assert.equal(connections,0,"Unpaired receiver opened a socket");
+  }
+}
+
+async function repeatTransfer(screen, camera) {
+  await screen.click("#restart");
+  await screen.locator("#qr").waitFor({timeout:5000});
+  assert.ok(await screen.locator("#receive").isHidden());
+  const second = Buffer.alloc(65536,0xb7);
+  await screen.selectOption("#payload","file");
+  await screen.setInputFiles("#file", {
+    name:"repeat.bin", mimeType:"application/octet-stream", buffer:second,
+  });
+  await camera.evaluate(() => { window.fastCapture = true; });
+  await camera.click("#enable");
+  await screen.locator("#guide").waitFor({timeout:12000});
+  assert.ok(await camera.evaluate(() => location.href === location.origin + "/?receive"),
+    "Scanning must keep the private link out of the address bar");
+  await screen.click("#start");
+  await camera.locator("#download").waitFor({timeout:30000});
+  assert.ok((await save(camera,"#download")).equals(second), "Repeat transfer returned different bytes");
+  for (const page of [screen,camera])
+    await page.waitForFunction(() => document.getElementById("connection").textContent === "Verified",
+      null, {timeout:5000});
+  await camera.waitForFunction(() => window.sensorTrack?.readyState === "ended", null, {timeout:5000});
+  console.log("Receiver restarted, scanned a new QR and verified another 64 KiB");
+}
+
 async function scenario(name, trial) {
   const fast = name === "fast" || name === "fastLate";
   const blankMs = name === "fastLate" ? 4000 : name === "late" ? 14000 : 0;
@@ -135,6 +187,11 @@ async function scenario(name, trial) {
       }));
     });
     screen = await context.newPage();
+    const senderRooms = new Set();
+    screen.on("websocket", ws => {
+      const path = new URL(ws.url()).pathname;
+      if (path.endsWith("/screen")) senderRooms.add(path);
+    });
     await screen.goto(origin);
     await screen.locator("#qr").waitFor();
     if (fast) assert.equal(await screen.inputValue("#profile"), "fast", "Expected Fast by default");
@@ -288,6 +345,11 @@ async function scenario(name, trial) {
       assert.ok(await camera.evaluate(() => window.renderCount > 0), "No optical frames rendered");
     }
     await camera.waitForFunction(() => window.sensorTrack?.readyState === "ended", null, { timeout: 5000 });
+    if (name === "fast" || name === "stop") await restartReceiver(camera);
+    if (name === "fast") {
+      await repeatTransfer(screen,camera);
+      assert.equal(senderRooms.size,2,"Expected a fresh room for the second transfer");
+    }
     assert.deepEqual(errors, []);
     console.log(name, "passed", Object.fromEntries(messages));
     return report;

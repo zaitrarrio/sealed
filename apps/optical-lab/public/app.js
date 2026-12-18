@@ -1,4 +1,5 @@
-import { drawCode, session } from "./pair.js";
+import { drawCode, entry, session } from "./pair.js";
+import { scanInvitation } from "./scan.js";
 import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal, openFile } from "./protocol.js";
 import { drawMarkers } from "./mono-geometry.js";
 import { paint } from "./tiles.js";
@@ -36,7 +37,7 @@ function metrics(s) {
   set("cost", s.seen ? (s.decodeUs / s.seen / 1000).toFixed(1) : "—");
 }
 
-let socket, pair, online = false, ready = false, ended = false, active = false;
+let socket, pair, scanner, online = false, ready = false, ended = false, active = false;
 let stream, worker, wake, mode, run, epoch = 0, started, stepStart, lastFeedback;
 let sweep, fast, readyAt, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
 let observations = [], result, cameraSize, optics;
@@ -53,6 +54,7 @@ async function keepAwake() {
   } catch { /* background tabs and some phones don't expose wake locks */ }
 }
 function stopHardware() {
+  scanner?.abort();
   optics?.stop();
   stream?.getTracks().forEach(track => track.stop());
   video.srcObject = null;
@@ -65,7 +67,7 @@ function end(title, hint, success = false) {
   active = false;
   clearTimeout(paintTimer);
   cancelAnimationFrame(animation);
-  if (!pair?.camera && !success) post({type:"stop"});
+  if (pair && !pair.camera && !success) post({type:"stop"});
   stopHardware();
   socket?.close(1000);
   document.body.classList.remove("sending");
@@ -118,14 +120,22 @@ function reflectPair() {
   }
 }
 async function init() {
-  pair = await session();
-  if (pair.camera) {
-    status("02 / RECEIVER","Use this camera","Point the camera at the screen. The sender starts the test.");
+  const { camera, home, token, invalid } = entry(new URL(location.href),window);
+  document.querySelector("header a").href = el("restart").href = home;
+  if (camera) {
+    history.replaceState(null,"",home);
+    status("02 / RECEIVER","Use this camera",token ? "Point the camera at the screen. The sender starts the test." :
+      invalid ? "That link is invalid. Start the camera to scan a fresh QR code." :
+      "Start the camera and scan the QR code on the sending screen.");
     show("receive",true);
-    stage("waiting","Waiting for permission");
+    stage("waiting",token ? "Waiting for permission" : "Ready to scan");
     set("privacy","Camera settings, timing and packet numbers return to the screen. Images stay here. Stop closes the camera.");
     el("enable").onclick = startCamera;
+    el("enable").disabled = !!token;
+    if (!token) return set("connection","Receiver");
+    pair = await session(true,token);
   } else {
+    pair = await session(false);
     drawCode(el("qr"),pair.link);
     stage("qr","Scan on the receiving device");
     show("setup",true);
@@ -150,6 +160,11 @@ async function init() {
     };
     el("start").onclick = startScreen;
   }
+  connect();
+}
+
+function connect() {
+  if (ended) return;
   reflectPair();
   socket = new WebSocket(pair.socketURL);
   socket.onmessage = event => {
@@ -164,7 +179,10 @@ async function init() {
       online = msg.online;
       if (!online) ready = false;
       reflectPair();
-      if (online && stream) post({type:"ready"});
+      if (online && stream && worker) {
+        optics?.report();
+        post({type:"ready"});
+      }
     } else if (msg.type === "ready") {
       ready = true;
       reflectPair();
@@ -416,6 +434,18 @@ async function startCamera() {
     if (ended) return;
     const track = stream.getVideoTracks()[0];
     track.onended = () => end("Camera stopped","Check camera permissions and pair again.");
+    if (!pair) {
+      show("receive",false);
+      show("stop",true);
+      stage("view");
+      status("02 / RECEIVER","Scan the QR code","On the sending screen, choose New session. Keep the whole QR code in view.");
+      scanner = new AbortController();
+      const token = await scanInvitation(video,scanner.signal);
+      scanner = null;
+      if (ended) return;
+      pair = await session(true,token);
+      if (ended) return;
+    }
     optics = new AutoCamera(track, actual => {
       if (ended) return;
       post(actual);
@@ -436,11 +466,17 @@ async function startCamera() {
     show("stop",true);
     stage("view");
     status("02 / CAMERA","Camera ready","Fit the white square inside the guide, then start on the other screen.");
-    post({type:"ready"});
+    if (socket) post({type:"ready"});
+    else connect();
     schedule();
   } catch (e) {
+    if (ended) return;
+    if (scanner) return end("Scanner unavailable",e.message);
     stopHardware();
     stream = null;
+    show("stop",false);
+    show("receive",true);
+    stage("waiting","Camera off");
     el("enable").disabled = false;
     set("hint", e.name === "NotAllowedError" ? "Allow camera access in site settings, then try again." :
       "Camera unavailable (" + e.name + "). Close other camera apps and use a secure browser tab.");

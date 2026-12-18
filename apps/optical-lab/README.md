@@ -11,6 +11,13 @@ This browser experiment uses a screen as the forward channel and a camera as the
 3. The sender now shows a stationary full-size target. Aim until the phone outlines the square in green and all eight circles fit. Start with **64 KiB test file** and **Fast · black & white**. Use **Auto · black & white** for the longer comparison. Tap **Start transfer** on the sending screen. The display will show rapidly changing patterns. Avoid this test if you are sensitive to flashing light. Use **Stop** to end it.
 4. A green outline shows where the camera found the screen. Hold the devices still for the baseline. For a new trial, rotate the device or move the reflection across a corner. If the entire target is clipped, move the light or change angle. Data hidden in every exposure cannot be recovered.
 5. On success, the receiver offers **Save verified file**. The sender reports verified file bytes per transfer second plus total elapsed time including tuning. **Save measurements** exports JSON locally. The report excludes the file, name, images, pairing link and secret. It includes display and available camera dimensions, timings, packet counts, profile selections and the input byte count. A failed initiated test also offers the report while the tab is open.
+6. To repeat, choose **New session** on each device. The computer shows a new QR. On the phone, tap **Start camera** and point it at that QR. The phone pairs and moves straight to alignment. No need to leave Sealed or start the camera twice.
+
+### Receiver and sender roles
+
+Scanning the private link makes that browser a receiver. **New session**, the Sealed logo and reload keep it on the [receiver start page](https://sealed-optics.maximalize.workers.dev/?receive). The phone waits for a tap before using the camera. With browser storage enabled, a visit to the base address remembers the most recent role. Use **Send from this device** or **Receive on this device** to switch. The explicit [sender](https://sealed-optics.maximalize.workers.dev/?send) and receiver links work even if storage is blocked.
+
+Only the role is saved. A new sender session creates a fresh room and key. The in-app scanner runs locally and accepts only private links for this exact origin. It never navigates to scanned text. Reloading a receiver clears its pairing, so scan the sender’s current QR again. To pair a different phone, start a new session on the sender.
 
 **Fast · black & white** is the v4 default. It checks framing with a coarse 2×2 pattern, then immediately uses real file data to tune the connection. It chooses up to 8×8 at 30 fps if the camera and display can resolve that grid and at least 24 frames per second are being processed. It can reduce speed or density if delivery drops. The camera checks the static guide locally and sends no optical measurements before Start. Version 4 reports include time from camera readiness to Start separately from the measured setup and transfer phases.
 
@@ -28,7 +35,7 @@ The sender stores a limited set of camera settings from browser readback in the 
 
 ## Build and test
 
-Use Node 24 from the repository root. The static build strips types from the existing GF(256) and Reed–Solomon sources. It creates two ignored JavaScript modules in public and an equivalent single-file Cloudflare Worker in dist. No dependencies are downloaded by the browser.
+Use Node 24 and the workspace dependencies installed with pnpm. The build strips types from the GF(256) and Reed–Solomon sources, copies the web app’s pinned jsQR reader with its license, and bundles the public assets in a single-file Cloudflare Worker. Only the in-app QR scanner loads the reader. All scripts are served from the same origin.
 
 ```sh
 cd apps/optical-lab
@@ -36,13 +43,15 @@ node build.mjs
 node --test test/*.test.js
 ```
 
-For a standalone development toolchain, place the dev packages outside the workspace. This keeps the monorepo lockfile unchanged.
+For a standalone toolchain without a workspace install, run these commands in the lab directory. They keep the monorepo lockfile unchanged.
 
 ```sh
 TOOLS="$(mktemp -d)"
-npm install --prefix "$TOOLS" --no-audit --no-fund @napi-rs/canvas@0.1.100 playwright@1.56.0 wrangler@4.149.0
+npm install --prefix "$TOOLS" --no-audit --no-fund jsqr@1.4.0 @napi-rs/canvas@0.1.100 playwright@1.56.0 wrangler@4.149.0
 export NODE_PATH="$TOOLS/node_modules"
 export PATH="$TOOLS/node_modules/.bin:$PATH"
+node build.mjs
+node --test test/*.test.js
 node iterate.mjs
 node iterate.mjs --full
 ```

@@ -1,6 +1,14 @@
 // Use the same Reed–Solomon implementation as Facet. No external CDN on either device.
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
+
+// Reuse the web app's pinned QR reader. Only the pairing worker loads it.
+const web = createRequire(new URL("../web/package.json",import.meta.url));
+if (web("jsqr/package.json").version !== "1.4.0") throw Error("Expected jsqr@1.4.0");
+const license = await readFile(web.resolve("jsqr/LICENSE"), "utf8");
+const reader = await readFile(web.resolve("jsqr"), "utf8");
+await writeFile(new URL("public/jsqr.js", import.meta.url),
+  "/*! jsQR 1.4.0 https://github.com/cozmo/jsQR\n" + license + "\n*/\n" + reader);
 
 for (const name of ["gf256", "rs"]) {
   const src = await readFile(new URL("../../packages/core/src/fec/" + name + ".ts", import.meta.url), "utf8");

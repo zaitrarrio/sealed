@@ -30,6 +30,8 @@ jobs:
           package-manager-cache: false
       - name: Build and test codec, feedback and relay
         run: |
+          npm install --prefix "$RUNNER_TEMP/optics" --no-audit --no-fund --ignore-scripts jsqr@1.4.0
+          export NODE_PATH="$RUNNER_TEMP/optics/node_modules"
           node build.mjs
           node --test test/*.test.js
       - name: Install browser and local Workers runtime
