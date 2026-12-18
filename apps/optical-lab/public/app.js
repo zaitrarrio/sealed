@@ -1,0 +1,458 @@
+import { drawCode, session } from "./pair.js";
+import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal, openFile } from "./protocol.js";
+import { drawMarkers } from "./geometry.js";
+import { paint } from "./tiles.js";
+import { Adapt, Sweep, rate } from "./control.js";
+
+const el = id => document.getElementById(id);
+const show = (id, on) => { el(id).hidden = !on; };
+const set = (id, value) => { el(id).textContent = value; };
+const clock = () => performance.now();
+const percent = n => Math.round(100 * n) + "%";
+const speed = bytes => (bytes/1024).toFixed(1);
+const runId = () => crypto.getRandomValues(new Uint32Array(1))[0];
+const display = el("target"), video = el("video"), ctx = display.getContext("2d",{alpha:false});
+const status = (step, title, hint) => {
+  set("step", step);
+  set("title", title);
+  set("hint", hint);
+};
+function stage(id, caption = "") {
+  for (const name of ["qr", "target", "waiting", "view"]) show(name, id === name);
+  show("caption", !!caption);
+  set("caption", caption);
+}
+function progress(value) {
+  el("progress").value = value;
+  set("percent", percent(value));
+}
+function metrics(s) {
+  set("speed", speed(rate(s)));
+  set("lock", s.seen ? percent(s.locked / s.seen) : "—");
+  set("cost", s.seen ? (s.decodeUs / s.seen / 1000).toFixed(1) : "—");
+}
+
+let socket, pair, online = false, ready = false, ended = false, active = false;
+let stream, worker, wake, mode, run, epoch = 0, started, stepStart, lastFeedback;
+let sweep, sender, adaptive, testFile, sentAt, frame, nextFrame, sample, switches = [];
+let observations = [], result;
+const post = data => {
+  if (socket?.readyState === 1) socket.send(JSON.stringify(data));
+};
+async function keepAwake() {
+  try {
+    const ticket = await navigator.wakeLock?.request("screen");
+    if (ended) ticket?.release();
+    else wake = ticket;
+  } catch { /* background tabs and some phones don't expose wake locks */ }
+}
+function stopHardware() {
+  stream?.getTracks().forEach(track => track.stop());
+  video.srcObject = null;
+  worker?.terminate();
+  wake?.release();
+}
+function end(title, hint, success = false) {
+  if (ended) return;
+  ended = true;
+  active = false;
+  if (!pair?.camera && !success) post({type:"stop"});
+  stopHardware();
+  socket?.close(1000);
+  document.body.classList.remove("sending");
+  for (const id of ["setup","receive","stop"]) show(id, false);
+  show("restart",true);
+  stage("waiting", success ? "Verified · AES-GCM" : "Session ended");
+  status(success ? "COMPLETE" : "SESSION CLOSED", title, hint);
+  el("connection").classList.remove("on");
+  set("connection", success ? "Verified" : "Offline");
+  if (success) progress(1);
+}
+
+function reflectPair() {
+  el("connection").classList.toggle("on",online);
+  set("connection", online ? "Paired" : pair.camera ? "Waiting for screen" : "Waiting for camera");
+  el("start").disabled = !ready || !online;
+  el("enable").disabled = !online;
+  if (!pair.camera && !active) {
+    status("01 / SCREEN",ready ? "Ready to send" : "Pair a camera",
+      ready ? "Keep the screen in view. Auto tests several patterns before sending the file." :
+      online ? "Tap Start camera on the receiving device." : "Scan this code with the receiving phone. Open the link and allow camera access.");
+  }
+}
+async function init() {
+  pair = await session();
+  if (pair.camera) {
+    status("02 / RECEIVER","Use this camera","Point the camera at the screen. The sender starts the test.");
+    show("receive",true);
+    stage("waiting","Waiting for permission");
+    set("privacy","Only control messages and packet numbers return to the screen. Stop closes the camera.");
+    el("enable").onclick = startCamera;
+  } else {
+    drawCode(el("qr"),pair.link);
+    stage("qr","Scan on the receiving device");
+    show("setup",true);
+    PROFILES.forEach((p,i) => el("profile").add(new Option(p.name + " · " + p.fps + " fps",i)));
+    el("payload").onchange = () => show("file",el("payload").value === "file");
+    el("copy").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(pair.link);
+        set("copy","Copied · keep this link private");
+      } catch { set("copy","Clipboard unavailable. Scan the QR instead."); }
+    };
+    el("start").onclick = startScreen;
+  }
+  reflectPair();
+  socket = new WebSocket(pair.socketURL);
+  socket.onmessage = event => {
+    if (ended) return;
+    const msg = JSON.parse(event.data);
+    if (msg.type === "peer") {
+      if (!msg.online && (active || stream)) return end("Peer disconnected","Start a new session to reconnect.");
+      online = msg.online;
+      if (!online) ready = false;
+      reflectPair();
+      if (online && stream) post({type:"ready"});
+    } else if (msg.type === "ready") {
+      ready = true;
+      reflectPair();
+    } else if (msg.type === "stop") end("Stopped by sender","The camera is off.");
+    else if (pair.camera) receiveMode(msg);
+    else feedback(msg);
+  };
+  socket.onclose = () => end("Connection closed","Check your connection, then pair again. Only one camera can join.");
+}
+
+el("stop").onclick = () => end("Transfer stopped","The session has closed.");
+window.addEventListener("pagehide", () => end("Session closed","Start again to reconnect."));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && active) end("Transfer interrupted","Keep both pages visible during the test.");
+});
+el("report").onclick = () => {
+  const report = {
+    version:1, profiles:PROFILES, displayPixels:display.width, calibration:sweep?.history || [],
+    changes:switches, observations, result:result || {verified:false},
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+  a.download = "sealed-measurements.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href),30000);
+};
+
+function table() {
+  const ranked = sweep?.ranked() || [];
+  const latest = new Map((sweep?.history || []).map(row => [row.profile,row.bytesPerSecond]));
+  const top = Math.max(1,...latest.values());
+  const rows = [];
+  for (const [index, rate] of latest) {
+    const row = document.createElement("div");
+    row.className = "row" + (ranked[0]?.profile === index ? " best" : "");
+    const meter = document.createElement("progress");
+    meter.value = rate / top;
+    const value = document.createElement("strong");
+    value.textContent = speed(rate);
+    row.append(PROFILES[index].name,meter,value);
+    rows.push(row);
+  }
+  el("rows").replaceChildren(...rows);
+  show("results",true);
+}
+
+async function startScreen() {
+  if (!ready || active || ended) return;
+  const selected = el("payload").value;
+  if (selected === "file") {
+    testFile = el("file").files[0];
+    if (!testFile) return set("hint","Choose a file or use the generated test file.");
+  } else {
+    const random = new Uint8Array(Number(selected));
+    for (let i = 0; i < random.length; i += 65536) crypto.getRandomValues(random.subarray(i, i+65536));
+    testFile = new File([random],"sealed-test.bin");
+  }
+  keepAwake();
+  active = true;
+  started = clock();
+  run = runId();
+  show("setup",false);
+  show("stop",true);
+  stage("target");
+  document.body.classList.add("sending");
+  const side = display.width = display.height = Math.min(2400, Math.round(el("stage").clientWidth * devicePixelRatio));
+  ctx.fillStyle = "white";
+  ctx.fillRect(0,0,side,side);
+  drawMarkers(ctx,side);
+  status("02 / PREPARE","Preparing file","Keep all eight markers in view.");
+  try {
+    sender = new Sender(run, await seal(pair.key,run,testFile));
+  } catch (e) { return end("Couldn’t prepare file",e.message); }
+  if (ended) return;
+  const fixed = el("profile").value;
+  if (fixed === "auto") {
+    sweep = new Sweep(side);
+    switchMode("probe",sweep.queue.shift());
+  } else switchMode("data",Number(fixed));
+  requestAnimationFrame(render);
+}
+
+function switchMode(phase,profile) {
+  mode = {type:"mode", run, epoch:++epoch, profile, phase};
+  stepStart = lastFeedback = nextFrame = clock();
+  frame = sample = 0;
+  if (phase === "data") {
+    sentAt ??= stepStart;
+    switches.push({atMs:Math.round(stepStart-started),profile});
+    status("03 / TRANSFER","Sending file","Missing packets move to new positions. Keep both pages visible.");
+  } else status("02 / CALIBRATION","Finding the best mode","Hold steady. The camera checks each pattern, then repeats the leaders.");
+  show("live",true);
+  set("mode",PROFILES[profile].name + " · " + PROFILES[profile].fps + " fps");
+  post(mode);
+}
+
+function render(t) {
+  if (ended) return;
+  if (t - lastFeedback > 6000) return end("No camera feedback","Keep both pages active and check the network.");
+  if (t >= nextFrame - 1) {
+    const profile = PROFILES[mode.profile], period = 1000 / profile.fps;
+    let words;
+    if (mode.phase === "probe") {
+      const tag = (run ^ epoch) >>> 0;
+      words = Array.from({length:profile.grid ** 2}, () => {
+        const id = sample++;
+        return encode(tag,id,MAX_WIRE,probeBytes(tag,id));
+      });
+    } else words = sender.words(profile);
+    if (words) {
+      paint(ctx,display.width,profile,words);
+      frame++;
+    }
+    nextFrame = Math.max(nextFrame + period, t + period/2);
+  }
+  requestAnimationFrame(render);
+}
+
+function feedback(msg) {
+  if (!mode || msg.run !== run) return;
+  if (msg.type === "done" && mode.phase === "data") {
+    if (!msg.ok) return end("Verification failed","The camera rejected the file. Start a new session.");
+    const elapsed = clock() - sentAt;
+    result = {verified:true, fileBytes:testFile.size, transferMs:elapsed, overallMs:clock()-started,
+      bytesPerSecond:testFile.size*1000/elapsed};
+    set("speed", speed(result.bytesPerSecond));
+    set("rate-label","Verified KiB/s");
+    if (!sweep) {
+      show("results",true);
+      el("results").querySelector("h2").textContent = "Fixed mode";
+    }
+    return end("File verified", "The receiver authenticated the file in " + (elapsed/1000).toFixed(2) +
+      " s of transfer time. Total " + (result.overallMs/1000).toFixed(2) + " s including setup and tuning.",true);
+  }
+  if (msg.type === "ack" && mode.phase === "data") {
+    sender.acknowledge(msg.ids);
+    progress(sender.delivered/sender.bytes.length);
+    return;
+  }
+  if (msg.type !== "stats" || msg.epoch !== epoch) return;
+  lastFeedback = clock();
+  metrics(msg);
+  if (mode.phase === "probe") {
+    const finished = sweep.history.length;
+    progress((finished+Math.min(1,msg.ms/1600))/(finished+sweep.queue.length+1+(sweep.recheck ? 0 : 2)));
+    if (msg.ms < 1600) return;
+    sweep.report(mode.profile,msg);
+    table();
+    if (sweep.queue.length) return switchMode("probe",sweep.queue.shift());
+    const ranked = sweep.ranked();
+    if (!ranked.length) return end("No reliable signal","Fill the view with the square, reduce reflections and try again.");
+    adaptive = new Adapt(ranked);
+    progress(0);
+    return switchMode("data",adaptive.current);
+  }
+  if (observations.length < 16000) {
+    const {run:ignored,...stats} = msg;
+    observations.push({...stats,profile:mode.profile,displayed:frame,acknowledgedBytes:sender.delivered});
+  }
+  if (msg.ms > 2000 && msg.unique === 0) set("hint","Move closer or tilt the screen away from reflections.");
+  if (adaptive?.observe(msg)) switchMode("data",adaptive.current);
+}
+
+// Camera. At most one frame is queued for decoding. Browsers without transferable
+// ImageBitmap + OffscreenCanvas fall back to an RGBA buffer on the main thread.
+let inFlight = false, useBitmap = typeof OffscreenCanvas === "function" && typeof createImageBitmap === "function";
+let receiver, seen, stats, ack = new Set(), verifying = false, lastProgress, lastTime = -1;
+const scratch = document.createElement("canvas");
+const readback = scratch.getContext("2d",{alpha:false,willReadFrequently:true});
+
+async function startCamera() {
+  el("enable").disabled = true;
+  try {
+    const height = Number(el("resolution").value);
+    stream = await navigator.mediaDevices.getUserMedia({audio:false,video:{
+      facingMode:{ideal:"environment"},width:{ideal:Math.round(height*16/9)},height:{ideal:height},frameRate:{ideal:60},
+    }});
+    if (ended) return stopHardware();
+    video.srcObject = stream;
+    await video.play();
+    if (ended) return;
+    stream.getVideoTracks()[0].onended = () => end("Camera stopped","Check camera permissions and pair again.");
+    keepAwake();
+    worker = new Worker("./decode-worker.js",{type:"module"});
+    worker.onmessage = ({data}) => captured(data);
+    worker.onerror = () => end("Decoder unavailable","Use an up-to-date browser and try again.");
+    show("receive",false);
+    show("stop",true);
+    stage("view");
+    status("02 / CAMERA","Camera ready","Start the transfer on the other screen. Keep all eight markers visible.");
+    post({type:"ready"});
+    schedule();
+  } catch (e) {
+    stopHardware();
+    stream = null;
+    el("enable").disabled = false;
+    set("hint", e.name === "NotAllowedError" ? "Allow camera access in site settings, then try again." :
+      "Camera unavailable. Close other camera apps and use a secure browser tab.");
+  }
+}
+function receiveMode(msg) {
+  if (!stream || msg.type !== "mode" || !PROFILES[msg.profile] || msg.epoch <= epoch || verifying) return;
+  active = true;
+  mode = msg;
+  epoch = msg.epoch;
+  run = msg.run;
+  stepStart = clock();
+  stats = {type:"stats",run,epoch,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
+  seen = new Set();
+  if (mode.phase === "data" && !receiver) {
+    receiver = new Receiver();
+    sentAt = lastProgress = stepStart;
+  }
+  const name = PROFILES[msg.profile].name;
+  status(msg.phase === "probe" ? "CALIBRATION" : "RECEIVING", name, "Keep the whole square in view.");
+  set("mode",video.videoWidth + " × " + video.videoHeight);
+  show("live", true);
+}
+function schedule() {
+  if (ended) return;
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(capture);
+  else requestAnimationFrame(capture);
+}
+async function capture() {
+  if (ended) return;
+  schedule();
+  if (!mode || verifying || video.readyState < 2 || (!video.requestVideoFrameCallback && video.currentTime === lastTime)) return;
+  lastTime = video.currentTime;
+  if (inFlight) { stats.dropped++; return; }
+  inFlight = true;
+  const width = video.videoWidth, height = video.videoHeight;
+  const params = {...mode,width,height};
+  try {
+    if (useBitmap) {
+      const bitmap = await createImageBitmap(video);
+      if (ended) { bitmap.close(); return; }
+      worker.postMessage({...params,bitmap},[bitmap]);
+    } else {
+      if (scratch.width !== width || scratch.height !== height) {
+        scratch.width = width;
+        scratch.height = height;
+      }
+      readback.drawImage(video,0,0,width,height);
+      const pixels = readback.getImageData(0,0,width,height).data;
+      worker.postMessage({...params,pixels},[pixels.buffer]);
+    }
+  } catch {
+    inFlight = false;
+    if (!useBitmap) end("Camera read failed","Try HD or 720p capture.");
+    useBitmap = false;
+  }
+}
+
+function outline({H,width,height}) {
+  const overlay = el("overlay");
+  if (overlay.width !== width || overlay.height !== height) {
+    overlay.width = width;
+    overlay.height = height;
+  }
+  const g = overlay.getContext("2d");
+  g.clearRect(0,0,width,height);
+  if (!H) return;
+  g.beginPath();
+  for (const [x,y] of [[0,0],[1,0],[1,1],[0,1]]) {
+    const d = H[6]*x + H[7]*y + 1;
+    g.lineTo((H[0]*x+H[1]*y+H[2])/d,(H[3]*x+H[4]*y+H[5])/d);
+  }
+  g.closePath();
+  g.strokeStyle = "#37ffba";
+  g.lineWidth = Math.max(width,height)/320;
+  g.stroke();
+}
+function sendAcks() {
+  if (!ack.size) return;
+  const ids = [...ack];
+  for (let i = 0; i < ids.length; i += 1024) post({type:"ack",run,ids:ids.slice(i,i+1024)});
+  ack.clear();
+}
+function captured(data) {
+  inFlight = false;
+  if (ended || verifying) return;
+  if (data.error) {
+    if (data.bitmap) useBitmap = false;
+    else end("Decode failed","Try lower camera resolution.");
+    return;
+  }
+  if (data.epoch !== epoch || data.run !== run) return;
+  stats.seen++;
+  stats.decodeUs += data.us;
+  stats.washed += data.washed;
+  if (data.H) stats.locked++;
+  outline(data);
+  stats.valid += data.packets.length;
+  for (const packet of data.packets) {
+    if (mode.phase === "probe") {
+      seen.add(packet.id);
+      stats.unique = seen.size;
+    } else {
+      if (receiver.add(packet)) {
+        stats.unique++;
+        lastProgress = clock();
+      }
+      if (packet.totalLength === receiver.bytes?.length && receiver.seen[packet.id]) ack.add(packet.id);
+    }
+  }
+  if (mode.phase === "data" && receiver.complete) {
+    verifying = true;
+    sendAcks();
+    verify();
+  }
+}
+async function verify() {
+  try {
+    const file = await openFile(pair.key,run,receiver.bytes);
+    if (ended) return;
+    el("download").href = URL.createObjectURL(file);
+    el("download").download = file.name;
+    show("download",true);
+    set("speed",speed(file.size * 1000/(clock()-sentAt)));
+    set("rate-label","Verified KiB/s");
+    post({type:"done",run,ok:true});
+    end("File verified",file.name + " · " + file.size.toLocaleString() + " bytes. Camera off.",true);
+  } catch {
+    post({type:"done",run,ok:false});
+    end("Verification failed","The file was discarded.");
+  }
+}
+setInterval(() => { if (!ended && !verifying) sendAcks(); },100);
+setInterval(() => {
+  if (ended || !stats || verifying) return;
+  stats.ms = Math.round(clock()-stepStart);
+  post(stats);
+  metrics(stats);
+  if (mode.phase === "probe") progress(Math.min(1,stats.ms/1600));
+  else {
+    progress(receiver.unique/(receiver.seen?.length || 1));
+    if (clock()-lastProgress > 30000) return end("Signal lost","No new packets for 30 seconds. Reduce glare and try again.");
+  }
+  set("hint", !stats.locked ? "Fit the entire square in view and avoid bright reflections." :
+    stats.unique ? "Signal detected. Hold steady." : "Move closer or tilt slightly to reduce glare.");
+},250);
+
+init().catch(e => end("Couldn’t start",e.message));

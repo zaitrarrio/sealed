@@ -1,0 +1,131 @@
+// Run against local Wrangler with LAB_URL=http://127.0.0.1:8787 node e2e.mjs.
+// Chromium still runs the UI, Worker, actual camera pipeline, feedback relay,
+// encryption and download. Only the camera source and clipboard are simulated.
+import { strict as assert } from "node:assert";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const origin = new URL(process.env.LAB_URL || "http://127.0.0.1:8787").origin;
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME || undefined,
+  args: ["--disable-background-timer-throttling", "--disable-renderer-backgrounding"],
+});
+
+function instruments() {
+  if (location.protocol === "about:") return;
+  // Keep the ephemeral pairing key out of the system clipboard and CI logs.
+  Object.defineProperty(navigator.clipboard, "writeText", {
+    configurable: true,
+    value: async link => { window.copiedLink = link; },
+  });
+  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+    configurable: true,
+    value: async () => {
+      const target = window.opener?.document.getElementById("target");
+      if (!target) throw Error("Missing sender canvas in the opener");
+      const canvas = document.createElement("canvas");
+      canvas.width = 1280;
+      canvas.height = 720;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const stream = canvas.captureStream(30);
+      window.sensorTrack = stream.getVideoTracks()[0];
+      window.renderCount = 0;
+      const timer = setInterval(() => {
+        if (window.sensorTrack.readyState === "ended") {
+          clearInterval(timer);
+          return;
+        }
+        ctx.fillStyle = "#293341";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (target.hidden || !target.width) return;
+        ctx.save();
+        ctx.translate(640, 360);
+        ctx.rotate(Math.PI / 2);
+        ctx.drawImage(target, -310, -310, 620, 620);
+        ctx.restore();
+        window.renderCount++;
+      }, 1000 / 30);
+      return stream;
+    },
+  });
+}
+
+async function scenario(name) {
+  const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, acceptDownloads: true });
+  const errors = [];
+  const messages = new Map();
+  let screen, camera;
+  try {
+    await context.addInitScript(instruments);
+    context.on("weberror", event => errors.push(event.error().name));
+    context.on("page", page => {
+      page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
+        try {
+          const { type } = JSON.parse(payload);
+          messages.set(type, (messages.get(type) ?? 0) + 1);
+        } catch { errors.push("Invalid control"); }
+      }));
+    });
+    screen = await context.newPage();
+    await screen.goto(origin);
+    await screen.locator("#qr").waitFor();
+    const supplied = Buffer.alloc(16387);
+    for (let i = 0; i < supplied.length; i++) supplied[i] = ((i * 319) ^ (i >> 4)) & 255;
+    if (name === "fixed") {
+      await screen.selectOption("#payload", "file");
+      await screen.setInputFiles("#file", {
+        name: "roundtrip.bin", mimeType: "application/octet-stream", buffer: supplied,
+      });
+      await screen.selectOption("#profile", "4");
+    }
+
+    await screen.click("#copy");
+    await screen.waitForFunction(() => window.copiedLink?.startsWith(location.origin + "/#"));
+    const popup = screen.waitForEvent("popup");
+    await screen.evaluate(() => { window.open(window.copiedLink, "_blank"); });
+    camera = await popup;
+    await camera.click("#enable");
+    await screen.click("#start");
+    await screen.locator("#target").waitFor();
+    if (name === "stop") {
+      await camera.locator("#stop").click();
+    } else {
+      await camera.locator("#download").waitFor({ timeout: 90000 });
+      const saved = camera.waitForEvent("download");
+      await camera.click("#download");
+      const download = await saved;
+      const chunks = [];
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      if (name === "fixed") {
+        assert.ok(bytes.equals(supplied), "Recovered file content differs");
+      } else {
+        assert.equal(bytes.length, 65536);
+        assert.ok(messages.get("mode") > 2, "Automatic sweep did not change modes");
+        assert.ok(messages.get("stats") > 1, "Missing live measurements");
+      }
+      assert.ok(messages.get("ack") > 0, "Missing optical acknowledgments");
+      assert.ok(messages.get("done") > 0, "Missing completion signal");
+      assert.ok(await camera.evaluate(() => window.renderCount > 0), "No optical frames rendered");
+    }
+    await camera.waitForFunction(() => window.sensorTrack?.readyState === "ended", null, { timeout: 5000 });
+    assert.deepEqual(errors, []);
+    console.log(name, "passed", Object.fromEntries(messages));
+  } catch (error) {
+    for (const page of [screen, camera]) {
+      if (page && !page.isClosed()) {
+        console.error(await page.locator("#title, #hint, #mode, #percent, #connection").allTextContents());
+      }
+    }
+    console.error(name, "failed", errors, Object.fromEntries(messages));
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+try {
+  for (const name of ["fixed", "auto", "stop"]) await scenario(name);
+} finally {
+  await browser.close();
+}

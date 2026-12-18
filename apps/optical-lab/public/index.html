@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0d141b">
+  <title>Sealed · Optical lab</title>
+  <link rel="stylesheet" href="./lab.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<header>
+  <a href="/" aria-label="New session"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="3"><path d="M3 13V3h10m10 0h10v10m0 10v10H23m-10 0H3V23"/><path d="M11 11h14v14H11z" fill="currentColor"/></svg>Sealed</a>
+  <span class="tag">Optical lab</span><span id="connection">Connecting</span>
+</header>
+<main>
+  <section id="stage">
+    <canvas hidden id="qr" aria-label="Scan with the receiving phone"></canvas>
+    <canvas hidden id="target" aria-label="Optical data transmission"></canvas>
+    <div hidden id="view"><video id="video" muted playsinline></video><canvas id="overlay"></canvas></div>
+    <div id="waiting"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="3"><circle cx="60" cy="60" r="46"/><circle cx="60" cy="60" r="33"/><circle cx="60" cy="60" r="9" fill="currentColor"/></svg></div>
+    <span id="caption">Setting up a private session</span>
+  </section>
+  <aside>
+    <div class="eyebrow" id="step">SCREEN AND CAMERA</div>
+    <h1 id="title">Optical transfer</h1>
+    <p id="hint" role="status"></p>
+    <div hidden id="setup">
+      <div class="pick">
+        <label for="payload">Transfer</label>
+        <select id="payload">
+          <option value="65536">64 KiB test file</option>
+          <option value="1048576">1 MiB test file</option>
+          <option value="10485760">10 MiB test file</option>
+          <option value="file">Choose a file…</option>
+        </select>
+      </div>
+      <input id="file" type="file" hidden>
+      <div class="pick">
+        <label for="profile">Mode</label>
+        <select id="profile"><option value="auto">Auto · tune first</option></select>
+      </div>
+      <button id="start" disabled>Start transfer</button>
+      <p class="small">Rapidly changing patterns appear during transfer. Avoid this test if you’re sensitive to flashing light.</p>
+      <button id="copy" class="text">Copy private camera link</button>
+    </div>
+    <div id="receive" hidden>
+      <div class="pick"><label for="resolution">Camera</label>
+        <select id="resolution"><option value="1080">HD · 1080p</option><option value="2160">4K if available</option><option value="720">Light · 720p</option></select>
+      </div>
+      <button id="enable">Start camera</button>
+      <p class="small">Your camera frames stay on this device. Keep the entire square in view, in any orientation.</p>
+    </div>
+    <div id="live" hidden>
+      <div id="progress-label"><span id="mode"></span><b id="percent"></b></div>
+      <progress id="progress" max="1" value="0"></progress>
+      <div class="metrics">
+        <div><b id="speed">—</b><small id="rate-label">Useful KiB/s</small></div>
+        <div><b id="lock">—</b><small>Frame lock</small></div>
+        <div><b id="cost">—</b><small>Decode ms</small></div>
+      </div>
+    </div>
+    <button hidden id="stop" class="outline">Stop</button>
+    <a hidden id="download" class="button">Save verified file</a>
+    <a hidden id="restart" class="button outline" href="/">New session</a>
+    <div id="results" hidden>
+      <h2>Calibration <span>Unique KiB/s</span></h2>
+      <div id="rows"></div>
+      <button id="report" class="text">Save measurements · JSON</button>
+    </div>
+    <p id="privacy" class="small">Keep the QR private. It contains the file key. The file travels through the screen. Cloudflare relays timing, profile settings and packet acknowledgments.</p>
+  </aside>
+</main>
+</body>
+</html>
