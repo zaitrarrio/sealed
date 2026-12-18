@@ -95,8 +95,11 @@ async function scenario(name) {
     const popup = screen.waitForEvent("popup");
     await screen.evaluate(() => { window.open(window.copiedLink, "_blank"); });
     camera = await popup;
+    await camera.waitForLoadState("domcontentloaded");
+    await camera.evaluate(instruments);
+    assert.ok(await camera.evaluate(() => !!window.opener?.document.getElementById("target")), "Sender canvas missing");
     await camera.click("#enable");
-    await screen.click("#start");
+    await screen.click("#start", {timeout:8000});
     await screen.locator("#target").waitFor();
     if (name === "stop") {
       await camera.locator("#stop").click();
@@ -129,6 +132,8 @@ async function scenario(name) {
   } catch (error) {
     for (const page of [screen, camera]) {
       if (page && !page.isClosed()) {
+        console.error(await page.evaluate(() => ({frames:window.renderCount, sensor:window.sensorTrack?.readyState,
+          camera:document.getElementById("video")?.error?.code, media:!!navigator.mediaDevices})));
         console.error(await page.locator("#title, #hint, #mode, #percent, #connection").allTextContents());
       }
     }

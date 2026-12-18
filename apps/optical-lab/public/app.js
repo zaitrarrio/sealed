@@ -310,7 +310,7 @@ async function startCamera() {
     stream = null;
     el("enable").disabled = false;
     set("hint", e.name === "NotAllowedError" ? "Allow camera access in site settings, then try again." :
-      "Camera unavailable. Close other camera apps and use a secure browser tab.");
+      "Camera unavailable (" + e.name + "). Close other camera apps and use a secure browser tab.");
   }
 }
 function receiveMode(msg) {
