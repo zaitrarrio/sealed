@@ -1,0 +1,41 @@
+name: Optical lab
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feature/optical-feedback]
+    paths:
+      - '.github/workflows/optical-feedback.yml'
+      - 'apps/optical-lab/**'
+      - 'packages/core/src/fec/rs.ts'
+      - 'packages/core/src/fec/gf256.ts'
+permissions:
+  contents: read
+concurrency:
+  group: sealed-optics
+  cancel-in-progress: false
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify Maximal Workers namespace
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.MAXIMAL_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const { CLOUDFLARE_ACCOUNT_ID: id, CLOUDFLARE_API_TOKEN: token } = process.env
+          if (!id || !token) throw Error("Configure Sealed's CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN before deployment.")
+          const response = await fetch('https://api.cloudflare.com/client/v4/accounts/'+id+'/workers/subdomain', {
+            headers: {Authorization:'Bearer '+token}
+          })
+          if (!response.ok || (await response.json()).result?.subdomain !== 'maximalize')
+            throw Error('Cannot verify maximalize.workers.dev. Refusing deployment.')
+          console.log('Verified maximalize.workers.dev')
+          JS
