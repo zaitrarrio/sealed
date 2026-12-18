@@ -144,9 +144,10 @@ function polish(H, points, rgba, w, minimum) {
   return pose;
 }
 
-export function locate(rgba, w, h) {
+export function locate(rgba, w, h, diagnostic) {
   if (w < 48 || h < 48 || rgba.length !== w*h*4) return null;
   const points = findRings(rgba, w, h);
+  if (diagnostic) diagnostic.rings = points.length;
   // If clutter resembles a ring, retry without the weakest candidate.
   for (let n = points.length; n >= 6; n--) {
     const pose = match(points.slice(0, n));
@@ -163,13 +164,13 @@ export function locate(rgba, w, h) {
 export function createTracker() {
   const all = marks.map((_, id) => ({ id }));
   let last = null;
-  return (rgba, w, h) => {
+  return (rgba, w, h, diagnostic) => {
     if (last && rgba.length === w*h*4) {
       const pose = polish(last, all, rgba, w, 7);
       last = pose && polish(pose, all, rgba, w, 7);
       if (last) return last;
     }
-    last = locate(rgba, w, h);
+    last = locate(rgba, w, h, diagnostic);
     return last;
   };
 }

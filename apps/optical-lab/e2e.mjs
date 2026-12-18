@@ -1,6 +1,7 @@
 // Run against local Wrangler with LAB_URL=http://127.0.0.1:8787 node e2e.mjs.
 // Chromium still runs the UI, Worker, actual camera pipeline, feedback relay,
 // encryption and download. Only the camera source and clipboard are simulated.
+// LATE=1 adds delayed acquisition. LATE=only runs that regression in isolation.
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -26,8 +27,8 @@ function instruments() {
       const target = window.opener?.document.getElementById("target");
       if (!target) throw Error("Missing sender canvas in the opener");
       const canvas = document.createElement("canvas");
-      canvas.width = 1280;
-      canvas.height = 720;
+      canvas.width = window.holdTarget ? 1080 : 1280;
+      canvas.height = window.holdTarget ? 1920 : 720;
       const ctx = canvas.getContext("2d", { alpha: false });
       const stream = canvas.captureStream(30);
       window.sensorTrack = stream.getVideoTracks()[0];
@@ -40,8 +41,12 @@ function instruments() {
         ctx.fillStyle = "#293341";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (target.hidden || !target.width) return;
+        if (window.holdTarget) {
+          window.blankSince ??= performance.now();
+          return;
+        }
         ctx.save();
-        ctx.translate(640, 360);
+        ctx.translate(canvas.width / 2, canvas.height / 2);
         ctx.rotate(Math.PI / 2);
         ctx.drawImage(target, -310, -310, 620, 620);
         if (window.verifyMono && window.renderCount % 10 === 0) {
@@ -52,7 +57,7 @@ function instruments() {
         }
         ctx.restore();
         ctx.fillStyle = "#fff";
-        ctx.fillRect(540, 245, 120, 120);
+        ctx.fillRect(canvas.width / 2 - 100, canvas.height / 2 - 115, 120, 120);
         window.renderCount++;
       }, 1000 / 30);
       return stream;
@@ -73,6 +78,8 @@ async function scenario(name, trial) {
   const context = await browser.newContext({ viewport: { width: 1320, height: 900 }, acceptDownloads: true });
   const errors = [];
   const messages = new Map();
+  const heldModes = [], blankStats = [];
+  let holding = name === "late";
   let screen, camera, report;
   try {
     await context.addInitScript(instruments);
@@ -80,8 +87,10 @@ async function scenario(name, trial) {
     context.on("page", page => {
       page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
         try {
-          const { type } = JSON.parse(payload);
+          const { type, phase, profile, seen, locked, valid } = JSON.parse(payload);
           messages.set(type, (messages.get(type) ?? 0) + 1);
+          if (holding && type === "mode") heldModes.push({phase, profile});
+          if (holding && type === "stats") blankStats.push({seen, locked, valid});
         } catch { errors.push("Invalid control"); }
       }));
     });
@@ -111,10 +120,27 @@ async function scenario(name, trial) {
     await camera.waitForLoadState("domcontentloaded");
     await camera.evaluate(instruments);
     assert.ok(await camera.evaluate(() => !!window.opener?.document.getElementById("target")), "Sender canvas missing");
-    await camera.evaluate(mono => { window.verifyMono = mono; }, name !== "fixed");
+    await camera.evaluate(test => {
+      window.verifyMono = test !== "fixed";
+      window.holdTarget = test === "late";
+    }, name);
     await camera.click("#enable");
     await screen.click("#start", {timeout:8000});
     await screen.locator("#target").waitFor();
+    if (holding) {
+      // Fourteen seconds with no screen in the frame cost eight low-density
+      // probes under the previous policy. Verify the real wire commands here.
+      await camera.waitForFunction(() => performance.now() - window.blankSince >= 14000,
+        null, { timeout: 25000 });
+      assert.ok(heldModes.length && heldModes.every(m => m.phase === "probe" && m.profile === 0),
+        "Auto advanced past 2×2 while the screen was out of view");
+      assert.ok(blankStats.some(s => s.seen >= 3), "Missing blank camera observations");
+      assert.ok(blankStats.every(s => s.locked === 0 && s.valid === 0), "False lock during blank capture");
+      assert.ok(!messages.has("ack") && !messages.has("done"), "False delivery during blank capture");
+      console.log("Held 2×2 during blank capture", { stats:blankStats.length, frames:blankStats.at(-1).seen });
+      holding = false;
+      await camera.evaluate(() => { window.holdTarget = false; });
+    }
     if (name === "stop") {
       await camera.locator("#stop").click();
     } else {
@@ -154,7 +180,15 @@ async function scenario(name, trial) {
       } else {
         assert.equal(bytes.length, name === "sustained" ? 1048576 : 65536);
         assert.ok(report.result.overallMs >= report.result.transferMs);
-        if (name === "auto") {
+        if (name === "auto" || name === "late") {
+          if (name === "late") {
+            assert.deepEqual(report.cameraSize, [1080,1920]);
+            assert.equal(report.version,3);
+            assert.ok(report.framing[0].ready && report.framing[0].ms >= 13000);
+            assert.ok(report.framing[0].span > 590 && report.framing[0].span < 650);
+            assert.ok(report.calibration.every(m => report.profiles[m.profile].grid <= 10));
+            console.log("Framing recovered",JSON.stringify(report.framing));
+          }
           assert.ok(report.calibration.length > 2, "Sweep report incomplete");
           assert.ok(messages.get("mode") > 2, "Automatic sweep did not change modes");
         } else {
@@ -186,7 +220,9 @@ async function scenario(name, trial) {
   }
 }
 
-try {
+async function suite() {
+  if (process.env.LATE) await scenario("late");
+  if (process.env.LATE === "only") return;
   for (const name of ["fixed", "gray", "auto", "stop"]) await scenario(name);
   if (process.env.PAIRED) {
     const pairs = {mono:[],quick:[]};
@@ -204,6 +240,10 @@ try {
     if (process.env.QUICK) await scenario("quick");
   }
   if (process.env.QUICK || process.env.PAIRED) await scenario("sustained");
+}
+
+try {
+  await suite();
 } finally {
   await browser.close();
 }

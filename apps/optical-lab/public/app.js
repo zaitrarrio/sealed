@@ -2,6 +2,7 @@ import { drawCode, session } from "./pair.js";
 import { MAX_WIRE, PAYLOAD, Receiver, Sender, PROFILES, encode, probeBytes, seal, openFile } from "./protocol.js";
 import { drawMarkers } from "./mono-geometry.js";
 import { paint } from "./tiles.js";
+import { GuidedSweep, projectedSide, framingHint } from "./framing.js";
 import { Sweep, rate } from "./control.js";
 import { Adaptive, quickStart } from "./adaptive.js";
 
@@ -84,7 +85,7 @@ function reflectPair() {
   el("enable").disabled = !online;
   if (!pair.camera && !active) {
     status("01 / SCREEN",ready ? "Ready to send" : "Pair a camera",
-      ready ? "Keep the entire screen in view. Quick sends immediately. Auto first compares patterns." :
+      ready ? "The square will grow when you start. Leave space around all eight circles." :
       online ? "Tap Start camera on the receiving device." : "Scan this code with the receiving phone. Open the link and allow camera access.");
   }
 }
@@ -139,7 +140,7 @@ document.addEventListener("visibilitychange", () => {
 });
 el("report").onclick = () => {
   const report = {
-    version:2, acquisition:"monochrome-rings", selection:el("profile").value, profiles:PROFILES, displayPixels:display.width, cameraSize, calibration:sweep?.history || [],
+    version:3, framing:sweep?.searches, interrupted:sweep?.discarded, acquisition:"monochrome-rings", selection:el("profile").value, profiles:PROFILES, displayPixels:display.width, cameraSize, calibration:sweep?.history || [],
     changes:switches, observations, result:result || {verified:false},
   };
   const a = document.createElement("a");
@@ -207,8 +208,8 @@ async function startScreen() {
   }
   if (["auto","all","luma"].includes(fixed)) {
     const allowed = PROFILES.flatMap((p,i) => p.bits === 1 || (fixed === "luma" && p.gray) || fixed === "all" ? [i] : []);
-    sweep = new Sweep(side,allowed);
-    switchMode("probe",sweep.queue.shift());
+    sweep = new GuidedSweep(side, allowed, fixed === "auto");
+    switchMode("probe",sweep.current);
   } else switchMode("data",Number(fixed));
 }
 
@@ -220,6 +221,10 @@ function switchMode(phase,profile) {
     sentAt ??= stepStart;
     switches.push({atMs:Math.round(stepStart-started),profile});
     status("03 / TRANSFER","Sending file","Missing packets move to new positions. Keep both pages visible.");
+  } else if (sweep.gate) {
+    status("02 / FRAMING","Fit the square",framingHint);
+    progress(0);
+    show("results", false);
   } else status("02 / CALIBRATION","Finding the best mode","Hold steady. The camera checks each pattern, then repeats the leaders.");
   show("live",true);
   set("mode",PROFILES[profile].name + " · " + PROFILES[profile].fps + " fps");
@@ -297,15 +302,27 @@ function feedback(msg) {
   cameraSize = [msg.width,msg.height];
   metrics(msg);
   if (mode.phase === "probe") {
-    const finished = sweep.history.length;
-    progress((finished+Math.min(1,msg.ms/1600))/(finished+sweep.queue.length+1+(sweep.recheck ? 0 : 2)));
-    if (msg.ms < 1600) return;
-    sweep.report(mode.profile,msg);
-    sweep.history.at(-1).displayUpdates = frame;
-    table();
-    if (sweep.queue.length) return switchMode("probe",sweep.queue.shift());
+    const framing = !!sweep.gate;
+    const action = sweep.observe(msg,frame);
+    if (action === "timeout" || action === "unstable") {
+      if (!msg.seen) return end("No camera frames","Check camera access or try the 720p camera option.");
+      if (!msg.locked) return end("Square not found",framingHint);
+      return end("Unstable optical signal","Keep the green outline steady, let the camera focus and tilt away from reflections.");
+    }
+    if (action === "wait") {
+      if (framing) {
+        if (msg.span) set("hint",msg.unique ? "Target found. Hold steady while the camera checks the pattern." :
+          "Circles found. Hold steady to focus and reduce reflections.");
+        else set("hint",framingHint);
+      } else {
+        const done = sweep.history.length;
+        progress((done+Math.min(1,msg.ms/1600))/(done+sweep.queue.length+1+(sweep.recheck ? 0 : 2)));
+      }
+      return;
+    }
+    if (!sweep.gate && sweep.history.length) table();
+    if (action === "probe") return switchMode("probe",sweep.current);
     const ranked = sweep.ranked();
-    if (!ranked.length) return end("No reliable signal","Fill the view with the square, reduce reflections and try again.");
     adaptive = new Adaptive(ranked, sweep.eligible);
     progress(0);
     return switchMode("data",adaptive.current);
@@ -314,7 +331,9 @@ function feedback(msg) {
     const {run:ignored,...stats} = msg;
     observations.push({...stats,profile:mode.profile,displayed:frame,acknowledgedBytes:sender.delivered,retryMs:Math.round(sender.retryMs)});
   }
-  if (msg.ms > 2000 && msg.unique === 0) set("hint","Move closer or tilt the screen away from reflections.");
+  if (msg.ms > 1500 && msg.unique === 0) set("hint", msg.span ?
+    "Hold steady to focus and tilt away from reflections." : framingHint);
+  else if (msg.unique > 0) set("hint","Receiving packets. Hold steady with the whole square in view.");
   if (sender.delivered < sender.bytes.length && adaptive?.observe(msg)) switchMode("data",adaptive.current);
 }
 
@@ -344,7 +363,7 @@ async function startCamera() {
     show("receive",false);
     show("stop",true);
     stage("view");
-    status("02 / CAMERA","Camera ready","Start the transfer on the other screen. Keep all eight markers visible.");
+    status("02 / CAMERA","Camera ready","Start on the other screen. The square will grow. Leave space around all eight circles.");
     post({type:"ready"});
     schedule();
   } catch (e) {
@@ -362,7 +381,7 @@ function receiveMode(msg) {
   epoch = msg.epoch;
   run = msg.run;
   stepStart = clock();
-  stats = {type:"stats",run,epoch,width:video.videoWidth,height:video.videoHeight,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
+  stats = {type:"stats",run,epoch,rings:0,span:0,width:video.videoWidth,height:video.videoHeight,ms:0,seen:0,locked:0,valid:0,unique:0,washed:0,decodeUs:0,dropped:0};
   seen = new Set();
   if (mode.phase === "data" && !receiver) {
     receiver = new Receiver();
@@ -416,7 +435,15 @@ function outline({H,width,height}) {
   }
   const g = overlay.getContext("2d");
   g.clearRect(0,0,width,height);
-  if (!H) return;
+  if (!H) {
+    const side = 0.82*Math.min(width,height);
+    g.strokeStyle = "#ffdd88";
+    g.lineWidth = Math.max(width,height)/400;
+    g.setLineDash([side/24,side/42]);
+    g.strokeRect((width-side)/2,(height-side)/2,side,side);
+    g.setLineDash([]);
+    return;
+  }
   g.beginPath();
   for (const [x,y] of [[0,0],[1,0],[1,1],[0,1]]) {
     const d = H[6]*x + H[7]*y + 1;
@@ -446,6 +473,10 @@ function captured(data) {
   stats.decodeUs += data.us;
   stats.washed += data.washed;
   if (data.H) stats.locked++;
+  stats.span = projectedSide(data.H);
+  // With a successful fit we report the projected side. Count candidate
+  // rings only on a miss to help distinguish cropping from a poor fit.
+  stats.rings = data.H ? 0 : (data.rings || 0);
   outline(data);
   stats.valid += data.packets.length;
   for (const packet of data.packets) {
@@ -488,13 +519,15 @@ setInterval(() => {
   stats.ms = Math.round(clock()-stepStart);
   post(stats);
   metrics(stats);
-  if (mode.phase === "probe") progress(Math.min(1,stats.ms/1600));
+  if (mode.phase === "probe") progress(!stats.locked ? 0 : Math.min(1,stats.ms/1600));
   else {
     progress(receiver.unique/(receiver.seen?.length || 1));
     if (clock()-lastProgress > 30000) return end("Signal lost","No new packets for 30 seconds. Reduce glare and try again.");
   }
-  set("hint", !stats.locked ? "Fit the entire square in view and avoid bright reflections." :
-    stats.unique ? "Signal detected. Hold steady." : "Move closer or tilt slightly to reduce glare.");
+  set("hint", !stats.span ? "Fit all eight circles inside the dashed guide. Move back if any are cut off." :
+    !stats.unique && stats.span < Math.min(stats.width,stats.height)*0.5 ?
+      "Move closer while keeping the whole square in view." :
+    stats.unique ? "Reading the pattern. Hold steady." : "Square found. Hold still to focus and avoid reflections.");
 },250);
 
 init().catch(e => end("Couldn’t start",e.message));

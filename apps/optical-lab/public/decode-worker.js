@@ -17,7 +17,8 @@ self.onmessage = ({data}) => {
       ctx.drawImage(bitmap, 0, 0, width, height);
       rgba = ctx.getImageData(0, 0, width, height).data;
     }
-    const H = locate(rgba, width, height);
+    const diagnostic = {};
+    const H = locate(rgba, width, height, diagnostic);
     const packets = [];
     let washed = 0;
     if (H) {
@@ -36,7 +37,7 @@ self.onmessage = ({data}) => {
         } else packets.push(packet);
       }
     }
-    postMessage({ run, epoch, H, width, height, washed, packets, us: Math.round((performance.now() - start)*1000) });
+    postMessage({ run, epoch, H, rings:diagnostic.rings, width, height, washed, packets, us: Math.round((performance.now() - start)*1000) });
   } catch {
     postMessage({ error: true, bitmap: !!bitmap });
   } finally {

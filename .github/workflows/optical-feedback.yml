@@ -45,12 +45,12 @@ jobs:
           pid=$!
           trap 'kill "$pid" || true' EXIT
           curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8787/health || { cat "$RUNNER_TEMP/lab.log"; exit 1; }
-          QUICK=1 EVIDENCE=local node e2e.mjs
+          LATE=1 QUICK=1 EVIDENCE=local node e2e.mjs
       - name: Stress camera geometry and payload recovery
         run: node bench.mjs --frames=2 --json > dist/bench.json
       - name: Check deployed lab with generated data
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feature/optical-feedback'
-        run: PAIRED=1 EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
+        run: LATE=1 PAIRED=1 EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
       - name: Run the full paired optimization round
         if: github.event_name == 'workflow_dispatch'
         run: |
