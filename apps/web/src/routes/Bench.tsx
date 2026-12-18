@@ -8,6 +8,7 @@
  */
 import { BENCHMARK_SIZES, DEFAULT_QR_STREAM, DEFAULT_SELFTEST_CONFIG, MATRIX_ROW_GAP_MS, QR_HOLDS, QR_PROFILES, describeQrStream, dualBlockedReason, dualFeasible, expandSelfTestMatrix, formatBenchmarkReport, initialMatrixFilmState, isDefaultQrStream, matrixRowDwellMs, opticalModemSetting, qrStreamSetting, prepareBenchmarkStream, stepMatrixFilm, type BenchmarkReport, type BenchmarkStream, type MatrixFilmState, type SelfTestCase, type SelfTestConfig, type Tier } from "@sealed/core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { CameraOverlay } from "../components/camera-overlay";
 import { FacetStream } from "../components/FacetStream";
 import { Notice, PageTitle, Progress, errorMessage } from "../components/ui";
@@ -22,24 +23,46 @@ import { FecSelect, PALETTE_OPTIONS, paletteLabel, streamLabel, useFecLevel } fr
 import type { FromBenchWorker, ToBenchWorker } from "../workers/bench.worker";
 
 type Role = "film" | "show" | "research" | "selftest";
+
+function roleFromMode(mode: string | null): Role {
+  if (mode === "play" || mode === "show") return "show";
+  if (mode === "score" || mode === "film") return "film";
+  if (mode === "research") return "research";
+  return "selftest";
+}
+
 export function BenchPage() {
-  const [role, setRole] = useState<Role>("selftest");
+  const [params, setParams] = useSearchParams();
+  const role = roleFromMode(params.get("mode"));
+  const setRole = (next: Role) => {
+    const mode = next === "show" ? "play" : next === "film" ? "score" : next === "research" ? "research" : "device";
+    setParams({ mode }, { replace: true });
+  };
   const [matrixConfig, setMatrixConfig] = useState<SelfTestConfig>(() => ({
     ...DEFAULT_SELFTEST_CONFIG,
     tiers: [...DEFAULT_SELFTEST_CONFIG.tiers],
     fecLevels: [...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])],
   }));
   const matrix = useMemo(() => expandSelfTestMatrix(matrixConfig), [matrixConfig]);
+  const heading = role === "show" ? "Play the test" : role === "film" ? "Score the test" : role === "research" ? "Research simulation" : "On this device";
+  const blurb =
+    role === "show"
+      ? "This device shows the codes. On the other device, open Lab and choose Score the test, then point that camera here."
+      : role === "film"
+        ? "Point this camera at the device that is playing the test. Lab → Play the test is the other half."
+        : role === "research"
+          ? "A synthetic suite on this device. It does not use the camera."
+          : "This device builds each test and decodes it. No second device. A camera measurement is Play the test and Score the test, also in Lab.";
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow="Benchmark">Measure an offline transfer</PageTitle>
-      <p className="muted">The configured matrix runs here as a full benchmark, and between two devices: Show plays every row and Film scores each one. The configuration stays when you switch tabs.</p>
-      <div className="radio-row" role="radiogroup" aria-label="Role">
+      <PageTitle eyebrow="Lab">{heading}</PageTitle>
+      <p className="muted">{blurb}</p>
+      <div className="radio-row" role="radiogroup" aria-label="Measurement">
         {(
           [
-            ["selftest", "Full benchmark"],
-            ["film", "Film"],
-            ["show", "Show"],
+            ["selftest", "On this device"],
+            ["show", "Play the test"],
+            ["film", "Score the test"],
             ["research", "Research simulation"],
           ] as const
         ).map(([v, l]) => (
@@ -49,6 +72,9 @@ export function BenchPage() {
           </label>
         ))}
       </div>
+      <Link to="/lab" className="subtle">
+        All lab tools
+      </Link>
       {role === "show" ? <ShowStream cases={matrix} /> : role === "film" ? <FilmStream /> : role === "selftest" ? <SelfTestPanel config={matrixConfig} onConfigChange={setMatrixConfig} /> : <LearnedBenchmarkPanel />}
     </div>
   );
@@ -202,7 +228,7 @@ function ShowStream({ cases }: { cases: SelfTestCase[] }) {
   return (
     <div className="stack">
       <p className="subtle" style={{ margin: 0 }}>
-        Show one stream, or play the configured matrix ({cases.length} test{cases.length === 1 ? "" : "s"}) while the other device scores it. Change tiers, FEC, payload, and extra rows on Full benchmark — that configuration stays when you switch here.
+        Play one stream, or play the configured matrix ({cases.length === 1 ? "1 test" : `${cases.length} tests`}) while the other device scores it. The matrix rows are chosen under On this device, and that choice stays when you switch.
       </p>
       <label className="field">
         Payload size
@@ -360,7 +386,7 @@ function ShowStream({ cases }: { cases: SelfTestCase[] }) {
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "Preparing…" : "Show test stream"}
+        {busy ? "Preparing…" : "Play this stream"}
       </button>
       {tier === 0 && <UseForTransfers chosen={chosen} isSaved={isSaved} />}
     </div>
@@ -556,7 +582,7 @@ function FilmStream() {
       {!running && (
         <div className="stack" style={{ gap: 10 }}>
           <p className="subtle" style={{ margin: 0 }}>
-            Point this camera at the other device. One stream stops when that protocol finishes. Score the matrix keeps filming while Show plays every configured row, and records a result each time the protocol changes.
+            Point this camera at the other device. One stream stops when that protocol finishes. Score the matrix keeps the camera on while Play the test runs every configured row, and records a result each time the protocol changes.
           </p>
           <label className="toggle">
             <input
@@ -579,7 +605,7 @@ function FilmStream() {
           <label className="toggle">
             <input type="checkbox" checked={matrixMode} onChange={(e) => setMatrixMode(e.target.checked)} data-testid="bench-score-matrix" />
             <span>
-              Score the matrix <span className="subtle">— keep filming through every row Show plays, and save a result when the protocol changes.</span>
+              Score the matrix <span className="subtle">— keep the camera on through every row the other device plays, and save a result when the protocol changes.</span>
             </span>
           </label>
           <button
@@ -596,7 +622,7 @@ function FilmStream() {
               setRunning(true);
             }}
           >
-            {report ? "Film again" : "Start filming"}
+            {report ? "Score again" : "Start scoring"}
           </button>
         </div>
       )}

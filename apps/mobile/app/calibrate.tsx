@@ -135,7 +135,7 @@ export default function Calibrate() {
 
   return (
     <Screen>
-      <Title eyebrow="Calibrate">Rank every send protocol</Title>
+      <Title eyebrow="Lab">Rank every send protocol</Title>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {phase === "ask" || phase === "prep" ? (
         <Stack>
@@ -167,7 +167,7 @@ export default function Calibrate() {
         <Stack>
           <Notice tone="ok">Open screen sends will use {savedLabel}, the fastest protocol the recording could read.</Notice>
           <Button title="Send" tone="primary" onPress={() => router.push("/send")} />
-          <Button title="Settings" tone="ghost" onPress={() => router.push("/settings")} />
+          <Button title="Lab" tone="ghost" onPress={() => router.push("/lab")} />
         </Stack>
       ) : null}
     </Screen>

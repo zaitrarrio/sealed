@@ -158,7 +158,7 @@ export function SettingsPage() {
         </Link>
       </nav>
       <p className="subtle" style={{ margin: 0 }}>
-        Benchmarks, the monitor record, and codec experiments.
+        Measurements, protocol ranking, and codec experiments.
       </p>
 
       <section className="stack">

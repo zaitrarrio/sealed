@@ -124,7 +124,7 @@ export function CalibratePage() {
 
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow="Calibrate">Rank every send protocol</PageTitle>
+      <PageTitle eyebrow="Lab">Rank every send protocol</PageTitle>
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
       {phase === "ask" || phase === "prep" ? (
@@ -135,8 +135,8 @@ export function CalibratePage() {
           <button type="button" className="btn primary" data-testid="calibrate-start" disabled={phase === "prep"} onClick={start}>
             {phase === "prep" ? prep : "Start the codes"}
           </button>
-          <Link to="/settings" className="btn ghost">
-            Back to settings
+          <Link to="/lab" className="btn ghost">
+            Back to Lab
           </Link>
         </>
       ) : null}
@@ -186,8 +186,8 @@ export function CalibratePage() {
           <Link to="/send" className="btn primary">
             Send
           </Link>
-          <Link to="/settings" className="btn ghost">
-            Settings
+          <Link to="/lab" className="btn ghost">
+            Lab
           </Link>
         </>
       ) : null}

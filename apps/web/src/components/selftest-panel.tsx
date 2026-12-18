@@ -179,7 +179,7 @@ export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConf
 
   const text = report ? formatSelfTestReport(report) : "";
   const showCanvas = running || results.length > 0;
-  const runLabel = report || results.length > 0 ? "Run full benchmark again" : "Run full benchmark";
+  const runLabel = report || results.length > 0 ? "Run again" : "Run on this device";
   const runControls = (place: "top" | "end") => {
     const testId = running ? (place === "top" ? "selftest-stop" : "selftest-stop-end") : place === "top" ? "selftest-run" : "selftest-run-end";
     return running ? (
@@ -193,7 +193,7 @@ export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConf
           setStopping(true);
         }}
       >
-        {stopping ? "Stopping…" : "Stop full benchmark"}
+        {stopping ? "Stopping…" : "Stop"}
       </button>
     ) : (
       <button type="button" className="btn primary block" disabled={matrix.length === 0} data-testid={testId} onClick={() => void run()}>
@@ -210,7 +210,7 @@ export function SelfTestPanel({ config, onConfigChange }: { config: SelfTestConf
       </p>
       <Notice>{SELFTEST_NOTE}</Notice>
       {runControls("top")}
-      {matrix.length === 0 && !running && <p className="subtle" style={{ margin: 0 }}>Select at least one tier in the configuration to run the full benchmark.</p>}
+      {matrix.length === 0 && !running && <p className="subtle" style={{ margin: 0 }}>Select at least one tier to run on this device.</p>}
 
       <h2>Configuration</h2>
       <fieldset className="stack" disabled={running}>

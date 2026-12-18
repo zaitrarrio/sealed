@@ -1,6 +1,5 @@
 /** Send protocol: the calibrated ranking, or a protocol the user pinned. */
 import { describeSendProtocol, protocolRankingSetting, resolveSendProtocol, sendProtocolById, sendProtocolMatrix } from "@sealed/core";
-import { router } from "expo-router";
 import { session, useSession } from "../lib/session";
 import { Button, Disclosure, H2, ListRow, P, Stack } from "../ui/kit";
 
@@ -12,9 +11,7 @@ export function SendProtocolField() {
   return (
     <Stack>
       <H2>Send protocol</H2>
-      <P>
-        Open screen sends use this encoding. Calibrate plays every configuration for 20 seconds so a video from the receiving phone can rank them. During a send, Calibrate tries the next one and the other phone can tell you which reads.
-      </P>
+      <P>Open screen sends use this encoding. Ranking the protocols is in Lab.</P>
       <P>
         Now: {describeSendProtocol(current)}
         {pinned ? "" : ranking ? " · from the last calibration" : " · before a calibration"}
@@ -40,7 +37,6 @@ export function SendProtocolField() {
           ))}
         </Stack>
       </Disclosure>
-      <Button title="Calibrate" testID="open-calibrate" onPress={() => router.push("/calibrate")} />
     </Stack>
   );
 }

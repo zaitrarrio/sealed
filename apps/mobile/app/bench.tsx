@@ -14,6 +14,7 @@
 import { BENCHMARK_SIZES, BenchmarkMeter, DEFAULT_QR_STREAM, DEFAULT_SELFTEST_CONFIG, FrameRecorder, MATRIX_ROW_GAP_MS, QR_HOLDS, QR_PROFILES, RECORD_CAP_BYTES_NATIVE, TIMING_CHANNEL_LABELS, decodeRecording, describeQrStream, dualBlockedReason, dualFeasible, expandSelfTestMatrix, formatBenchmarkReport, formatRecordingStats, formatTimingRun, initialMatrixFilmState, isDefaultQrStream, matrixRowDwellMs, opticalModemSetting, qrStreamSetting, stepMatrixFilm, telemetryFromBenchmarkReport, timingReportFromBenchmark, type MatrixFilmState, type QrStreamSetting, type RecordDecodeResult, type RecorderStats, type SelfTestCase, type SelfTestConfig, type TimingChannelId, prepareBenchmarkStream, type BenchmarkReport, type BenchmarkStream, type RgbaImage, type Tier } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
+import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PixelRatio, Platform, Share, Text, View, useWindowDimensions } from "react-native";
 import { MonitorTelemetryCard } from "../src/components/MonitorTelemetry";
@@ -36,28 +37,47 @@ function deviceLine(): string {
   return `${Device.manufacturer ?? ""} ${Device.modelName ?? "phone"} · ${Platform.OS} ${Device.osVersion ?? ""}`.replace(/\s+/g, " ").trim();
 }
 
+function roleFromMode(mode: string | undefined): Role {
+  if (mode === "play" || mode === "show") return "show";
+  if (mode === "score" || mode === "film") return "film";
+  return "selftest";
+}
+
 export default function Bench() {
-  const [role, setRole] = useState<Role>("selftest");
+  const params = useLocalSearchParams<{ mode?: string }>();
+  const mode = typeof params.mode === "string" ? params.mode : "device";
+  const role = roleFromMode(mode);
+  const setRole = (next: Role) => {
+    router.setParams({ mode: next === "show" ? "play" : next === "film" ? "score" : "device" });
+  };
   const [matrixConfig, setMatrixConfig] = useState<SelfTestConfig>(() => ({
     ...DEFAULT_SELFTEST_CONFIG,
     tiers: [...DEFAULT_SELFTEST_CONFIG.tiers],
     fecLevels: [...(DEFAULT_SELFTEST_CONFIG.fecLevels ?? [1])],
   }));
   const matrix = useMemo(() => expandSelfTestMatrix(matrixConfig), [matrixConfig]);
+  const heading = role === "show" ? "Play the test" : role === "film" ? "Score the test" : "On this device";
+  const blurb =
+    role === "show"
+      ? "This phone shows the codes. On the other phone, open Lab and choose Score the test, then point that camera here."
+      : role === "film"
+        ? "Point this camera at the phone that is playing the test. Lab → Play the test is the other half."
+        : "This phone builds each test and decodes it. No second phone. A camera measurement is Play the test and Score the test, also in Lab.";
   return (
     <Screen>
-      <Title eyebrow="Benchmark">Measure an offline transfer</Title>
-      <P>The configured matrix runs here as a full benchmark, and between two phones: Show plays every row and Film scores each one. The configuration stays when you switch tabs.</P>
+      <Title eyebrow="Lab">{heading}</Title>
+      <P>{blurb}</P>
       <Segmented
-        label="Role"
+        label="Measurement"
         value={role}
         onChange={setRole}
         options={[
-          ["selftest", "Full benchmark"],
-          ["film", "Film"],
-          ["show", "Show"],
+          ["selftest", "On this device"],
+          ["show", "Play the test"],
+          ["film", "Score the test"],
         ]}
       />
+      <Button title="All lab tools" tone="ghost" onPress={() => router.push("/lab")} />
       {role === "show" ? <ShowStream cases={matrix} /> : role === "selftest" ? <SelfTestPanel deviceLine={deviceLine} config={matrixConfig} onConfigChange={setMatrixConfig} /> : <FilmStream />}
     </Screen>
   );
@@ -200,14 +220,14 @@ function ShowStream({ cases }: { cases: SelfTestCase[] }) {
       <View style={{ gap: 12 }}>
         <FacetStream sender={stream.sender} codesPerScreen={stream.tier === 0 ? Number(codes) : 1} dualCode={dualActive} caption={`bench ${profile}${dualActive ? " · dual-code" : ""}${timingBench ? " · timing" : ""}${apriltag && gridTier && !apriltagBlocked ? " · apriltag v3" : ""} · ${formatBytes(stream.size)}`} onStop={() => setStream(null)} reduceMotion={s.settings.reduceMotion ?? false} />
         <TorchReadout />
-        <P tone="subtle">The stream repeats until you stop it. The filming phone can start at any time.</P>
+        <P tone="subtle">The stream repeats until you stop it. The scoring phone can start at any time.</P>
       </View>
     );
   }
   const nominal = (Number(qrSize) * Number(codes) * (60 / Number(hold))) / 1024;
   return (
     <Stack>
-      <P tone="subtle">Show one stream, or play the configured matrix ({cases.length === 1 ? "1 test" : `${cases.length} tests`}) while the other phone scores it. Change tiers, FEC, payload, and extra rows on Full benchmark — that configuration stays when you switch here.</P>
+      <P tone="subtle">Play one stream, or play the configured matrix ({cases.length === 1 ? "1 test" : `${cases.length} tests`}) while the other phone scores it. The matrix rows are chosen under On this device, and that choice stays when you switch.</P>
       <Toggle
         label="Timing bench mode"
         detail="The acceptance gate: fixed configs — grid tiers T1–T3 at 1 MB and 10 MB — timed end to end. The filming phone reports lock rate, codeword success, efficiency, wall time, goodput and projected goodput at 10/15/20/30 fps. Simulation is not a substitute: the real gate is two phones."
@@ -318,7 +338,7 @@ function ShowStream({ cases }: { cases: SelfTestCase[] }) {
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Button title="Play the matrix" disabled={cases.length === 0} testID="bench-play-matrix" onPress={() => setPlayingMatrix(true)} />
       <Button
-        title={busy ? "Preparing…" : "Show test stream"}
+        title={busy ? "Preparing…" : "Play this stream"}
         tone="primary"
         busy={busy}
         testID="bench-show"
@@ -586,10 +606,10 @@ function FilmStream() {
           options={(["clean", "posed", "glare", "corner", "harsh"] as const).map((c) => [c, TIMING_CHANNEL_LABELS[c]] as const)}
         />
       ) : null}
-      <P tone="subtle">Point this camera at the other phone. One stream stops when that protocol finishes. Score the matrix keeps filming while Show plays every configured row, and records a result each time the protocol changes. LDA rows use the demodulator in Lab, not a separate picture.</P>
+      <P tone="subtle">Point this camera at the other phone. One stream stops when that protocol finishes. Score the matrix keeps the camera on while Play the test runs every configured row, and records a result each time the protocol changes. LDA rows use the demodulator in Lab, not a separate picture.</P>
       <Toggle
         label="Score the matrix"
-        detail="Keep filming through every row Show plays, and save a result when the protocol changes."
+        detail="Keep the camera on through every row the other phone plays, and save a result when the protocol changes."
         value={matrixMode}
         onChange={setMatrixMode}
         testID="bench-score-matrix"
@@ -613,7 +633,7 @@ function FilmStream() {
         }}
         testID="bench-apriltag-film"
       />
-      {!running ? <Button title={report ? "Film again" : "Start filming"} tone="primary" onPress={start} testID="bench-film" /> : null}
+      {!running ? <Button title={report ? "Score again" : "Start scoring"} tone="primary" onPress={start} testID="bench-film" /> : null}
       {running ? (
         <PixelCamera
           key={run}

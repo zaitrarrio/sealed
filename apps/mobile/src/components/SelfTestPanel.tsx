@@ -193,12 +193,12 @@ export function SelfTestPanel({ deviceLine, config, onConfigChange }: { deviceLi
         : `${progress.test.label} done`
     : "";
   const nativeRowsInReport = report?.tests.some((t) => (t.tier >= 1 && t.tier <= 4) || t.tier >= 6) ?? false;
-  const runLabel = report ? "Run full benchmark again" : "Run full benchmark";
+  const runLabel = report ? "Run again" : "Run on this device";
   const runControls = (place: "top" | "end") => {
     const testID = running ? (place === "top" ? "selftest-stop" : "selftest-stop-end") : place === "top" ? "selftest-run" : "selftest-run-end";
     return running ? (
       <Button
-        title={stopping ? "Stopping…" : "Stop full benchmark"}
+        title={stopping ? "Stopping…" : "Stop"}
         tone="ghost"
         disabled={stopping}
         testID={testID}

@@ -420,7 +420,7 @@ export interface SelfTestReport {
 }
 
 export const SELFTEST_NOTE =
-  "Self-test decode of clean recorded frames is a ceiling measurement (codec + native decoder + this device's compute), not a camera measurement. The two-phone Timing bench remains the acceptance gate.";
+  "On this device, decoding clean recorded frames measures the codec and this device's compute. It is not a camera measurement. Score the test, with another device playing the codes, is the camera measurement.";
 
 export interface SelfTestProgress {
   testIndex: number;

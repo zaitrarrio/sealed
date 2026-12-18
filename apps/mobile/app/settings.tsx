@@ -133,7 +133,7 @@ export default function Settings() {
         <Button tone="ghost" title="What the relay can see" onPress={() => router.push("/security")} />
         <Button tone="ghost" title="Lab" testID="open-lab" onPress={() => router.push("/lab")} />
       </Row>
-      <P tone="subtle">Benchmarks, the monitor record, and codec experiments.</P>
+      <P tone="subtle">Measurements, protocol ranking, and codec experiments.</P>
 
       <Stack>
         <H2>Report a transfer</H2>
