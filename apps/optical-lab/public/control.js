@@ -24,8 +24,9 @@ export class Sweep {
   report(profile, stat) {
     this.history.push(result(profile, stat));
     if (!this.queue.length && !this.recheck) {
+      this.finalists = this.ranked().slice(0, 2).map(r => r.profile);
+      this.queue = [...this.finalists].reverse();
       this.recheck = true;
-      this.queue = this.ranked().slice(0, 2).map(r => r.profile).reverse();
     }
   }
   ranked() {
@@ -37,7 +38,11 @@ export class Sweep {
     }
     return [...scores].filter(([, score]) => score > 0)
       .map(([profile, score]) => ({ profile, score }))
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => {
+        const confirmed = r => this.finalists?.includes(r.profile) ? 1 : 0;
+        return confirmed(b) - confirmed(a) || b.score - a.score;
+      }).filter((_, i, rows) => !this.finalists || this.queue.length ||
+        rows.some(r => this.finalists.includes(r.profile)));
   }
 }
 

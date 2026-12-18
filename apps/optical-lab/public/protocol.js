@@ -82,7 +82,8 @@ export class Sender {
     const slots = profile.grid ** 2;
     const words = new Array(slots);
     // Shuffle repeated positions over both axes, including at the tail.
-    const offset = (this.frame++ * (profile.grid + 1)) % slots;
+    // A simple frame modulo aliases retry periods that divide the grid.
+    const offset = Math.floor((Math.imul(++this.frame, 0x9e3779b1) >>> 0) * slots / 4294967296);
     // Keep an iterator per frame, not per packet. Map insertion order is
     // transmission order, including rescheduled repairs.
     const pending = this.flight.entries();

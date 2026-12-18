@@ -43,11 +43,22 @@ function instruments() {
         ctx.rotate(Math.PI / 2);
         ctx.drawImage(target, -310, -310, 620, 620);
         ctx.restore();
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(540, 245, 120, 120);
         window.renderCount++;
       }, 1000 / 30);
       return stream;
     },
   });
+}
+
+async function save(page, selector) {
+  const saved = page.waitForEvent("download");
+  await page.click(selector);
+  const chunks = [];
+  const download = await saved;
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+  return Buffer.concat(chunks);
 }
 
 async function scenario(name) {
@@ -91,16 +102,20 @@ async function scenario(name) {
       await camera.locator("#stop").click();
     } else {
       await camera.locator("#download").waitFor({ timeout: 90000 });
-      const saved = camera.waitForEvent("download");
-      await camera.click("#download");
-      const download = await saved;
-      const chunks = [];
-      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
-      const bytes = Buffer.concat(chunks);
+      const bytes = await save(camera, "#download");
+      await screen.waitForFunction(() => document.getElementById("connection").textContent === "Verified",
+        null, { timeout: 5000 });
+      const report = JSON.parse((await save(screen, "#report")).toString());
+      assert.equal(report.result.verified, true);
+      assert.equal(report.result.fileBytes, bytes.length);
+      assert.ok(report.result.bytesPerSecond > 0);
+      assert.ok(!JSON.stringify(report).includes("roundtrip.bin"), "File name in measurements");
       if (name === "fixed") {
+        assert.equal(report.changes[0].profile, 4);
         assert.ok(bytes.equals(supplied), "Recovered file content differs");
       } else {
         assert.equal(bytes.length, 65536);
+        assert.ok(report.calibration.length > 2, "Sweep report incomplete");
         assert.ok(messages.get("mode") > 2, "Automatic sweep did not change modes");
         assert.ok(messages.get("stats") > 1, "Missing live measurements");
       }
