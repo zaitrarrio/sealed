@@ -50,8 +50,8 @@ nav button { font-size: .95rem }
 footer { font-size: .8rem; border-top: 1px solid var(--line) }
 main { width: min(1120px, 91%); margin: auto; padding: clamp(1.6rem, 6vh, 5rem) 0; display: grid; gap: 1.3rem; grid-template-columns: minmax(0,1fr) }
 main * { overflow-wrap: anywhere }
-.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr); gap: clamp(1rem, 3vw, 2.25rem); align-items: start }
 .panel, .stage { border-radius: 1.45rem; padding: clamp(1.5rem, 3.7vw, 3.25rem); min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 1.2rem }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr); gap: clamp(1rem, 3vw, 2.25rem); align-items: start }
 .panel { background: var(--paper); border: 1px solid var(--line); align-content: center }
 .stage { justify-items: center; align-content: center; align-self: stretch; min-height: 27rem; background: radial-gradient(ellipse at center, #17313777, #101c2400 75%); text-align: center }
 .focus { display: grid; justify-items: center; gap: 1.1rem; max-width: 23rem; min-width: 0 }

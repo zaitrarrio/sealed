@@ -147,8 +147,8 @@ function Summary({ name, metrics: m, priced }: { name: string; metrics: Metrics;
     <p>{m.completed} of {m.attempts} completed · {m.attempts - m.completed} failed</p>
     {m.medianMs !== null && m.slowestMs !== null && <>
       <p>Median {number.format(m.medianMs)} ms · Slowest {number.format(m.slowestMs)} ms</p>
-      <p>{m.retries} retries · {m.interventions} interventions · {m.copies} copies</p>
-      <p>{number.format(m.staffMinutes)} staff minutes · {number.format(m.supportMinutes)} support minutes</p>
+      <p>{m.retries} {m.retries === 1 ? "retry" : "retries"} · {m.interventions} {m.interventions === 1 ? "intervention" : "interventions"} · {m.copies} {m.copies === 1 ? "copy" : "copies"}</p>
+      <p>Staff {number.format(m.staffMinutes)} min · Support {number.format(m.supportMinutes)} min</p>
       {priced && <p>{money.format(m.totalCost)} labor · {m.costPerSuccess === null
         ? "No completed handoffs" : money.format(m.costPerSuccess) + " per completed handoff"}</p>}
     </>}

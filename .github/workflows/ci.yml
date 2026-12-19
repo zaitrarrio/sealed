@@ -57,14 +57,15 @@ jobs:
         run: |
           pnpm --filter @sealed/core fixtures:grid
           pnpm --filter @sealed/core exec vitest run test/facet/native.test.ts
+          pnpm --filter @sealed/core exec vitest run test/facet/timing-bench.test.ts test/facet/selftest.test.ts test/facet/quad-fec.test.ts -t 'timing loopback smoke|decodes a T1 recording with the native|Mono/Quad/Octal'
       # The Rust-only job runs without the generated camera captures.
       - name: Check native receiver rotations and detector parity on the same captures
         run: cargo test -p sealed-facet --release --test receiver --test parity_detect
 
-      - name: Verify private optical send and receive with simulated cameras
+      - name: Run standard web and simulated camera tests against the local relay
         run: |
           pnpm --filter @sealed/web exec playwright install --with-deps chromium
-          pnpm --filter @sealed/web e2e optical.e2e.ts --grep "Air-gap"
+          pnpm --filter @sealed/web e2e
 
   keystore-native:
     name: Native modules (Swift / Kotlin presence and syntax)

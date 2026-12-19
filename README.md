@@ -13,8 +13,9 @@ paired contacts anywhere, and — with no network at all — through a screen an
 | **Air-gap** | No network: the receiver shows a key code, the sender's screen streams the file as coloured frames only that device can open. |
 | **Broadcast** | No network, open by design: a looping stream anyone in view can receive, optionally signed. |
 
-The relay never sees file names, contents or keys. Device keys are hardware-backed on phones (Secure Enclave,
-Android Keystore) and non-exportable WebCrypto keys in browsers.
+Standard clients use WebCrypto in browsers and support Secure Enclave or Android Keystore on eligible phones.
+Check key origin on each device. Software fallback does not establish hardware protection. The enterprise pilot uses
+separate software keys in a passphrase-encrypted browser workspace and has no relay.
 
 ## Live optical feedback experiment
 

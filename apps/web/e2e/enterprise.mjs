@@ -111,6 +111,27 @@ async function exercise() {
   await sender.getByLabel(/^Receipt file/).setInputFiles(receipt);
   await click(sender, "Check receipt");
   await sender.getByText("Receipt verified").waitFor();
+  await click(receiver, "Paired trials");
+  for (let i = 0; i < 2; i++) {
+    await receiver.locator("[name=result]").selectOption(i ? "completed" : "failed");
+    const values = { elapsedMs: i ? 62000 : 132000, retries: i ? 0 : 1, interventions: 1,
+      copies: i ? 1 : 2, staffMinutes: i ? 1.1 : 2.2, supportMinutes: 1 };
+    for (const [name, value] of Object.entries(values)) {
+      await receiver.locator("[name=" + name + "]").fill(String(value));
+    }
+    await click(receiver, "Save attempt");
+    await receiver.getByText(i ? "Pair complete." : "Attempt saved. Record the other method for this pair.").waitFor();
+  }
+  await receiver.getByLabel("Staff USD/hour").fill("60");
+  await receiver.getByLabel("Support USD/hour").fill("80");
+  await receiver.getByLabel("Recommendation").selectOption("repeat");
+  const report = JSON.parse(await readFile(await download(receiver, "Save report as JSON"), "utf8"));
+  assert.equal(report.comparison.pairs, 1);
+  assert.equal(report.comparison.baseline.completed, 0);
+  assert.equal(report.comparison.sealed.completed, 1);
+  assert.equal(report.pilot, "on hold");
+  await click(receiver, "Evidence");
+  await receiver.getByText("Pilot on hold").waitFor();
   await Promise.all(peers.map(({ page }) => click(page, "Vaults")));
   if (mode === "export") await testVault(peers.map(p => p.page));
   else await testDataVault(sender, receiver);
