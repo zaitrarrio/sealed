@@ -86,3 +86,28 @@ export async function testVault(pages) {
   await button(owner, "Renew access").click();
   await panel(owner).getByText("Revision 3 · Legal hold active").waitFor();
 }
+
+/** A two-person Data Vault on the default profile may verify but cannot download clear files. */
+export async function testDataVault(owner, peer) {
+  await panel(owner).getByLabel(/^File to protect/).setInputFiles({
+    name: "data.bin", mimeType: "application/octet-stream", buffer: Buffer.from([9, 4, 255]),
+  });
+  await panel(owner).getByRole("checkbox", { name: /Peer 2/ }).check();
+  await button(owner, "Create vault").click();
+  await receive(peer, await download(owner, "Download signed vault"));
+  await panel(owner).getByLabel(/^Purpose/).fill("Check verify-only policy");
+  await button(owner, "Sign 30-minute request").click();
+  const request = await download(owner, "Download request");
+  const code = await panel(owner).locator(".vault-review code").innerText();
+  const response = await approveRemote(peer, request, code);
+  await receive(owner, response);
+  await panel(owner).getByRole("checkbox", { name: /^I verified the requester/ }).check();
+  await button(owner, "Approve request").click();
+  await button(owner, "Verify and discard").waitFor();
+  assert.equal(await button(owner, "Open and download plaintext").count(), 0);
+  const forbidden = [];
+  owner.on("download", f => forbidden.push(f.suggestedFilename()));
+  await button(owner, "Verify and discard").click();
+  await panel(owner).getByText(/^Verified 3 bytes/).waitFor();
+  assert.deepEqual(forbidden, []);
+}

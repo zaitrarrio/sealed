@@ -176,11 +176,15 @@ export function VaultPanel({ device, trusted, state, commit, canExport, label }:
         : await rotateVault(v, r, device, entry.votes, r.rotation!.holders, entry.withdrawals);
       return apply(updated, r.action, "Revision signed. Distribute the new vault to all remaining participants.");
     }
-    if (!canExport) throw new Error("Workspace policy blocks plaintext export.");
     const bytes = await openVault(v, r, device, entry.votes, entry.withdrawals);
     try {
       const next = replaceCase(shelf, volume, { ...entry, completed: true });
       await commit(next, r.action, r.id);
+      if (!canExport) {
+        verifyRequest(v, r, pin(me));
+        setNotice("Verified " + bytes.length + " bytes. Plaintext discarded under workspace policy.");
+        return;
+      }
       await commit(next, "export", r.id);
       verifyRequest(v, r, pin(me));
       save("vault-" + short(v.id) + ".bin", new Blob([Uint8Array.from(bytes)], { type: "application/octet-stream" }));
@@ -241,7 +245,7 @@ export function VaultPanel({ device, trusted, state, commit, canExport, label }:
   const leaseBlocked = expired && (intent === "open" || intent === "rotate");
   const exportBlocked = !canExport && (intent === "open" || intent === "recover");
   const pending = !over && !leaseBlocked;
-  const decision = withdrawn ? "Withdrawn" : entry?.completed ? "Released"
+  const decision = withdrawn ? "Withdrawn" : entry?.completed ? (canExport ? "Released" : "Verified")
     : entry?.votes.some((vote) => !vote.approved) ? "Denied"
     : over || leaseBlocked ? "Expired" : ready ? "Approved" : "Awaiting approvals";
   const count = v?.holders.length ?? members.length;
@@ -318,7 +322,7 @@ export function VaultPanel({ device, trusted, state, commit, canExport, label }:
               <input type="text" maxLength={160} value={purpose} onChange={(e) => setPurpose(e.target.value)}
                 placeholder="Use a non-sensitive reference"/>
             </label>
-            <button disabled={!purpose.trim() || leaseBlocked || exportBlocked || (action === "recover" && !notified) || (action === "rotate" && members.length < quorum)}
+            <button disabled={!purpose.trim() || leaseBlocked || (action === "recover" && !notified) || (action === "rotate" && members.length < quorum)}
               onClick={() => void run(request)}>Sign {action === "recover" ? "5" : "30"}-minute request</button>
             {owner && <details>
               <summary>Manage legal hold</summary>
@@ -355,8 +359,8 @@ export function VaultPanel({ device, trusted, state, commit, canExport, label }:
             {mine && !requester && !withdrawn && (!over || !mine.approved) && !leaseBlocked &&
               <button onClick={() => void run(() => sendPacket(mine))}>Download signed decision</button>}
             {requester && ready && pending &&
-              <button disabled={exportBlocked} onClick={() => void run(complete)}>
-                {r.action === "renew" || r.action === "rotate" ? names[r.action] : "Open and download plaintext"}
+              <button onClick={() => void run(complete)}>
+                {r.action === "renew" || r.action === "rotate" ? names[r.action] : canExport ? "Open and download plaintext" : "Verify and discard"}
               </button>}
             {requester && pending &&
               <button className="link" onClick={() => void run(() => apply(withdrawVault(v, r, device), "withdraw",
@@ -365,7 +369,7 @@ export function VaultPanel({ device, trusted, state, commit, canExport, label }:
               <button className="secondary" onClick={() => void run(() => sendPacket(withdrawn))}>Download withdrawal</button>}
             <button className="link" onClick={() => focus(v.id)}>Back to vault</button>
           </>}
-          {exportBlocked && (!r || requester) && <p>Workspace policy blocks plaintext downloads.</p>}
+          {exportBlocked && (!r || requester) && <p>This workspace verifies and discards plaintext. Downloads are blocked.</p>}
         </>}
         <label className="vault-import">Import vault, request, decision or withdrawal
           <input type="file" accept=".json,application/json" onChange={(e) => {

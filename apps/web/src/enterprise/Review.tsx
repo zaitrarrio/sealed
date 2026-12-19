@@ -44,8 +44,8 @@ function Entries({ log }: Pick<Props, "log">) {
       <details key={e.sequence}>
         <summary>#{e.sequence} · {e.action} · {e.reason} · {new Date(e.time).toLocaleString()}</summary>
         <p>Build {e.build} · Policy {e.policy}</p>
-        <p>Request reference</p><code style={{ overflowWrap: "anywhere" }}>{e.request}</code>
-        <p>Device reference</p><code style={{ overflowWrap: "anywhere" }}>{e.actor}</code>
+        <p>Request reference</p><code>{e.request}</code>
+        <p>Device reference</p><code>{e.actor}</code>
       </details>)}
     {log.length > size && <div className="row">
       <button className="secondary" disabled={!page} onClick={() => change(page - 1)}>Newer</button>
@@ -108,7 +108,7 @@ function Verifier({ trusted, label }: Pick<Props, "trusted" | "label">) {
             {i ? label(d.id) : "This device"} · {short(d.id)}</option>)}
         </select>
       </label>
-      {device && <code style={{ overflowWrap: "anywhere" }}>{device.id}</code>}
+      {device && <code>{device.id}</code>}
       <label>Expected checkpoint
         <input required disabled={busy} autoComplete="off" spellCheck={false} value={expected}
           onChange={e => setExpected(e.target.value)} placeholder="From the trusted channel"/>
@@ -276,8 +276,8 @@ function Evidence({ build, policy }: Pick<Props, "build" | "policy">) {
       <details>
         <summary>Offline review commands</summary>
         <p>Build the verifier using docs/enterprise-review.md, then run these commands from packages/core.</p>
-        <p><code style={{ overflowWrap: "anywhere" }}>node dist/verify-enterprise.mjs requirements</code></p>
-        <p><code style={{ overflowWrap: "anywhere" }}>node dist/verify-enterprise.mjs gates scope.json authorities.json approvals.json evidence</code></p>
+        <p><code>node dist/verify-enterprise.mjs requirements</code></p>
+        <p><code>node dist/verify-enterprise.mjs gates scope.json authorities.json approvals.json evidence</code></p>
       </details>
       <p className="muted">The workspace cannot grant deployment approval.</p>
     </div>
@@ -286,7 +286,7 @@ function Evidence({ build, policy }: Pick<Props, "build" | "policy">) {
       {gates.map(g => <details key={g.id}>
         <summary><strong>{g.role}</strong> · {g.label}</summary>
         <ul>{requiredEvidence[g.id].map(name => <li key={name}>
-          <code style={{ overflowWrap: "anywhere" }}>{g.id}/{name}</code>
+          <code>{g.id}/{name}</code>
         </li>)}</ul>
       </details>)}
     </div>

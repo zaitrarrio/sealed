@@ -38,7 +38,7 @@ jobs:
 
   facet-wasm:
     name: Native grid decoder → WebAssembly (parity in Node, ≤ 1.5 MB gzipped)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -106,7 +106,7 @@ jobs:
 
   enterprise:
     name: Managed builds, release verification and browser custody
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read

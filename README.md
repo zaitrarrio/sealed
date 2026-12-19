@@ -3,6 +3,8 @@
 Show a code. Hand over a file. End-to-end encrypted file transfer between people in the same room, between
 paired contacts anywhere, and — with no network at all — through a screen and a camera.
 
+**Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for hybrid post-quantum file delivery, Data Vault, Circle Vault and signed receipts. Use synthetic files. The standard modes below are excluded from managed delivery.
+
 | Mode | What it is for |
 | --- | --- |
 | **Direct** | Hand files to the person in front of you: they scan your code, you both see the same check code, you approve. |

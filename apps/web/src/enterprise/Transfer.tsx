@@ -110,7 +110,9 @@ export function Transfer({ profile, label, commit, devices }: Props) {
           {target && <>
             <code className="fingerprint">{target.id}</code>
             <label>File · up to 8 MiB<input key={recipient} type="file" disabled={busy} onChange={e => {
-              peer(profile, recipient); setFile(e.target.files?.[0]); setConfirmed(false);
+              setConfirmed(false);
+              try { peer(profile, recipient); setFile(e.target.files?.[0]); setError(""); }
+              catch { e.target.value = ""; setFile(undefined); setError("Verify the recipient again before selecting a file."); }
             }}/></label>
             <label className="check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
               I confirmed the recipient and fingerprint.</label>

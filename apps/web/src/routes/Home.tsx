@@ -7,7 +7,7 @@ import { sendModeChoice, sendModeHomeDesc, sendModePath } from "../lib/mode-reso
 import { useSession } from "../lib/session";
 
 /**
- * Home: one Send and one Receive. The file moves by light, with no relay and no code to scan.
+ * Private optical receive starts with the receiver’s code. Open broadcasts stay separate.
  * Other ways to send — only their phone, the speaker, a code — live on the send screen.
  */
 export function HomePage() {

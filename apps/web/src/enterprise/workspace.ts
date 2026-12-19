@@ -15,7 +15,7 @@ export const policy = "pilot-v2-" + (MANAGED ? "isolated" : "preview") + (canExp
 export const identifier = () => encode(random(24));
 const maxSize = 48 * 1024 * 1024;
 const utf8 = new TextEncoder();
-const cardScope = "sealed/enrollment/software/2";
+const cardScope = "sealed/enrollment/software/2/" + policy;
 export type Card = { device: PublicDevice; issued: number; signature: string };
 export type Contact = { card: Card; name: string; until: number; revoked: boolean };
 export type Profile = {
@@ -65,7 +65,7 @@ export function active(profile: Profile, now = Date.now()) {
 // No async crypto inside the transaction. Compare revisions to reject stale tabs.
 async function access(next?: RecordData): Promise<RecordData | undefined> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(MANAGED ? "sealed-enterprise-v2" : "sealed-pilot-v2", 1);
+    const req = indexedDB.open("sealed-" + policy, 1);
     req.onupgradeneeded = () => req.result.createObjectStore("profile");
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -98,7 +98,7 @@ async function derive(passphrase: string, salt: Uint8Array<ArrayBuffer>) {
   } finally { bytes.fill(0); }
 }
 
-const aad = (version: number) => utf8.encode("sealed/profile/2/" + version);
+const aad = (version: number) => utf8.encode("sealed/profile/2/" + policy + "/" + version);
 
 export async function unlock(passphrase: string, create: boolean): Promise<Session> {
   if (unsupported) throw new Error("A verified hardware key is required.");

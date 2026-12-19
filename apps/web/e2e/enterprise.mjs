@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
-import { testVault } from "./enterprise-vault.mjs";
+import { testDataVault, testVault } from "./enterprise-vault.mjs";
 
 const server = await preview({ configFile: false, preview: { host: "127.0.0.1", port: 0 } });
 const base = "http://127.0.0.1:" + server.httpServer.address().port;
@@ -89,9 +89,11 @@ async function exercise() {
     const clear = await download(receiver, "Verify and save");
     assert.deepEqual(await readFile(clear), fixture);
   } else {
-    receiver.on("download", f => { if (f.suggestedFilename() !== "sealed-receipt.json") errors.push("Unexpected clear download"); });
+    const unexpected = f => errors.push("Unexpected download " + f.suggestedFilename());
+    receiver.on("download", unexpected);
     await click(receiver, "Verify and discard");
     await receiver.getByText(/discarded after verification/).waitFor();
+    receiver.off("download", unexpected);
   }
   await click(receiver, "Lock");
   await receiver.reload();
@@ -109,10 +111,9 @@ async function exercise() {
   await sender.getByLabel(/^Receipt file/).setInputFiles(receipt);
   await click(sender, "Check receipt");
   await sender.getByText("Receipt verified").waitFor();
-  if (mode === "export") {
-    await Promise.all(peers.map(({ page }) => click(page, "Vaults")));
-    await testVault(peers.map(p => p.page));
-  }
+  await Promise.all(peers.map(({ page }) => click(page, "Vaults")));
+  if (mode === "export") await testVault(peers.map(p => p.page));
+  else await testDataVault(sender, receiver);
   await click(sender, "Devices");
   const row = sender.locator(".line").filter({ hasText: "Peer 2" });
   await row.getByText("Revoke", { exact: true }).click();

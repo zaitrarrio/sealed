@@ -84,3 +84,8 @@ main * { overflow-wrap: anywhere }
   .fingerprint { font-size: .82rem }
   footer { gap: .25rem }
 }
+
+.panel.split > div { display: grid; align-content: start; gap: 1rem; min-width: 0 }
+.panel.split > div > div > p { margin-top: .45rem }
+.panel.split summary { line-height: 1.5 }
+.panel.split .list .split { gap: .8rem }
