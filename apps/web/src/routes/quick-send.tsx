@@ -64,7 +64,7 @@ export function QuickSendPage() {
 
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow="Send">One button. Their inbox.</PageTitle>
+      <PageTitle eyebrow="Send">Open broadcast</PageTitle>
       <Notice>Anyone who can see this screen can receive these files. Nothing is uploaded.</Notice>
       <SendModePicker current="screen-open" />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
@@ -75,9 +75,9 @@ export function QuickSendPage() {
         disabled={busy || files.length === 0}
         onClick={() => start(resolveSendProtocol(s.settings))}
       >
-        {busy ? "Preparing…" : "Send"}
+        {busy ? "Preparing…" : "Broadcast to anyone watching"}
       </button>
-      <p className="subtle">Their Receive button turns the camera on. Keep this screen in view until the file shows up in their inbox.</p>
+      <p className="subtle">Have them choose Receive an open broadcast. Keep this screen in view until the file arrives.</p>
       {error && <Notice tone="danger">{error}</Notice>}
       <Link to="/" className="btn ghost">
         Home

@@ -3,6 +3,7 @@
  * transports without picking again (spec §3.2: "the client offers Share offline with the same selection").
  * Held in memory only.
  */
+import { requireStandardClient } from "./managed";
 import { useSyncExternalStore } from "react";
 import type { PickedFile } from "./files";
 
@@ -10,6 +11,7 @@ let current: PickedFile[] = [];
 const listeners = new Set<() => void>();
 
 export function setSelection(files: PickedFile[]): void {
+  requireStandardClient();
   current = files;
   for (const l of listeners) l();
 }

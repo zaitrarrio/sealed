@@ -2,14 +2,16 @@
  * Share offline · Secure (Air-gap, spec §3.6, §6.5), as two turns of "one shows, the other films":
  *
  *   1. The receiver shows its key code; this phone films it (full frame, any angle — nothing to line up).
- *   2. Switch: this phone encrypts to that key and starts streaming at once; the receiver films this screen.
+ *   2. Switch: this phone encrypts to that key and waits for confirmation; the receiver films this screen.
  *
  * Both screens show the same safety code as soon as the receiver reads the first frames. The files can be
  * chosen before or after filming the key code.
  */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, TIERS, compress, ctEqual, describeQrStream, isTier, prepareAirgapStream, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode } from "@sealed/core";
 import { streamLabel } from "../../src/components/fec-field";
-import { router, useLocalSearchParams } from "expo-router";
+import { useAppActive } from "../../src/lib/app-state";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { FacetStream } from "../../src/components/FacetStream";
@@ -26,7 +28,7 @@ import { toEnvelopeInputs, totalSize } from "../../src/lib/files";
 import { expectCode, friendlyCodeError } from "../../src/lib/routing";
 import { useSelection } from "../../src/lib/selection";
 import { useSession } from "../../src/lib/session";
-import { B, Button, Card, CheckCode, Notice, P, Row, Screen, Spinner, Title, errorMessage } from "../../src/ui/kit";
+import { B, Button, Card, CheckCode, Notice, P, Screen, Spinner, Title, errorMessage } from "../../src/ui/kit";
 
 /** Above this, an optical transfer takes long enough that the UI warns before starting. */
 const LARGE_OPTICAL_BYTES = 2 * 1024 * 1024;
@@ -53,8 +55,16 @@ export default function SendOffline() {
   const { ref } = useLocalSearchParams<{ ref?: string }>();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
-  const [streaming, setStreaming] = useState(false);
+  const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
+  const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
+  // A new file selection or key invalidates the release, even on a resumed screen.
+  const [released, setReleased] = useState<FrameSender | null>(null);
+  const active = useAppActive();
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (!active || !focused) setReleased(null);
+  }, [active, focused]);
+  const streaming = prepared !== null && released === prepared.sender;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pinnedName, setPinnedName] = useState<string | null>(null);
@@ -74,26 +84,29 @@ export default function SendOffline() {
 
   // A receiver whose key belongs to a pinned contact device is named in the UI (it still uses the scanned key).
   useEffect(() => {
+    setPinnedName(null);
     if (!rk) return;
+    let current = true;
     void (async () => {
       for (const c of await listContacts()) {
         const chain = cachedChain(c);
         if (!chain) continue;
         for (const d of chain.devices.values()) {
           if (d.revokedSeq === undefined && ctEqual(compress(d.agreementPublicKey), compress(rk.receiverPublicKey))) {
-            setPinnedName(`${c.displayName} (${d.label})`);
+            if (current) setPinnedName(`${c.displayName} (${d.label})`);
             return;
           }
         }
       }
-    })();
+    })().catch(() => undefined);
+    return () => { current = false; };
   }, [rk]);
 
   const qrStream = DEFAULT_QR_STREAM;
-  const onDelivered = useCallback(() => setStreaming(false), []);
+  const onDelivered = useCallback(() => setReleased(null), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
-  // Turn 2 starts by itself: as soon as there is a key and files, encrypt and stream.
+  // Prepare locally. Never mount the stream until the sender confirms this exact receiver and file selection.
   // Everyday sends use QR at the default rate, FEC-1, and no palette or AprilTag experiment.
   useEffect(() => {
     if (!rk || files.length === 0 || busy || error || prepared) return;
@@ -109,8 +122,7 @@ export default function SendOffline() {
       fecLevel: DEFAULT_FEC_LEVEL,
     })
       .then((p) => {
-        setPrepared({ sender: p.sender, sas: p.sas, negotiation: p.negotiation });
-        setStreaming(true);
+        setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, negotiation: p.negotiation });
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
@@ -122,9 +134,9 @@ export default function SendOffline() {
   if (prepared && live.delivered && !streaming) {
     return (
       <Screen>
-        <Title eyebrow="Delivered">Their phone has the files</Title>
+        <Title eyebrow="Stream paused">Check with the receiver</Title>
         <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testID="airgap-sender-sas" />
-        <P tone="subtle">Their phone signalled that everything arrived. If the safety codes differ, tell them to delete what they received.</P>
+        <P tone="subtle">A light signal stopped the stream. Confirm the files arrived and compare the safety code. If it differs, ask them to delete the files.</P>
         <Button title="Done" tone="primary" onPress={() => router.replace("/")} />
       </Screen>
     );
@@ -143,7 +155,7 @@ export default function SendOffline() {
           sender={prepared.sender}
           codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1}
           caption={prepared.sender.tier === 0 ? describeQrStream({ ...qrStream, ...live.rate }) : streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}
-          onStop={() => setStreaming(false)}
+          onStop={() => setReleased(null)}
           reduceMotion={s.settings.reduceMotion ?? false}
         />
         <TorchWatcher onMessage={live.onMessage} />
@@ -161,8 +173,9 @@ export default function SendOffline() {
       {files.length === 0 || !rk ? <FilePicker files={files} onChange={setFiles} disabled={busy} /> : null}
       {!rk ? (
         <>
-          <P>On their phone: Sealed → Receive offline. Point your camera at the code it shows; anywhere in view is fine.</P>
+          <P>On their phone: Sealed → Receive. Scan their code, then compare the receiver check on both screens.</P>
           <Scanner
+            autoStart={false}
             label="Film their key code"
             onCode={(text) => {
               try {
@@ -177,20 +190,21 @@ export default function SendOffline() {
         </>
       ) : (
         <Card>
-          <B>{`Got their key: ${pinnedName ?? rk.label}`}</B>
+          <B>{`Receiver label · ${pinnedName ?? rk.label}`}</B>
           {prepared?.negotiation.fallback && prepared.negotiation.reason ? (
             <Notice>{`${prepared.negotiation.reason}. Showing ${streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.`}</Notice>
           ) : null}
-          {files.length === 0 ? <P>Choose the files to send; streaming starts as soon as you do.</P> : null}
+          {files.length === 0 ? <P>Choose files, then compare the receiver check before starting.</P> : null}
           {bytes > 0 ? (
             <P tone="subtle">{`About ${formatDuration(etaSeconds(bytes, rk.tier))} of streaming${bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed" : ""}.`}</P>
           ) : null}
           {busy ? <Spinner label="Encrypting for their phone…" /> : null}
           {prepared && !streaming ? (
             <View style={{ gap: 12 }}>
-              <CheckCode value={prepared.sas} label="Safety code" />
-              <Row>
-                <Button title="Stream again" tone="primary" onPress={() => setStreaming(true)} testID="start-stream" />
+              <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testID="sender-check" />
+              <P tone="subtle">Compare all three groups on their screen. If any differ, choose a different receiver. The stream uses flashing light.</P>
+              <View style={{ gap: 8 }}>
+                <Button title="Codes match · Start stream" tone="primary" onPress={() => setReleased(prepared.sender)} testID="start-stream" />
                 <Button
                   title="Different receiver"
                   tone="ghost"
@@ -199,7 +213,7 @@ export default function SendOffline() {
                     setRk(null);
                   }}
                 />
-              </Row>
+              </View>
             </View>
           ) : null}
           {error ? (

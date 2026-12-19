@@ -155,9 +155,12 @@ describe("code layout", () => {
 });
 
 describe("send mode choice", () => {
-  it("keeps an explicit choice and falls back to an open screen stream", () => {
-    expect(sendModeChoice(undefined)).toBe("screen-open");
-    expect(sendModeChoice("nope")).toBe("screen-open");
+  it("keeps an explicit choice and defaults to a private screen stream", () => {
+    expect(sendModeChoice(undefined)).toBe("screen-secure");
+    expect(sendModeChoice("nope")).toBe("screen-secure");
+    expect(sendModePath(sendModeChoice(null))).toBe("/offline/send");
+    expect(sendModeChoice("screen-open")).toBe("screen-open");
+    expect(sendModePath(sendModeChoice("screen-open"))).toBe("/send");
     expect(sendModeChoice("sound-secure")).toBe("sound-secure");
     expect(sendModePath("code")).toBe("/share");
     expect(sendModePath("screen-secure")).toBe("/offline/send");

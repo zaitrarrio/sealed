@@ -2,6 +2,7 @@
  * Offline acoustic transfer (ADR-0024): Air-gap and Broadcast over the speaker and microphone.
  * Reverse-key scan still uses the camera for strangers; the file then moves as audible tones.
  */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import {
   ACOUSTIC_SIZE_WARN_BYTES,
   AcousticReceiver,
@@ -87,7 +88,8 @@ export function AcousticSendPage() {
   const location = useLocation();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
+  const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
+  const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   const [playing, setPlaying] = useState(false);
   const [packets, setPackets] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -134,7 +136,7 @@ export function AcousticSendPage() {
       senderLabel: s.profile.label || "Sealed sender",
       profile: 0,
     })
-      .then((p) => setPrepared({ sender: p.sender, sas: p.sas, profile: p.profile }))
+      .then((p) => setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, profile: p.profile }))
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
   }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
@@ -178,19 +180,23 @@ export function AcousticSendPage() {
     );
   }
 
-  if (prepared) {
+  if (prepared && rk) {
     return (
       <div className="stack-lg">
         <Steps current={2} steps={["They show, you film", "You play, they listen"]} />
-        <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testId="acoustic-sender-sas" />
-        <Notice tone="info">Keep the devices close and the room quiet. Do not read the safety code aloud while the tones play.</Notice>
+        {playing ? (
+          <CheckCode value={prepared.sas} label="Safety code" testId="acoustic-sender-sas" />
+        ) : (
+          <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
+        )}
+        <Notice tone="info">Compare all three groups with the receiver before playing. If any differ, stop. Keep both devices close in a quiet room.</Notice>
         {playing ? (
           <p className="muted" data-testid="acoustic-playing">
             Playing… {packets} packets
           </p>
         ) : (
           <button type="button" className="btn primary" data-testid="acoustic-play" onClick={() => void startPlay()}>
-            Play tones
+            Codes match · Play tones
           </button>
         )}
         {playing && (
@@ -221,6 +227,7 @@ export function AcousticSendPage() {
           <p className="muted">On their device: Sealed → Receive over sound. Point your camera at the key code it shows.</p>
           {!cameraAvailable() && <Notice tone="danger">This device has no camera to scan their key code. A pinned contact can skip this step in a later release; for now use the screen path or a device with a camera.</Notice>}
           <Scanner
+            autoStart={false}
             label="Film their key code"
             onCode={(text) => {
               try {
@@ -305,6 +312,7 @@ export function AcousticReceivePage() {
       {offer && (
         <div className="stack" data-testid="acoustic-reverse-key">
           <QrCode text={offer.code} label="Your key code" />
+          {s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
           <p className="subtle">They film this with Sealed → Share offline / sound. It carries only this device's public key.</p>
         </div>
       )}

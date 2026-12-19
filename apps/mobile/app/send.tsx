@@ -66,20 +66,20 @@ export default function Send() {
 
   return (
     <Screen>
-      <Title eyebrow="Send">One button. Their inbox.</Title>
+      <Title eyebrow="Send">Open broadcast</Title>
       <Notice>Anyone who can see this screen can receive these files. Nothing is uploaded.</Notice>
       <SendModePicker current="screen-open" />
       <FilePicker files={files} onChange={setFiles} disabled={busy} />
       <Stack>
         <Button
-          title={busy ? "Preparing…" : "Send"}
+          title={busy ? "Preparing…" : "Broadcast to anyone watching"}
           tone="primary"
           busy={busy}
           disabled={files.length === 0}
           testID="send-direct"
           onPress={() => start(resolveSendProtocol(s.settings))}
         />
-        <P tone="subtle">Their Receive button turns the camera on. Keep this screen in view until the file shows up in their inbox.</P>
+        <P tone="subtle">Have them choose Receive an open broadcast. Keep this screen in view until the file arrives.</P>
         {error ? <Notice tone="danger">{error}</Notice> : null}
       </Stack>
     </Screen>

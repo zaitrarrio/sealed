@@ -1,0 +1,119 @@
+{
+  "status": "unreviewed",
+  "scope": {
+    "build": null,
+    "policy": null,
+    "boundary": null,
+    "sites": null,
+    "dataClass": null,
+    "configuration": null,
+    "support": null,
+    "exceptions": null,
+    "monitoring": null,
+    "ordering": null,
+    "reviewBy": null
+  },
+  "release": {
+    "builderReports": [],
+    "baselineDifferences": [],
+    "skipsAndReasons": [],
+    "signedManifestRef": null,
+    "inventoryRef": null
+  },
+  "device": {
+    "hardwareEvidenceRef": null,
+    "denialReportRef": null,
+    "attempts": [{
+      "id": null,
+      "mode": null,
+      "deviceAndOsRef": null,
+      "fixtureDigest": null,
+      "recoveredDigest": null,
+      "poseAndLight": null,
+      "obstruction": null,
+      "elapsedMs": null,
+      "retries": null,
+      "stopReason": null,
+      "displayedSuccess": null,
+      "networkObservationRef": null,
+      "consentAndRecordingRef": null
+    }]
+  },
+  "recovery": {
+    "custodianDrillRef": null,
+    "retentionAndHoldRef": null
+  },
+  "boundary": {
+    "installationAndFlowRef": null,
+    "egressDenialRef": null,
+    "identityAndRevocationRef": null,
+    "recoveryTargetsRef": null,
+    "interruptionAndRestoreRef": null,
+    "approvedRollbackRef": null,
+    "monitoringAndIncidentRef": null
+  },
+  "assurance": {
+    "requirements": [{
+      "profileAndRequirement": null,
+      "moduleVersionAndEnvironment": null,
+      "certificateAndListingRef": null,
+      "vectorReportRef": null,
+      "disposition": "unmet",
+      "reviewer": null,
+      "remediationOwner": null,
+      "due": null,
+      "retestRef": null
+    }],
+    "independentReviewRef": null,
+    "identityAndSigningMigrationRef": null
+  },
+  "value": {
+    "matchedTrialsRef": null,
+    "expansionDecisionRef": null
+  },
+  "parties": [
+    {
+      "role": "prime",
+      "representationApprovalRef": null,
+      "workshareAndRightsRef": null,
+      "credentialScopeAndExpiryRef": null,
+      "permittedReferencesAndContactsRef": null
+    },
+    {
+      "role": "partner1",
+      "representationApprovalRef": null,
+      "workshareAndRightsRef": null,
+      "credentialScopeAndExpiryRef": null,
+      "permittedReferencesAndContactsRef": null
+    },
+    {
+      "role": "partner2",
+      "representationApprovalRef": null,
+      "workshareAndRightsRef": null,
+      "credentialScopeAndExpiryRef": null,
+      "permittedReferencesAndContactsRef": null
+    }
+  ],
+  "order": {
+    "solicitationAndVehicleRef": null,
+    "eligibilityCheckRef": null,
+    "firstBillablePhase": null,
+    "phases": [{
+      "id": null,
+      "deliverable": null,
+      "acceptanceRef": null,
+      "priceAndCurrencyRef": null,
+      "signedQuoteAndExpiryRef": null
+    }]
+  },
+  "authorization": {
+    "sponsorAuthorityRef": null,
+    "datedDecisionRef": null,
+    "cloudScopeRef": null,
+    "systemAuthorizationRef": null,
+    "classifiedProcessRef": null,
+    "supportIncidentAndChangeOwnersRef": null,
+    "operatingConditionsRef": null,
+    "nextReviewRef": null
+  }
+}

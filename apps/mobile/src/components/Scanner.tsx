@@ -25,9 +25,11 @@ export interface ScannerProps {
   onCode: (text: string) => string | null | Promise<string | null>;
   label?: string;
   pasteLabel?: string;
+  autoStart?: boolean;
 }
 
-export function Scanner({ onCode, label = "Point the camera at the code — anywhere in view is fine", pasteLabel = "Or paste a code or link" }: ScannerProps) {
+export function Scanner({ onCode, autoStart = true, label = "Point the camera at the code — anywhere in view is fine", pasteLabel = "Or paste a code or link" }: ScannerProps) {
+  const [enabled, setEnabled] = useState(autoStart);
   const device = useCameraDevice("back");
   const { hasPermission, requestPermission } = useCameraPermission();
   const focused = useIsFocused();
@@ -99,7 +101,9 @@ export function Scanner({ onCode, label = "Point the camera at the code — anyw
 
   return (
     <View style={{ gap: 12 }}>
-      {!hasPermission ? (
+      {!enabled ? (
+        <Button title="Start camera" onPress={() => setEnabled(true)} />
+      ) : !hasPermission ? (
         <Notice>
           <View style={{ gap: 8 }}>
             <P>Sealed needs the camera to scan codes. Nothing is recorded or uploaded.</P>

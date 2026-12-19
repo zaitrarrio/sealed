@@ -2,7 +2,7 @@
 /**
  * Runs the web end-to-end suite against a real relay:
  *   1. applies D1 migrations to a fresh local state directory and starts `wrangler dev --env dev` on :8787,
- *   2. starts the Vite dev server on :5173 (the relay's dev env trusts http://localhost:5173 for CORS and WebAuthn),
+ *   2. starts the Vite dev server on :5173 (override hosted dev URLs and the WebAuthn RP for the local browser),
  *   3. runs Playwright, then stops both servers.
  * Set SEALED_E2E_RELAY_URL / SEALED_E2E_APP_URL to use servers you started yourself.
  */
@@ -77,10 +77,13 @@ try {
   if (!RELAY) {
     state = mkdtempSync(join(tmpdir(), "sealed-e2e-"));
     await run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "sealed-meta-dev", "--local", "--env", "dev", "--persist-to", state], { cwd: relayDir });
-    start("relay", "pnpm", ["exec", "wrangler", "dev", "--env", "dev", "--port", "8787", "--ip", "127.0.0.1", "--persist-to", state, "--var", `ALLOWED_ORIGINS:${appUrl}`, "--var", `WEBAUTHN_ORIGIN:${appUrl}`], { cwd: relayDir });
+    // The dev config also targets a hosted deployment. Keep credentials, challenges
+    // and live event sockets on the same local test boundary as the two browsers.
+    start("relay", "pnpm", ["exec", "wrangler", "dev", "--env", "dev", "--port", "8787", "--ip", "127.0.0.1", "--persist-to", state, "--var", `ALLOWED_ORIGINS:${appUrl}`, "--var", `WEBAUTHN_ORIGIN:${appUrl}`,
+      "--var", `WEBAUTHN_RP_ID:${new URL(appUrl).hostname}`, "--var", `PUBLIC_URL:${relayUrl}`], { cwd: relayDir });
   }
   if (!APP) {
-    start("vite", "pnpm", ["exec", "vite", "--host", "localhost", "--port", "5173", "--strictPort"], { cwd: web, env: { ...process.env, VITE_RELAY_URL: relayUrl } });
+    start("vite", "pnpm", ["exec", "vite", "--host", "localhost", "--port", "5173", "--strictPort"], { cwd: web, env: { ...process.env, VITE_RELAY_URL: relayUrl, VITE_PUBLIC_ORIGIN: appUrl } });
   }
   await waitFor(`${relayUrl}/v1/health`);
   await waitFor(appUrl);

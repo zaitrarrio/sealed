@@ -1,4 +1,5 @@
 /** Acoustic Air-gap receive: show reverse key, then listen. */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import {
   AcousticReceiver,
   airgapAcousticReceiverSas,
@@ -74,6 +75,7 @@ export default function AcousticReceive() {
     <Screen>
       <Title eyebrow="Receive over sound">Listen</Title>
       <P tone="muted">Tap Listen and the microphone reads an open tone stream. For a transfer only this phone can open, show this key code to the sender first — the microphone stays off until you tap Listen.</P>
+      {offer && s.keys ? <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testID="receiver-check" /> : null}
       {offer ? <QrCode text={offer.code} label="Your key code" testID="acoustic-reverse-key" /> : null}
       {sas ? <CheckCode value={sas} label="Safety code — must match the sender's screen" testID="acoustic-receiver-sas" /> : null}
       {listening ? (
