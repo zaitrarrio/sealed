@@ -9,11 +9,13 @@
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { Platform } from "react-native";
+import { MANAGED } from "./managed";
 import { session } from "./session";
 
 export const BACKGROUND_PUSH_TASK = "sealed.background-push";
 
 TaskManager.defineTask(BACKGROUND_PUSH_TASK, async () => {
+  if (MANAGED) return;
   try {
     await Notifications.scheduleNotificationAsync({
       content: { title: "Sealed", body: "Files are waiting for you. Open Sealed to receive them.", data: { route: "/inbox" } },
@@ -25,12 +27,13 @@ TaskManager.defineTask(BACKGROUND_PUSH_TASK, async () => {
 });
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
+  handleNotification: async () => ({ shouldShowBanner: !MANAGED, shouldShowList: !MANAGED, shouldPlaySound: false, shouldSetBadge: false }),
 });
 
 export type PushRegistration = "registered" | "denied" | "unavailable";
 
 export async function registerForPush(): Promise<PushRegistration> {
+  if (MANAGED) return "unavailable";
   const current = await Notifications.getPermissionsAsync();
   let granted = current.granted;
   if (!granted && current.canAskAgain) granted = (await Notifications.requestPermissionsAsync()).granted;

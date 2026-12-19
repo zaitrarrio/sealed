@@ -3,6 +3,7 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, TIERS, applyReceiverFeedback, carriesOpenSend, compress, createReverseKeyOffer, ctEqual, cycleSendProtocol, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, resolveSendProtocol, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type SendProtocol, type Tier } from "@sealed/core";
 import { streamLabel } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -94,8 +95,16 @@ export function SendOfflinePage() {
   const location = useLocation();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
+  const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
+  // A new file selection or key invalidates the release, even on a resumed screen.
+  const [released, setReleased] = useState<FrameSender | null>(null);
+  useEffect(() => {
+    const pause = () => { if (document.hidden) setReleased(null); };
+    document.addEventListener("visibilitychange", pause);
+    return () => document.removeEventListener("visibilitychange", pause);
+  }, []);
+  const confirmed = prepared !== null && released === prepared.sender;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pinnedName, setPinnedName] = useState<string | null>(null);
@@ -113,26 +122,29 @@ export function SendOfflinePage() {
 
   // A receiver whose key belongs to a pinned contact device is named in the UI (it still uses the scanned key).
   useEffect(() => {
+    setPinnedName(null);
     if (!rk) return;
+    let current = true;
     void (async () => {
       for (const c of await listContacts()) {
         const chain = cachedChain(c);
         if (!chain) continue;
         for (const d of chain.devices.values()) {
           if (d.revokedSeq === undefined && ctEqual(compress(d.agreementPublicKey), compress(rk.receiverPublicKey))) {
-            setPinnedName(`${c.displayName} (${d.label})`);
+            if (current) setPinnedName(`${c.displayName} (${d.label})`);
             return;
           }
         }
       }
-    })();
+    })().catch(() => undefined);
+    return () => { current = false; };
   }, [rk]);
 
   const qrStream = DEFAULT_QR_STREAM;
-  const onDelivered = useCallback(() => setConfirmed(false), []);
+  const onDelivered = useCallback(() => setReleased(null), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
-  // Turn 2 starts by itself: as soon as there is a key and files, encrypt and start streaming.
+  // Prepare locally. Never mount the stream until the sender confirms this exact receiver and file selection.
   // Everyday sends use QR at the default rate, FEC-1, and no palette, dual-code, or AprilTag experiment.
   // A receiver that advertised a colour grid still gets that grid; the codec experiments live in Lab.
   useEffect(() => {
@@ -149,8 +161,7 @@ export function SendOfflinePage() {
       fecLevel: DEFAULT_FEC_LEVEL,
     })
       .then((p) => {
-        setPrepared({ sender: p.sender, sas: p.sas, negotiation: p.negotiation });
-        setConfirmed(true);
+        setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, negotiation: p.negotiation });
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
@@ -161,9 +172,9 @@ export function SendOfflinePage() {
   if (prepared && live.delivered && !confirmed) {
     return (
       <div className="stack-lg" data-testid="airgap-delivered">
-        <PageTitle eyebrow="Delivered">Their device has the files</PageTitle>
+        <PageTitle eyebrow="Stream paused">Check with the receiver</PageTitle>
         <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testId="airgap-sender-sas" />
-        <p className="subtle">Their device signalled that everything arrived. If the safety codes differ, tell them to delete what they received.</p>
+        <p className="subtle">A light signal stopped the stream. Confirm the files arrived and compare the safety code. If it differs, ask them to delete the files.</p>
         <Link className="btn primary" to="/">
           Done
         </Link>
@@ -185,7 +196,7 @@ export function SendOfflinePage() {
           sender={prepared.sender}
           codesPerScreen={prepared.sender.tier === 0 ? live.rate.codesPerScreen : 1}
           caption={prepared.sender.tier === 0 ? describeQrStream({ ...qrStream, ...live.rate }) : streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)}
-          onStop={() => setConfirmed(false)}
+          onStop={() => setReleased(null)}
         />
         <TorchWatcher onMessage={live.onMessage} />
         <p className="subtle">
@@ -219,9 +230,10 @@ export function SendOfflinePage() {
       {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
       {!rk && (
         <div className="stack">
-          <p className="muted">On their device: Sealed → Receive offline. Point your camera at the code it shows; anywhere in view is fine.</p>
-          {!cameraAvailable() && <Notice tone="danger">This device has no usable camera, so Secure offline sharing is unavailable. Use "Anyone watching" only for material meant for everyone in view.</Notice>}
+          <p className="muted">On their device: Sealed → Receive. Scan their code, then compare the receiver check on both screens.</p>
+          {!cameraAvailable() && <Notice tone="danger">Camera unavailable. Paste their code below and check it with them in person.</Notice>}
           <Scanner
+            autoStart={false}
             label="Film their key code"
             onCode={(text) => {
               try {
@@ -237,13 +249,13 @@ export function SendOfflinePage() {
       )}
       {rk && (
         <div className="card stack">
-          <strong>Got their key: {pinnedName ?? rk.label}</strong>
+          <strong>Receiver label · {pinnedName ?? rk.label}</strong>
           {prepared?.negotiation.fallback && prepared.negotiation.reason && (
             <Notice>
               {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
             </Notice>
           )}
-          {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose the files to send; streaming starts as soon as you do.</p>}
+          {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose files, then compare the receiver check before starting.</p>}
           {bytes > 0 && (
             <p className="subtle" style={{ margin: 0 }}>
               About {formatDuration(etaSeconds(bytes, rk.tier))} of streaming
@@ -253,9 +265,10 @@ export function SendOfflinePage() {
           {busy && <Spinner label="Encrypting for their device…" />}
           {prepared && !confirmed && (
             <div className="row">
-              <CheckCode value={prepared.sas} label="Safety code" />
-              <button type="button" className="btn primary" onClick={() => setConfirmed(true)} data-testid="start-stream">
-                Stream again
+              <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
+              <p className="subtle">Compare all three groups on their screen. If any differ, choose a different receiver. The stream uses flashing light.</p>
+              <button type="button" className="btn primary" onClick={() => setReleased(prepared.sender)} data-testid="start-stream">
+                Codes match · Start stream
               </button>
               <button
                 type="button"
@@ -278,6 +291,11 @@ export function SendOfflinePage() {
 // --------------------------------------------------------------------------------------------- air-gap receiver
 
 export function ReceiveOfflinePage() {
+  const [attempt, setAttempt] = useState(0);
+  return <ReceiveAttempt key={attempt} restart={() => setAttempt((n) => n + 1)} />;
+}
+
+function ReceiveAttempt({ restart }: { restart: () => void }) {
   const s = useSession();
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -322,7 +340,9 @@ export function ReceiveOfflinePage() {
         <TorchBeacon on={signal.torch} active={signal.busy} />
         {signal.busy && <p className="subtle">Telling the sender it arrived (torch).</p>}
         {result.sender && <p className="muted">The sender calls themselves “{result.sender.label}”. Sealed cannot confirm that name; the check code is what tells you the stream came from the person in front of you.</p>}
+        {update?.sas && <CheckCode value={update.sas} label="Compare with sender before saving" testId="airgap-receiver-sas" />}
         <ReceivedFiles files={result.files} />
+        <button type="button" className="btn primary" onClick={restart} data-testid="receive-another">Receive another</button>
         <Link to="/" className="btn ghost">
           Done
         </Link>
@@ -338,14 +358,15 @@ export function ReceiveOfflinePage() {
       {!capturing && (
         <div className="stack-lg" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" /> : <Spinner label="Preparing…" />}
-          <p className="muted">They film this with Sealed → Share offline. It carries only this device's public key; nothing secret.</p>
+          {offer && s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
+          <p className="muted">Compare all three groups with the sender before they start. If any differ, stop.</p>
           {offer && (
             <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
               When you switch, the camera reads their screen.
             </p>
           )}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
-            They have it — switch to my camera
+            Codes match · Start camera
           </button>
         </div>
       )}
@@ -382,8 +403,8 @@ export function ReceiveOfflinePage() {
               <p className="subtle">If it does not match, stop: you are not receiving from the person in front of you.</p>
             </div>
           )}
-          <button type="button" className="btn ghost" onClick={() => setCapturing(false)}>
-            Stop
+          <button type="button" className="btn ghost" onClick={restart}>
+            Stop and show a new code
           </button>
         </div>
       )}

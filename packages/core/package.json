@@ -36,6 +36,8 @@
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "shamir-secret-sharing": "0.0.4",
     "@scure/bip39": "^2.4.0",
     "fflate": "^0.8.2",
     "jsqr": "1.4.0",

@@ -2,6 +2,7 @@
  * Paired mode orchestration (spec §6.3–6.4): contact refresh with fork blocking, send (live when the contact has
  * a device online, else stored; live falls back to stored automatically), and the inbox.
  */
+import { requireStandardClient } from "./managed";
 import {
   ChainError,
   activeDevices,
@@ -78,6 +79,7 @@ export interface SendProgress {
  * inbox. `inbox` always stores the delivery so it shows up in the receiver's inbox with no scan.
  */
 export async function sendToPairedContact(fp: string, files: () => EnvelopeInput[], opts: { onProgress: (p: SendProgress) => void; signal?: AbortSignal; source?: string; delivery?: "auto" | "inbox" }): Promise<{ route: SendRoute; transferId: string; manifest: Manifest }> {
+  requireStandardClient();
   const s = session.getSnapshot();
   if (!s.keys || !s.chain || !s.profile.fingerprint) throw new Error("This browser needs an identity to send to contacts.");
   const record = await getContact(fp);
@@ -139,6 +141,7 @@ export async function senderChainFor(item: MailboxItem): Promise<{ chain: ChainS
 
 /** Downloads one inbox item into `sink`, then replenishes prekeys. */
 export async function openInboxItem(item: MailboxItem, sink: ReceiveSink, onProgress: (done: number, total: number) => void, onManifest?: (m: Manifest) => void): Promise<Manifest> {
+  requireStandardClient();
   const s = session.getSnapshot();
   if (!s.keys || !session.prekeys) throw new Error("device keys are not loaded");
   const { chain } = await senderChainFor(item);

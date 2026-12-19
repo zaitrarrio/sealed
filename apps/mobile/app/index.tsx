@@ -1,4 +1,4 @@
-/** Home: one Send and one Receive. The file moves by light, with no relay and no code to scan. */
+/** Home: one Send and one Receive. Private screen transfer by default. */
 import { router } from "expo-router";
 import { useCallback, useState } from "react";
 import { useFocusEffect } from "expo-router";
@@ -28,11 +28,12 @@ export default function Home() {
   if (!s.profile.fingerprint) {
     return (
       <Screen>
-        <Title eyebrow="Sealed" mark>Send a file. It shows up in their inbox.</Title>
+        <Title eyebrow="Sealed" mark>Send or receive a file.</Title>
         <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
-        <P>No server and no code. Tap Send, and on the other phone point the camera at this screen.</P>
+        <P>{sendModeHomeDesc(sendMode)}</P>
         <Button title="Send" tone="primary" onPress={openSend} testID="action-share" />
-        <Button title="Receive" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
+        <Button title="Receive" onPress={() => router.push("/offline/receive")} testID="action-receive" />
+        <Button title="Receive an open broadcast" tone="ghost" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} />
         <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
         <Stack>
           <Tile title="Set up an identity" desc="Optional. Pairing and codes use an identity. Send and Receive do not." onPress={() => router.push("/welcome")} />
@@ -48,7 +49,7 @@ export default function Home() {
 
   return (
     <Screen>
-      <Title eyebrow={s.profile.label} mark>Send a file. It shows up in their inbox.</Title>
+      <Title eyebrow={s.profile.label} mark>Send or receive a file.</Title>
       <P tone="subtle" mono selectable style={{ textAlign: "center" }}>{versionLine()}</P>
       {s.profile.fingerprint && !s.active ? <Notice>This phone is no longer an active device of your identity. You can still send and receive directly.</Notice> : null}
       <Stack>
@@ -59,8 +60,10 @@ export default function Home() {
           onPress={openSend}
           testID="action-share"
         />
-        <Tile title="Receive" desc={waiting > 0 ? `${waiting} already waiting. New files show up here.` : "Tap once and point your camera at their screen."} onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} testID="action-receive" />
+        <Tile title="Receive" desc="Show your code to the sender. Compare both screens before streaming." onPress={() => router.push("/offline/receive")} testID="action-receive" />
+        <Tile title="Inbox" right={String(waiting)} onPress={() => router.push("/inbox")} />
       </Stack>
+      <Button title="Receive an open broadcast" tone="ghost" onPress={() => router.push({ pathname: "/inbox", params: { listen: "1" } })} />
       <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
       <Stack>
         <Tile title="Contacts" right={contacts === null ? "…" : `${contacts} paired`} onPress={() => router.push("/contacts")} />

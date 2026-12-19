@@ -4,6 +4,7 @@
  * the user picks exactly what to share and Sealed never holds cloud credentials. Photos come from the photo
  * library picker. Picked files are copied into the app cache by the pickers and streamed in 1 MiB chunks.
  */
+import { requireStandardClient } from "./managed";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { File } from "expo-file-system";
@@ -37,6 +38,7 @@ export async function* uriChunks(uri: string, chunkSize = CHUNK): AsyncGenerator
 }
 
 export function toEnvelopeInputs(files: readonly PickedFile[]): EnvelopeInput[] {
+  requireStandardClient();
   return files.map((f) => ({
     path: f.path,
     size: f.size,
@@ -64,6 +66,7 @@ function sizeOf(uri: string, reported: number | null | undefined): number {
 const CLOUD_HINT = /com\.google\.android\.apps\.docs|com\.apple\.CloudDocs|com\.microsoft\.skydrive|com\.dropbox|docs\.google/i;
 
 export async function pickDocuments(): Promise<PickedFile[]> {
+  requireStandardClient();
   const r = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: "*/*" });
   if (r.canceled) return [];
   return r.assets.map((a) => ({
@@ -77,6 +80,7 @@ export async function pickDocuments(): Promise<PickedFile[]> {
 }
 
 export async function pickPhotos(): Promise<PickedFile[]> {
+  requireStandardClient();
   const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], allowsMultipleSelection: true, quality: 1, exif: false });
   if (r.canceled) return [];
   return r.assets.map((a, i) => {

@@ -6,6 +6,7 @@
  * Web limitation: OPFS contents are plaintext on disk inside the browser profile; native clients keep received
  * files encrypted under per-file keys. Files are deleted from OPFS when the user leaves the receive screen.
  */
+import { requireStandardClient } from "./managed";
 import type { ExtractSink, FileEntry } from "@sealed/core";
 import { Zip, ZipPassThrough } from "fflate";
 import { buf } from "./bytes";
@@ -42,6 +43,7 @@ export class ReceiveSink implements ExtractSink {
   bytesWritten = 0;
 
   constructor(useOpfs = true) {
+    requireStandardClient();
     this.ready = useOpfs
       ? opfsRoot().then(async (root) => {
           if (!root) return;
@@ -144,6 +146,7 @@ export function baseName(path: string): string {
 
 /** Triggers a browser download for a blob. */
 export function saveBlob(blob: Blob, filename: string): void {
+  requireStandardClient();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -157,6 +160,7 @@ export function saveBlob(blob: Blob, filename: string): void {
 
 /** Builds a zip (stored, no recompression) of all received files, streaming each file through fflate. */
 export async function zipFiles(files: readonly ReceivedFile[], onProgress?: (done: number, total: number) => void): Promise<Blob> {
+  requireStandardClient();
   const total = files.reduce((a, f) => a + f.size, 0);
   const parts: BlobPart[] = [];
   let done = 0;
@@ -185,6 +189,7 @@ export async function zipFiles(files: readonly ReceivedFile[], onProgress?: (don
 
 /** In-memory files (optical receives produce whole files). */
 export function memoryFiles(opened: readonly { entry: FileEntry; data: Uint8Array }[]): ReceivedFile[] {
+  requireStandardClient();
   return opened.map(({ entry, data }) => {
     const blob = new Blob([buf(data)], { type: entry.mediaType || "application/octet-stream" });
     return { path: entry.path, size: entry.size, mediaType: entry.mediaType, ...(entry.mtime !== undefined ? { mtime: entry.mtime } : {}), blob: async () => blob };

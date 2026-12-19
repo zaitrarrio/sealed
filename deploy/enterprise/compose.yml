@@ -1,0 +1,26 @@
+# Dedicated serving process with no network devices other than loopback.
+# The site's TLS gateway consumes the restricted Unix socket.
+services:
+  managed:
+    image: ${NODE_IMAGE:?set a reviewed Node 22 or 24 image by digest}
+    user: "${SITE_UID:?set a non-root UID}:${SITE_GID:?set the gateway group}"
+    entrypoint: ["node", "/app/serve.mjs"]
+    command:
+      - /release/dist
+      - /release/manifest.json
+      - ${APPROVED_REVISION:?set the independently approved commit}
+      - /release/manifest.sig
+      - /trust/release.pub
+    network_mode: none
+    environment:
+      SEALED_SOCKET: /run/site/managed.sock
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    volumes:
+      - ../../tools/enterprise:/app:ro
+      - ${SIGNED_RELEASE:?release directory}:/release:ro
+      - ${PINNED_TRUST:?public trust directory}:/trust:ro
+      - ${SOCKET_DIR:?private socket directory}:/run/site:rw

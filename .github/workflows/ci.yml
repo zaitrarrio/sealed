@@ -23,7 +23,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r typecheck
-      - run: pnpm --filter @sealed/core --filter @sealed/relay --filter @sealed/web --filter @sealed/tokens test
+      - run: pnpm --filter @sealed/core --filter @sealed/relay --filter @sealed/web --filter @sealed/tokens --filter @sealed/mobile test
 
   rust:
     name: Rust core + facet
@@ -38,7 +38,7 @@ jobs:
 
   facet-wasm:
     name: Native grid decoder → WebAssembly (parity in Node, ≤ 1.5 MB gzipped)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -57,9 +57,15 @@ jobs:
         run: |
           pnpm --filter @sealed/core fixtures:grid
           pnpm --filter @sealed/core exec vitest run test/facet/native.test.ts
+          pnpm --filter @sealed/core exec vitest run test/facet/timing-bench.test.ts test/facet/selftest.test.ts test/facet/quad-fec.test.ts -t 'timing loopback smoke|decodes a T1 recording with the native|Mono/Quad/Octal'
       # The Rust-only job runs without the generated camera captures.
       - name: Check native receiver rotations and detector parity on the same captures
         run: cargo test -p sealed-facet --release --test receiver --test parity_detect
+
+      - name: Run standard web and simulated camera tests against the local relay
+        run: |
+          pnpm --filter @sealed/web exec playwright install --with-deps chromium
+          pnpm --filter @sealed/web e2e
 
   keystore-native:
     name: Native modules (Swift / Kotlin presence and syntax)
@@ -98,3 +104,47 @@ jobs:
           # The JNI shim compiles against the C header with a plain C compiler (no NDK needed for syntax).
           sudo apt-get install -y -qq default-jdk-headless >/dev/null
           cc -fsyntax-only -I crates/sealed-facet/include -I "$(dirname "$(dirname "$(readlink -f "$(which javac)")")")/include" -I "$(dirname "$(dirname "$(readlink -f "$(which javac)")")")/include/linux" apps/mobile/modules/sealed-facet/android/src/main/cpp/jni.c
+
+  enterprise:
+    name: Managed builds, release verification and browser custody
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VITE_SEALED_MANAGED: "1"
+      VITE_SEALED_BUILD: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --test tools/enterprise/*.test.mjs
+      - name: Check default build reproducibility and record inventory
+        run: |
+          pnpm --filter @sealed/web build
+          node tools/enterprise/release.mjs manifest apps/web/dist > "$RUNNER_TEMP/enterprise-manifest.json"
+          pnpm --filter @sealed/web exec vite build
+          node tools/enterprise/release.mjs manifest apps/web/dist > "$RUNNER_TEMP/second.json"
+          cmp "$RUNNER_TEMP/enterprise-manifest.json" "$RUNNER_TEMP/second.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-evaluation-inventory
+          path: ${{ runner.temp }}/enterprise-manifest.json
+          if-no-files-found: error
+      - run: pnpm --filter @sealed/web exec playwright install --with-deps chromium
+      - name: Verify-only profile and receipt review
+        run: pnpm --filter @sealed/web exec node e2e/enterprise.mjs verify
+      - name: Hardware-only policy refuses software keys
+        run: |
+          VITE_SEALED_REQUIRE_HARDWARE=1 pnpm --filter @sealed/web exec vite build
+          pnpm --filter @sealed/web exec node e2e/enterprise.mjs hardware
+      - name: Explicit export with synthetic fixtures and five independent profiles
+        run: |
+          VITE_SEALED_ALLOW_EXPORT=1 pnpm --filter @sealed/web exec vite build
+          pnpm --filter @sealed/web exec node e2e/enterprise.mjs export

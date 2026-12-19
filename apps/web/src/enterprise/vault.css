@@ -1,0 +1,104 @@
+.vault-panel :is(.stage, .panel, fieldset, label) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.vault-panel .vault-stage {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: .75rem;
+  inline-size: min(100%, 22rem);
+}
+.vault-panel .vault-stage p,
+.vault-panel .vault-review p {
+  margin: 0;
+}
+.vault-panel .vault-indicator {
+  display: grid;
+  align-items: center;
+  inline-size: clamp(9rem, 23vw, 16rem);
+  aspect-ratio: 1;
+}
+.vault-panel .vault-indicator > * {
+  grid-area: 1 / 1;
+  inline-size: 100%;
+}
+.vault-panel .vault-indicator strong,
+.vault-panel .vault-indicator small {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+.vault-panel .vault-indicator strong {
+  font-size: clamp(1.6rem, 4vw, 3rem);
+  color: #97efce;
+}
+.vault-panel .vault-indicator small {
+  margin: .35rem auto 0;
+  max-inline-size: 75%;
+  color: #c1ccda;
+  line-height: 1.2;
+}
+.vault-panel .vault-controls,
+.vault-panel .vault-roster,
+.vault-panel .vault-review {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: .8rem;
+  border: 0;
+}
+.vault-panel .vault-roster,
+.vault-panel .vault-review {
+  padding: .9rem 1rem;
+  gap: .55rem;
+  border: 1px solid #344955;
+  border-radius: 1rem;
+}
+.vault-panel .vault-roster legend {
+  padding-inline: .4rem;
+  font-size: .88rem;
+}
+.vault-panel .vault-controls label {
+  margin: 0;
+}
+.vault-panel .vault-controls label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  line-height: 1.4;
+  min-block-size: 2rem;
+  cursor: pointer;
+}
+.vault-panel .vault-controls input[type="checkbox"] {
+  inline-size: 1.1rem;
+  block-size: 1.1rem;
+  flex: none;
+  margin: 0;
+  accent-color: #97efce;
+}
+.vault-panel .vault-controls :is(input, select, button) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.vault-panel .vault-controls .vault-import {
+  border-top: 1px solid #344955;
+  padding-block-start: .9rem;
+}
+.vault-panel summary {
+  cursor: pointer;
+  font-size: .9rem;
+}
+.vault-panel li {
+  margin-block: .5rem;
+  text-align: start;
+}
+.vault-panel .vault-review code {
+  color: #97efce;
+  font-size: 1.1rem;
+}
+@media (max-width: 700px) {
+  .vault-panel .stage {
+    min-block-size: auto;
+    padding-block: 1.25rem;
+  }
+}
