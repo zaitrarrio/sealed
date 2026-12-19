@@ -80,14 +80,14 @@
       "permittedReferencesAndContactsRef": null
     },
     {
-      "role": "realtime",
+      "role": "partner1",
       "representationApprovalRef": null,
       "workshareAndRightsRef": null,
       "credentialScopeAndExpiryRef": null,
       "permittedReferencesAndContactsRef": null
     },
     {
-      "role": "blusky",
+      "role": "partner2",
       "representationApprovalRef": null,
       "workshareAndRightsRef": null,
       "credentialScopeAndExpiryRef": null,

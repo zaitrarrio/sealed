@@ -1,18 +1,7 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { RouterProvider } from "react-router";
-import { router } from "./App";
-import { sweepOpfs } from "./lib/received";
-import "./styles/app.css";
-import { applyTheme } from "./theme";
+import { MANAGED } from "./lib/managed";
 
-applyTheme();
-void sweepOpfs();
-
-const root = document.getElementById("root");
-if (!root) throw new Error("missing #root");
-createRoot(root).render(
-  <StrictMode>
-    <RouterProvider router={router} />
-  </StrictMode>,
-);
+if (MANAGED || /^\/enterprise(?:\/|$)/.test(location.pathname)) {
+  void import("./enterprise/main");
+} else {
+  void import("./standard");
+}
