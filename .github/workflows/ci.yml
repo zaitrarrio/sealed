@@ -57,6 +57,9 @@ jobs:
         run: |
           pnpm --filter @sealed/core fixtures:grid
           pnpm --filter @sealed/core exec vitest run test/facet/native.test.ts
+      # The Rust-only job runs without the generated camera captures.
+      - name: Check native receiver rotations and detector parity on the same captures
+        run: cargo test -p sealed-facet --release --test receiver --test parity_detect
 
   keystore-native:
     name: Native modules (Swift / Kotlin presence and syntax)
