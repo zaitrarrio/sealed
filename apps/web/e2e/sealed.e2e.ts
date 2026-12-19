@@ -123,10 +123,13 @@ test.describe.serial("Sealed web client against a local relay", () => {
     const p = await third.newPage();
     await p.goto(code);
     await expect(p.getByTestId("claim-ended")).toContainText("Someone already scanned this code");
+    await expect(p.getByTestId("save-0")).toHaveCount(0);
     await third.close();
     // A denies B's pending claim; B sees the denial.
     await A.page.getByTestId("deny").click();
     await expect(B.page.getByTestId("claim-ended")).toContainText("The sender declined");
+    await expect(B.page.getByTestId("claim-done")).toHaveCount(0);
+    await expect(B.page.getByTestId("save-0")).toHaveCount(0);
   });
 
   test("pairing: both scan each other, check codes match, contacts saved", async () => {

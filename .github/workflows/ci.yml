@@ -159,11 +159,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: bash tools/build-facet-wasm.sh
+      - run: pnpm --filter @sealed/web exec vite build
       - run: pnpm --filter @sealed/web exec playwright install --with-deps chromium
       - run: pnpm --filter @sealed/web e2e sealed.e2e.ts

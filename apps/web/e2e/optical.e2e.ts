@@ -6,7 +6,7 @@
  */
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
-import { SoftwareAgreementKey, airgapSas, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBenchmarkStream, prepareBroadcastStream } from "@sealed/core";
+import { SoftwareAgreementKey, airgapSas, benchmarkPayload, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBenchmarkStream, prepareBroadcastStream } from "@sealed/core";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +18,13 @@ import { writeFacetY4m } from "./y4m";
 const APP = process.env["SEALED_E2E_APP_URL"] ?? "http://localhost:5173";
 const W = 1280;
 const H = 720;
-const CODE_PX = 696; // 116 cells × 6 px (spec §7.2 minimum display size)
+const CODE_PX = 696;
+// Current T1 is 120 cells plus a two-cell quiet zone on each side. A full six
+// pixels per cell keeps every edge aligned to a YUV 4:2:0 chroma sample.
+const GRID_CAMERA = { width: 1280, height: 800, codePx: (120 + 4) * 6, fps: 10 };
+// Match the benchmark worker's 800 px input cap. A rectangular 1280×720
+// source was scaled to 800×450 and smeared fine modules before QR decoding.
+const QR_CAMERA = { width: 800, height: 800, codePx: 780, fps: 10 };
 
 let dir: string;
 let video: string;
@@ -61,9 +67,9 @@ test("Air-gap receive: reverse key code → Facet stream on the camera → check
   await expect(page.getByTestId("receiver-check")).toHaveText(receiverCheck(rk.receiverPublicKey, rk.nonce));
   await expect(page.getByTestId("offer-tier")).toHaveAttribute("data-tier", "1");
 
-  const payload = randomBytes(30_000);
+  const payload = Buffer.from(benchmarkPayload(0x5ea1ed, 30_000));
   const { sender, sas } = await prepareAirgapStream({ files: [{ path: "airgap.bin", mediaType: "application/octet-stream", size: payload.length, data: new Uint8Array(payload) }], reverseKey: rk, senderLabel: "Optical sender", tier: 1 });
-  const frames = writeFacetY4m(video, sender, { width: W, height: H, codePx: CODE_PX, frames: 400, fps: 10 });
+  const frames = writeFacetY4m(video, sender, { ...GRID_CAMERA, frames: 200 });
   expect(frames).toBeGreaterThan(10);
   expect(airgapSas(rk.nonce, sender.streamId, rk.receiverPublicKey, sender.descriptor.senderPublicKey!)).toBe(sas);
 
@@ -99,8 +105,11 @@ test("Benchmark: filming a test stream reports progress and verifies the bytes",
   const context = await browser.newContext({ baseURL: APP, permissions: ["camera"] });
   const page = await context.newPage();
   page.on("pageerror", (e) => console.error("pageerror:", e.message));
+  // Exercise the software reader even on hosts with hardware QR support. A stale
+  // report must not silence its raw frame feed after the first decoded symbol.
+  await page.addInitScript(() => Object.defineProperty(window, "BarcodeDetector", { value: undefined }));
   const { sender, size } = await prepareBenchmarkStream({ size: 16 * 1024, tier: 0, seed: 77 });
-  writeFacetY4m(video, sender, { width: W, height: H, codePx: CODE_PX, frames: 300, fps: 10 });
+  writeFacetY4m(video, sender, { ...QR_CAMERA, frames: 200 });
   await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
@@ -115,12 +124,13 @@ test("Benchmark at QR version 30: larger codes decode through the camera path an
   const page = await context.newPage();
   page.on("pageerror", (e) => console.error("pageerror:", e.message));
   const { sender } = await prepareBenchmarkStream({ size: 32 * 1024, tier: 0, seed: 78, qr: { symbolSize: 1664 } });
-  writeFacetY4m(video, sender, { width: W, height: H, codePx: 720, frames: 200, fps: 10 });
+  writeFacetY4m(video, sender, { ...QR_CAMERA, frames: 200 });
   await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
   await expect(report).toHaveAttribute("data-stage", "verified", { timeout: 120_000 });
   await expect(report).toContainText("1664 B per code");
+  await expect(report).toContainText("verified        yes");
   await context.close();
 });
 

@@ -245,19 +245,21 @@ function FilmStream({
     let stop: (() => void) | null = null;
     let cancelled = false;
     let lockedOnce = false;
-    // Once a QR stream is decoding, skip pixel frames so the detector keeps the rate. A quiet gap
-    // resumes them, so the same camera can still lock a grid, palette, T4 or T5 stream.
-    const qrLive = { at: 0 };
+    // Only recent hardware reads can suspend raw capture. Reports repeat the cumulative
+    // valid frame count every 250 ms, even when only the pixel decoder is producing QR reads.
+    let lastDetectorRead = -Infinity;
+    let qrLocked = false;
     const demod = demodKind;
     const restartMeter = () => {
       generation.current += 1;
       worker.postMessage({ type: "start", demod, apriltag: apriltagKind, matrix: true } satisfies ToBenchWorker);
     };
     worker.onmessage = (ev: MessageEvent<FromBenchWorker>) => {
+      if (cancelled) return;
       if (matrixOn.current && ev.data.generation < generation.current) return;
       generation.current = ev.data.generation;
       const report = ev.data.report;
-      if (report.tier === 0 && report.validFrames > 0) qrLive.at = performance.now();
+      qrLocked = report.tier === 0 && report.validFrames > 0;
       if (!lockedOnce && report.validFrames > 0 && stream) {
         lockedOnce = true;
         const track = stream.getVideoTracks()[0];
@@ -289,7 +291,10 @@ function FilmStream({
     void (async () => {
       try {
         stream = await openCamera({ width: 1920, height: 1080, frameRate: 60 });
-        if (cancelled) return;
+        if (cancelled) {
+          stopStream(stream);
+          return;
+        }
         const video = videoRef.current;
         if (!video) return;
         video.srcObject = stream;
@@ -307,11 +312,14 @@ function FilmStream({
         if (cancelled) return;
         let stopDetector: (() => void) | null = null;
         if (detector) {
-          stopDetector = watchQrCodes(video, detector, (text) => worker.postMessage({ type: "code", text } satisfies ToBenchWorker));
+          stopDetector = watchQrCodes(video, detector, (text) => {
+            lastDetectorRead = performance.now();
+            worker.postMessage({ type: "code", text } satisfies ToBenchWorker);
+          });
         }
 
         const stopFrames = feedFrames(stream, video, (frame) => {
-          if (qrLive.at !== 0 && performance.now() - qrLive.at < 800) {
+          if (qrLocked && performance.now() - lastDetectorRead < 800) {
             try {
               frame.close();
             } catch {
@@ -338,9 +346,7 @@ function FilmStream({
       stop?.();
       track.current = null;
       stopStream(stream);
-      // Let the last report arrive before the worker goes away.
-      worker.postMessage({ type: "stop" } satisfies ToBenchWorker);
-      setTimeout(() => worker.terminate(), 1500);
+      worker.terminate();
     };
   }, [running, demodKind, apriltagKind]);
 

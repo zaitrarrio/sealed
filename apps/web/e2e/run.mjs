@@ -83,7 +83,7 @@ try {
       "--var", `WEBAUTHN_RP_ID:${new URL(appUrl).hostname}`, "--var", `PUBLIC_URL:${relayUrl}`], { cwd: relayDir });
   }
   if (!APP) {
-    start("vite", "pnpm", ["exec", "vite", "--host", "localhost", "--port", "5173", "--strictPort"], { cwd: web, env: { ...process.env, VITE_RELAY_URL: relayUrl } });
+    start("vite", "pnpm", ["exec", "vite", "--host", "localhost", "--port", "5173", "--strictPort"], { cwd: web, env: { ...process.env, VITE_RELAY_URL: relayUrl, VITE_PUBLIC_ORIGIN: appUrl } });
   }
   await waitFor(`${relayUrl}/v1/health`);
   await waitFor(appUrl);
