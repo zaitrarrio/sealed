@@ -19,7 +19,7 @@ import { TorchBeacon } from "../components/TorchBeacon";
 import { TorchWatcher } from "../components/TorchWatcher";
 import { useLiveRate } from "../lib/rate-adapt";
 import { useTorchSignal } from "../lib/torch-signal";
-import { nativeDecoderAvailable } from "../lib/native-wasm";
+import { verifiedDecoderBytes } from "../lib/native-wasm";
 import { CheckCode, Notice, PageTitle, Progress, Spinner, Steps, errorMessage } from "../components/ui";
 import { formatBytes } from "../lib/bytes";
 import { cameraAvailable } from "../lib/camera";
@@ -302,7 +302,7 @@ export function ReceiveOfflinePage() {
 
 function ReceiveAttempt({ restart }: { restart: () => void }) {
   const s = useSession();
-  const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
+  const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier; nativeWasm: ArrayBuffer | null } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<CaptureUpdate | null>(null);
   const [result, setResult] = useState<{ files: ReceivedFile[]; sender: CaptureResult["sender"] } | null>(null);
@@ -318,13 +318,14 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
   // QR frames read by the browser's QR detector (ADR-0018). Everyday receive does not advertise T5, AprilTag, or a lab FEC level.
   const makeOffer = async () => {
     if (!s.keys) return;
-    const tier: Tier = (await nativeDecoderAvailable()) ? 1 : 0;
+    const nativeWasm = await verifiedDecoderBytes();
+    const tier: Tier = nativeWasm ? 1 : 0;
     const o = createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed receiver", tier, {
       apriltag: false,
       fecLevel: DEFAULT_FEC_LEVEL,
       paletteMask: PALETTE_MASK_ALL,
     });
-    setOffer({ ...o, tier });
+    setOffer({ ...o, tier, nativeWasm });
   };
 
   // One offer while not capturing: the nonce shown in the code must be the one kept for the check code.
@@ -340,7 +341,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
 
   if (result) {
     return (
-      <div className="stack-lg" data-testid="airgap-done">
+      <div className="stack-lg" data-testid="airgap-done" data-native={update?.nativeDecoder ? "1" : "0"}>
         <PageTitle eyebrow="Received offline">{result.files.length === 1 ? "Your file is here" : `${result.files.length} files are here`}</PageTitle>
         <TorchBeacon on={signal.torch} active={signal.busy} />
         {signal.busy && <p className="subtle">Telling the sender it arrived (torch).</p>}
@@ -388,6 +389,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
             init={{
               type: "init",
               mode: "airgap",
+              nativeWasm: offer.nativeWasm,
               tiers: [0, 1, 2, 3, 6, 7, 8],
               fecLevel: DEFAULT_FEC_LEVEL,
               demod: "sealed",

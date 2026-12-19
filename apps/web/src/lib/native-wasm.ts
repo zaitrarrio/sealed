@@ -8,24 +8,24 @@ import url from "@sealed/core/wasm/sealed_facet.wasm?url";
 
 export const nativeWasmUrl: string = url;
 
-let probe: Promise<boolean> | null = null;
+let probe: Promise<ArrayBuffer | null> | null = null;
 
 /**
- * Whether the native grid decoder can run in this browser (module present and instantiable). Decides the tier a
- * receiver offers: with it, grid tier 1; without, QR only. Cached per page.
+ * Keep the module bytes after the capability check so a receiver offering grid tier 1 can start
+ * its worker without a second network request. The worker receives a clone of the buffer.
  */
-export function nativeDecoderAvailable(): Promise<boolean> {
+export function verifiedDecoderBytes(): Promise<ArrayBuffer | null> {
   probe ??= (async () => {
     try {
-      if (typeof WebAssembly !== "object") return false;
+      if (typeof WebAssembly !== "object") return null;
       const res = await fetch(nativeWasmUrl);
-      if (!res.ok) return false;
+      if (!res.ok) return null;
       const bytes = await res.arrayBuffer();
       const { loadNativeDecoder } = await import("@sealed/core");
       await loadNativeDecoder(bytes);
-      return true;
+      return bytes;
     } catch {
-      return false;
+      return null;
     }
   })();
   return probe;

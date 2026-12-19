@@ -6,6 +6,8 @@ export type DecodeMode = "airgap" | "broadcast";
 export interface WorkerInit {
   type: "init";
   mode: DecodeMode;
+  /** Local decoder bytes already checked before the receiver displayed its QR code. */
+  nativeWasm?: ArrayBuffer | null;
   /** T5 films the learned modem from camera pixels. Absent means QR and the colour grid. */
   modem?: "qr" | "t5";
   /**

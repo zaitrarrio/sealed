@@ -73,11 +73,19 @@ test("Air-gap receive: reverse key code → Facet stream on the camera → check
   expect(frames).toBeGreaterThan(10);
   expect(airgapSas(rk.nonce, sender.streamId, rk.receiverPublicKey, sender.descriptor.senderPublicKey!)).toBe(sas);
 
+  // After displaying the receiver QR, starting capture must not depend on downloading Wasm again.
+  let refetches = 0;
+  await page.route(/sealed_facet[^/]*\.wasm(?:\?.*)?$/, (route) => {
+    refetches++;
+    return route.abort();
+  });
   await page.getByTestId("start-capture").click();
   await expect(page.getByTestId("airgap-receiver-sas")).toHaveText(sas, { timeout: 60_000 });
-  // Grid frames are decoded by the native module (ADR-0023); the page says so once the first progress arrives.
-  await expect(page.getByTestId("capture-reader")).toHaveAttribute("data-native", "1");
-  await expect(page.getByTestId("airgap-done")).toBeVisible({ timeout: 120_000 });
+  const done = page.getByTestId("airgap-done");
+  await expect(done).toBeVisible({ timeout: 120_000 });
+  // The live reader is unmounted at completion. Check the final decoder report instead.
+  await expect(done).toHaveAttribute("data-native", "1");
+  expect(refetches).toBe(0);
   const got = await saveDownload(page, "save-0");
   expect(sha256(got)).toBe(sha256(payload));
   await page.getByTestId("receive-another").click();
