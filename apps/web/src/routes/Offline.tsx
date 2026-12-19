@@ -208,82 +208,87 @@ export function SendOfflinePage() {
   }
 
   return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Share offline · Secure">Send to one device, through the screen</PageTitle>
-      <SendModePicker current="screen-secure" />
-      <Steps current={rk ? 2 : 1} steps={["They show, you film", "Switch: you show, they film"]} />
-      {error && (
-        <div className="stack">
-          <Notice tone="danger">{error}</Notice>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setError(null);
-              setPrepared(null);
-            }}
-          >
-            Try again
-          </button>
-        </div>
-      )}
-      {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
-      {!rk && (
-        <div className="stack">
-          <p className="muted">On their device: Sealed → Receive. Scan their code, then compare the receiver check on both screens.</p>
-          {!cameraAvailable() && <Notice tone="danger">Camera unavailable. Paste their code below and check it with them in person.</Notice>}
-          <Scanner
-            autoStart={false}
-            label="Film their key code"
-            onCode={(text) => {
-              try {
-                setRk(expectCode(text, "reverse-key", acceptedOrigins()));
+    <div className="workspace-split handoff">
+      <section className="workspace-panel">
+        <PageTitle eyebrow="Private · Optical transfer">Send a file</PageTitle>
+        <SendModePicker current="screen-secure" />
+        {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
+        {files.length > 0 && rk && <p className="muted">{files.length} {files.length === 1 ? "file" : "files"} selected · {formatBytes(bytes)}</p>}
+      </section>
+      <section className="workspace-panel camera-panel">
+        <Steps current={rk ? 2 : 1} steps={["Scan their code", "Show your screen"]} />
+        {error && (
+          <div className="stack">
+            <Notice tone="danger">{error}</Notice>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
                 setError(null);
-                return null;
-              } catch (e) {
-                return friendlyCodeError(e);
-              }
-            }}
-          />
-        </div>
-      )}
-      {rk && (
-        <div className="card stack">
-          <strong>Receiver label · {pinnedName ?? rk.label}</strong>
-          {prepared?.negotiation.fallback && prepared.negotiation.reason && (
-            <Notice>
-              {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
-            </Notice>
-          )}
-          {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose files, then compare the receiver check before starting.</p>}
-          {bytes > 0 && (
-            <p className="subtle" style={{ margin: 0 }}>
-              About {formatDuration(etaSeconds(bytes, rk.tier))} of streaming
-              {bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed." : "."}
-            </p>
-          )}
-          {busy && <Spinner label="Encrypting for their device…" />}
-          {prepared && !confirmed && (
-            <div className="row">
-              <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
-              <p className="subtle">Compare all three groups on their screen. If any differ, choose a different receiver. The stream uses flashing light.</p>
-              <button type="button" className="btn primary" onClick={() => setReleased(prepared.sender)} data-testid="start-stream">
-                Codes match · Start stream
-              </button>
-              <button
-                type="button"
-                className="btn ghost"
-                onClick={() => {
-                  setPrepared(null);
-                  setRk(null);
-                }}
-              >
-                Different receiver
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                setPrepared(null);
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+        {!rk && (
+          <div className="stack">
+            <p className="muted">Ask the other person to select Receive. Scan their QR code, then compare the codes on both screens.</p>
+            {!cameraAvailable() && <Notice tone="danger">Camera unavailable. Paste their code below and check it with them in person.</Notice>}
+            <Scanner
+              autoStart={false}
+              label="Film their key code"
+              onCode={(text) => {
+                try {
+                  setRk(expectCode(text, "reverse-key", acceptedOrigins()));
+                  setError(null);
+                  return null;
+                } catch (e) {
+                  return friendlyCodeError(e);
+                }
+              }}
+            />
+          </div>
+        )}
+        {rk && (
+          <div className="card stack">
+            <strong>Receiver label · {pinnedName ?? rk.label}</strong>
+            {prepared?.negotiation.fallback && prepared.negotiation.reason && (
+              <Notice>
+                {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
+              </Notice>
+            )}
+            {files.length === 0 && <p className="muted" style={{ margin: 0 }}>Choose files, then compare the receiver check before starting.</p>}
+            {bytes > 0 && (
+              <p className="subtle" style={{ margin: 0 }}>
+                About {formatDuration(etaSeconds(bytes, rk.tier))} of streaming
+                {bytes > LARGE_OPTICAL_BYTES ? ". That is long for an offline transfer; share online if a network is allowed." : "."}
+              </p>
+            )}
+            {busy && <Spinner label="Encrypting for their device…" />}
+            {prepared && !confirmed && (
+              <div className="row">
+                <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
+                <p className="subtle">Compare all three groups on their screen. If any differ, choose a different receiver. The stream uses flashing light.</p>
+                <button type="button" className="btn primary" onClick={() => setReleased(prepared.sender)} data-testid="start-stream">
+                  Codes match · Start stream
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setPrepared(null);
+                    setRk(null);
+                  }}
+                >
+                  Different receiver
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -350,27 +355,34 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
     );
   }
 
-  return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Receive offline">{capturing ? "Film their screen" : "Show this to the sender"}</PageTitle>
-      <Steps current={capturing ? 2 : 1} steps={["You show, they film", "Switch: they show, you film"]} />
-      {error && <Notice tone="danger">{error}</Notice>}
-      {!capturing && (
-        <div className="stack-lg" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+  if (!capturing) {
+    return (
+      <div className="workspace-split receive-offer">
+        <div className="code-stage">
           {offer ? <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" /> : <Spinner label="Preparing…" />}
+        </div>
+        <section className="workspace-panel">
+          <PageTitle eyebrow="Private · Optical transfer">Receive a file</PageTitle>
+          <Steps current={1} steps={["Show your code", "Scan their screen"]} />
+          <p className="muted">Have the sender scan your QR code. Compare all three groups before you start the camera.</p>
           {offer && s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
-          <p className="muted">Compare all three groups with the sender before they start. If any differ, stop.</p>
-          {offer && (
-            <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-              When you switch, the camera reads their screen.
-            </p>
-          )}
+          {error && <Notice tone="danger">{error}</Notice>}
+          {offer && <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
+            If the codes differ, stop. Otherwise, point your camera at the sender’s screen.
+          </p>}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
             Codes match · Start camera
           </button>
-        </div>
-      )}
-      {capturing && offer && stored && (
+        </section>
+      </div>
+    );
+  }
+  return (
+    <div className="stack-lg">
+      <PageTitle eyebrow="Receive offline">Scan their screen</PageTitle>
+      <Steps current={2} steps={["Show your code", "Scan their screen"]} />
+      {error && <Notice tone="danger">{error}</Notice>}
+      {offer && stored && (
         <div className="stack">
           <OpticalCapture
             init={{

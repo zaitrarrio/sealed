@@ -1,8 +1,9 @@
 /** App shell and routes. */
 import { Suspense, lazy, useEffect, type ReactNode } from "react";
-import { Link, NavLink, Outlet, createBrowserRouter, useNavigate, useRouteError } from "react-router";
+import { Link, NavLink, Outlet, createBrowserRouter, useLocation, useRouteError } from "react-router";
 import { BrandMark, Spinner } from "./components/ui";
 import { InboxArrivalBanner } from "./components/inbox-arrival";
+import { Glyph } from "./components/workspace";
 import { versionLine } from "./lib/config";
 import { attachInbox, refreshInbox, useInbox } from "./lib/inbox";
 import { session, useSession } from "./lib/session";
@@ -44,7 +45,7 @@ function Lazy({ children }: { children: ReactNode }) {
 function Shell() {
   const s = useSession();
   const inbox = useInbox();
-  const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   useEffect(() => {
     session.start();
@@ -73,25 +74,25 @@ function Shell() {
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Sealed home">
           <BrandMark />
-          <span className={s.profile.fingerprint ? "brand-name" : undefined}>Sealed</span>
+          <span>Sealed</span>
         </Link>
-        {s.profile.fingerprint && (
-          <nav className="topnav" aria-label="Main">
-            <NavLink to="/" end>
-              Home
-            </NavLink>
-            <NavLink to="/inbox">{pending > 0 ? `Inbox (${pending})` : "Inbox"}</NavLink>
-            <NavLink to="/contacts">Contacts</NavLink>
-            <NavLink to="/settings">Settings</NavLink>
-          </nav>
-        )}
-        {!s.profile.fingerprint && s.status === "ready" && (
-          <button type="button" className="btn small ghost" onClick={() => navigate("/welcome")}>
-            Set up
-          </button>
-        )}
+        <nav className="topnav" aria-label="Main">
+          <NavLink to="/" end>Transfer</NavLink>
+          <NavLink to="/inbox">Inbox{pending > 0 && <span className="pending-count">{pending}</span>}</NavLink>
+          <NavLink to="/contacts">Contacts</NavLink>
+          <NavLink to="/devices">Devices</NavLink>
+          <a href="/enterprise/vaults" data-testid="open-vaults">Vaults</a>
+        </nav>
+        <div className="toptools">
+          {!s.profile.fingerprint && s.status === "ready" && pathname !== "/welcome" && (
+            <Link to="/welcome" className="btn small">Set up</Link>
+          )}
+          <NavLink to="/settings" className="settings-link" aria-label="Settings" title="Settings">
+            <Glyph name="settings" />
+          </NavLink>
+        </div>
       </header>
-      <main id="main" className="main">
+      <main id="main" className="main" data-route={pathname.split("/")[1] || "home"}>
         {s.status === "ready" && s.profile.fingerprint && <InboxArrivalBanner />}
         {s.status === "loading" && <Spinner label="Opening this device's keys…" />}
         {s.status === "error" && (
@@ -106,7 +107,14 @@ function Shell() {
           </>
         )}
       </main>
-      <footer className="version-footer">{versionLine}</footer>
+      <footer className="version-footer no-print">
+        <div>
+          <Link to="/acoustic">Sound transfer</Link>
+          <Link to="/lab">Lab</Link>
+          <a href="https://sealed-optics.maximalize.workers.dev/" rel="noreferrer" target="_blank">Optical lab ↗</a>
+        </div>
+        <span>{versionLine}</span>
+      </footer>
     </div>
   );
 }

@@ -6,8 +6,12 @@ import { session } from "../lib/session";
 export function SendModePicker({ current }: { current: SendModeChoice }) {
   const navigate = useNavigate();
   return (
-    <fieldset className="stack send-modes">
-      <legend>How to send</legend>
+    <details className="send-modes">
+      <summary>
+        <span>How to send</span>
+        <strong>{sendModeOptionLabel(current)}</strong>
+      </summary>
+      <p className="subtle">{sendModeOptionDetail(current)}</p>
       <div className="stack" role="radiogroup" aria-label="How to send">
         {SEND_MODES.map((id) => (
           <label key={id} className={current === id ? "on" : undefined}>
@@ -29,6 +33,6 @@ export function SendModePicker({ current }: { current: SendModeChoice }) {
           </label>
         ))}
       </div>
-    </fieldset>
+    </details>
   );
 }

@@ -29,10 +29,10 @@ export function FilePicker({ files, onChange, disabled = false }: { files: Picke
           void fromDataTransfer(e.dataTransfer).then(add);
         }}
       >
-        <p style={{ fontFamily: "var(--font-display)", fontSize: 22, marginBottom: 6 }}>Drop files or folders here</p>
+        <p className="drop-title">Drop files or folders here</p>
         <p className="subtle">Encrypted on this device.</p>
         <div className="row" style={{ justifyContent: "center", marginTop: 14 }}>
-          <button type="button" className="btn" onClick={() => fileInput.current?.click()} disabled={disabled}>
+          <button type="button" className="btn primary" onClick={() => fileInput.current?.click()} disabled={disabled}>
             Choose files
           </button>
           <button type="button" className="btn ghost" onClick={() => folderInput.current?.click()} disabled={disabled}>
