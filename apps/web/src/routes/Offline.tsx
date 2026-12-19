@@ -234,7 +234,7 @@ export function SendOfflinePage() {
         )}
         {!rk && (
           <div className="stack">
-            <p className="muted">Ask the other person to select Receive. Scan their QR code, then compare the numbers on both screens.</p>
+            <p className="muted">Ask the other person to select Receive. Scan their QR code, then compare the codes on both screens.</p>
             {!cameraAvailable() && <Notice tone="danger">Camera unavailable. Paste their code below and check it with them in person.</Notice>}
             <Scanner
               autoStart={false}
@@ -368,7 +368,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
           {offer && s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
           {error && <Notice tone="danger">{error}</Notice>}
           {offer && <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-            If the numbers differ, stop. Otherwise, point your camera at the sender’s screen.
+            If the codes differ, stop. Otherwise, point your camera at the sender’s screen.
           </p>}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
             Codes match · Start camera
