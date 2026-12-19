@@ -69,17 +69,7 @@ export function PageTitle({ children, eyebrow }: { children: ReactNode; eyebrow?
   );
 }
 
-export function BrandMark({ className = "brand-mark" }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 32 32" aria-hidden="true">
-      <rect x="3" y="3" width="26" height="26" rx="7" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.35" />
-      <rect x="9" y="9" width="6" height="6" rx="1.5" fill="#E8A33D" />
-      <rect x="17" y="9" width="6" height="6" rx="1.5" fill="#C2334B" />
-      <rect x="9" y="17" width="6" height="6" rx="1.5" fill="#C2334B" />
-      <rect x="17" y="17" width="6" height="6" rx="1.5" fill="#E8A33D" />
-    </svg>
-  );
-}
+export { BrandMark } from "./brand-mark";
 
 export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;

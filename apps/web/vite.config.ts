@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     }],
     publicDir: managed ? false : "public",
     worker: { format: "es" },
-    build: { target: "es2022", sourcemap: !managed, chunkSizeWarningLimit: 1200 },
+    build: { target: "es2022", sourcemap: !managed && !env.VITE_GIT_SHA, chunkSizeWarningLimit: 1200 },
     server: { host: "0.0.0.0", port: 5173, strictPort: true, allowedHosts: [".trycloudflare.com"] },
     preview: { host: "0.0.0.0", port: 5173, strictPort: true },
     optimizeDeps: { include: managed ? [] : ["qrcode", "qrcode/lib/core/qrcode", "jsqr", "fflate", "zod"] },

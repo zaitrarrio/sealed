@@ -284,3 +284,57 @@ test("a code made by another Sealed client origin asks to trust it, then routes;
   await expect(page.getByRole("list", { name: "Trusted origins" })).toContainText("https://phone-origin.example");
   await context.close();
 });
+
+test("mobile home keeps the default receiver, saved send method, pairing and vault access", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  await expect(page.getByTestId("action-receive")).toHaveAttribute("href", "/offline/receive");
+  await expect(page.getByTestId("scan-qr")).toHaveAttribute("href", "/receive");
+  await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/offline/send");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByTestId("action-share").click();
+  await page.locator(".send-modes summary").click();
+  await page.getByTestId("send-mode-sound-secure").click();
+  await expect(page).toHaveURL(/\/acoustic\/send$/);
+  await page.getByRole("link", { name: "Sealed home" }).click();
+  await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/acoustic/send");
+  await page.reload();
+  await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/acoustic/send");
+
+  await page.getByTestId("open-vaults").click();
+  await page.getByLabel("Passphrase", { exact: true }).fill("synthetic test browser");
+  await page.getByLabel("Confirm passphrase").fill("synthetic test browser");
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  const type = page.getByLabel("Vault type");
+  await expect(type).toHaveValue("data");
+  await type.selectOption("circle");
+  await expect(page.getByText("This device · owner")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create vault" })).toBeDisabled();
+  await page.getByRole("link", { name: "Back to transfers" }).click();
+  await page.getByTestId("pair-contact").click();
+  await expect(page.getByTestId("device-label")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Set up to pair" })).toBeVisible();
+});
+
+test("a new browser keeps a scanned pairing code through identity setup", async ({ browser }) => {
+  const contact = await newDevice(browser, "contact");
+  const fresh = await newDevice(browser, "fresh");
+  try {
+    await onboard(contact.page, "Already enrolled");
+    await contact.page.getByTestId("pair-contact").click();
+    const link = (await contact.page.getByTestId("pairing-code").getAttribute("data-code"))!;
+    await fresh.page.goto(link);
+    await fresh.page.getByTestId("device-label").fill("New device");
+    await fresh.page.getByTestId("create-identity").click();
+    await fresh.page.getByTestId("confirm-create").click();
+    await fresh.page.getByTestId("register-passkey").click();
+    await fresh.page.getByRole("button", { name: "Skip for now" }).click();
+    await fresh.page.getByTestId("finish-onboarding").click();
+    await expect(fresh.page.getByTestId("pair-sas")).toBeVisible();
+    await expect(fresh.page.getByTestId("contact-name")).toHaveValue("Already enrolled");
+    expect(new URL(fresh.page.url()).hash).toBe("");
+  } finally {
+    await contact.context.close();
+    await fresh.context.close();
+  }
+});

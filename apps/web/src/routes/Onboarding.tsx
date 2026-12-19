@@ -5,7 +5,8 @@
  */
 import { addDeviceCheckCode, activeDevices, compress, ctEqual, parseCode, toB64url, type ChainState } from "@sealed/core";
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
+import { Stage } from "../components/workspace";
 import { QrCode } from "../components/QrCode";
 import { Scanner } from "../components/Scanner";
 import { CheckCode, Notice, PageTitle, Spinner, errorMessage } from "../components/ui";
@@ -20,6 +21,9 @@ type Step = { name: "choose" | "create" | "join" | "restore" | "passkey" | "pape
 
 export function OnboardingPage() {
   const s = useSession();
+  const { state } = useLocation();
+  const pairing = state?.afterSetup === "/pair";
+  const pairingHash = pairing && typeof state.pairingHash === "string" && state.pairingHash.startsWith("#") ? state.pairingHash : "";
   const [step, setStep] = useState<Step>(() => (s.profile.fingerprint ? { name: s.profile.passkeyRegistered ? "finish" : "passkey" } : { name: "choose" }));
   const [label, setLabel] = useState(s.profile.label);
 
@@ -28,47 +32,50 @@ export function OnboardingPage() {
   };
 
   return (
-    <div className="main narrow" style={{ padding: 0 }}>
-      {step.name === "choose" && (
-        <div className="stack-lg">
-          <PageTitle eyebrow="Welcome">Set up Sealed on this browser</PageTitle>
-          <p className="muted">
-            Sealed keeps a key pair for this browser. Its private half cannot be read out by any page script, and it never leaves this browser. To share, this browser joins an identity: a signed list of
-            your devices that your contacts verify in person.
-          </p>
-          <label className="field">
-            Name for this device
-            <span className="hint">Shown to people you share with and in your device list.</span>
-            <input type="text" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} data-testid="device-label" />
-          </label>
-          <div className="stack">
-            <button
-              type="button"
-              className="btn primary block"
-              data-testid="create-identity"
-              disabled={!label.trim()}
-              onClick={() => void saveLabel().then(() => setStep({ name: "create" }))}
-            >
-              Create my identity
-            </button>
-            <button type="button" className="btn block" disabled={!label.trim()} onClick={() => void saveLabel().then(() => setStep({ name: "join" }))}>
-              Add this browser to my identity
-            </button>
-            <button type="button" className="btn ghost block" disabled={!label.trim()} onClick={() => void saveLabel().then(() => setStep({ name: "restore" }))}>
-              Restore with a paper key
-            </button>
+    <div className="workspace-split setup-flow">
+      <Stage label="Device setup" title={pairing ? "Pair in person." : "Make this device yours."}>
+        {pairing ? "Set up your identity once. Then exchange QR codes and compare the six digits together." :
+          "Pair with a contact, add another device or recover a previous identity."}
+      </Stage>
+      <div className="workspace-panel">
+        {step.name === "choose" && (
+          <div className="stack-lg">
+            <PageTitle eyebrow="Welcome">{pairing ? "Set up to pair" : "Set up this browser"}</PageTitle>
+            <p className="muted">This browser keeps its own private key. Create an identity or add it to the devices you already use.</p>
+            <label className="field">
+              Name for this device
+              <span className="hint">Shown to people you share with and in your device list.</span>
+              <input type="text" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} data-testid="device-label" />
+            </label>
+            <div className="stack">
+              <button
+                type="button"
+                className="btn primary block"
+                data-testid="create-identity"
+                disabled={!label.trim()}
+                onClick={() => void saveLabel().then(() => setStep({ name: "create" }))}
+              >
+                Create my identity
+              </button>
+              <button type="button" className="btn block" disabled={!label.trim()} onClick={() => void saveLabel().then(() => setStep({ name: "join" }))}>
+                Add this browser to my identity
+              </button>
+              <button type="button" className="btn ghost block" disabled={!label.trim()} onClick={() => void saveLabel().then(() => setStep({ name: "restore" }))}>
+                Restore with a paper key
+              </button>
+            </div>
+            <p className="subtle">
+              Only receiving? You do not need to set anything up. <Link to="/receive">Scan a code</Link>.
+            </p>
           </div>
-          <p className="subtle">
-            Only receiving? You do not need to set anything up. <Link to="/receive">Scan a code</Link>.
-          </p>
-        </div>
-      )}
-      {step.name === "create" && <CreateStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
-      {step.name === "join" && <JoinStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
-      {step.name === "restore" && <RestoreStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
-      {step.name === "passkey" && <PasskeyStep onDone={() => setStep({ name: s.profile.paperKeyCreatedAt ? "finish" : "paper" })} />}
-      {step.name === "paper" && <PaperStep onDone={() => setStep({ name: "finish" })} />}
-      {step.name === "finish" && <FinishStep />}
+        )}
+        {step.name === "create" && <CreateStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
+        {step.name === "join" && <JoinStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
+        {step.name === "restore" && <RestoreStep onDone={() => setStep({ name: "passkey" })} onBack={() => setStep({ name: "choose" })} />}
+        {step.name === "passkey" && <PasskeyStep onDone={() => setStep({ name: s.profile.paperKeyCreatedAt ? "finish" : "paper" })} />}
+        {step.name === "paper" && <PaperStep onDone={() => setStep({ name: "finish" })} />}
+        {step.name === "finish" && <FinishStep pairing={pairing} pairingHash={pairingHash} />}
+      </div>
     </div>
   );
 }
@@ -339,7 +346,7 @@ function PaperStep({ onDone }: { onDone: () => void }) {
   );
 }
 
-function FinishStep() {
+function FinishStep({ pairing, pairingHash }: { pairing: boolean; pairingHash: string }) {
   const navigate = useNavigate();
   const s = useSession();
   return (
@@ -349,8 +356,8 @@ function FinishStep() {
         <strong>{s.profile.label}</strong> is an active device of your identity.
       </p>
       {!s.profile.passkeyRegistered && <Notice>No passkey yet. You can add one in Settings; it is required to approve shares.</Notice>}
-      <button type="button" className="btn primary" onClick={() => navigate("/", { replace: true })} data-testid="finish-onboarding">
-        Start sharing
+      <button type="button" className="btn primary" onClick={() => navigate(pairingHash ? { pathname: "/p", hash: pairingHash } : pairing ? "/pair" : "/", { replace: true })} data-testid="finish-onboarding">
+        {pairing ? "Continue to pairing" : "Start sharing"}
       </button>
     </div>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { BrandMark as Mark } from "../components/brand-mark";
 import { MANAGED } from "../lib/managed";
 import { Devices } from "./Devices";
 import { Review } from "./Review";
@@ -10,11 +11,8 @@ import {
 
 const pages = ["Transfer", "Vaults", "Devices", "Review"] as const;
 const idle = 5 * 60_000;
-function Mark() {
-  return <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
-    <path d="M3 13V3h10m10 0h10v10m0 10v10H23m-10 0H3V23"/><path d="M11 11h14v14H11z" fill="currentColor"/>
-  </svg>;
-}
+// A route only selects the initial view. It cannot change the managed build policy.
+const enterVaults = !MANAGED && /^\/enterprise\/vaults\/?$/.test(location.pathname);
 function Welcome({ enter }: { enter: (s: Session) => void }) {
   const [known, setKnown] = useState<boolean>();
   const [error, fail] = useState("");
@@ -38,15 +36,16 @@ function Welcome({ enter }: { enter: (s: Session) => void }) {
     <div className="stage"><div className="focus">
       <div className="orbit"><Mark/></div>
       <div className="eyebrow">Sealed Enterprise</div>
-      <h2>Decide who can open it.</h2>
-      <p>Send a file to one device or require several people to approve access.</p>
+      <h2>{enterVaults ? "Share control of a file." : "Decide who can open it."}</h2>
+      <p>{enterVaults ? "Use Data Vault for group approval or Circle Vault when the owner must also approve." :
+        "Send a file to one device or require several people to approve access."}</p>
     </div></div>
     <section className="panel">
       <div className="eyebrow">{MANAGED ? "Isolated build" : "Preview"} · Software keys</div>
       {ineligible ? <><h1>Device blocked</h1><p role="alert">{unsupported ?
         "This installation requires verified hardware keys. This browser edition cannot qualify. Contact your administrator." :
         "Open this workspace over HTTPS or on localhost."}</p></> :
-        <><h1>{known ? "Welcome back" : known === false ? "Set up this device" : "Checking storage"}</h1>
+        <><h1>{known ? "Welcome back" : known === false ? (enterVaults ? "Set up your vaults" : "Set up this device") : "Checking storage"}</h1>
           {known !== undefined && <>
             <p>{known ? "Unlock the encrypted workspace stored in this browser." :
               "Use a unique passphrase of at least 12 characters. Losing this passphrase or clearing browser data loses your device key."}</p>
@@ -68,14 +67,14 @@ function Welcome({ enter }: { enter: (s: Session) => void }) {
 export function Enterprise() {
   const [session, display] = useState<Session>();
   const current = useRef<Session | undefined>(undefined);
-  const [page, setPage] = useState<typeof pages[number]>("Transfer");
+  const [page, setPage] = useState<typeof pages[number]>(enterVaults ? "Vaults" : "Transfer");
   const generation = useRef(0);
   const until = useRef(0);
   const updating = useRef(false);
   const [, tick] = useState(0);
   function lock() {
     generation.current++;
-    current.current = undefined; display(undefined); setPage("Transfer");
+    current.current = undefined; display(undefined); setPage(enterVaults ? "Vaults" : "Transfer");
   }
   useEffect(() => {
     const touch = () => {
@@ -136,7 +135,8 @@ export function Enterprise() {
   };
   return <div className="enterprise">
     <header>
-      <div className="brand"><Mark/>Sealed</div>
+      {MANAGED ? <div className="brand"><Mark/>Sealed</div> :
+        <a className="brand" href="/" aria-label="Back to Sealed"><Mark/>Sealed</a>}
       {profile && <>
         <nav aria-label="Workspace">{pages.map(name =>
           <button key={name} className="link" aria-current={page === name ? "page" : undefined}
@@ -155,6 +155,6 @@ export function Enterprise() {
           build={build} policy={policy} record={trials => commit({ trials }, "trial", identifier())}/>}
       </>}
     </main>
-    <footer><span>Enterprise pilot · Synthetic data only</span><span>{policy} · {build.slice(0, 10)}</span></footer>
+    <footer>{!MANAGED && <a href="/">Back to transfers</a>}<span>Enterprise pilot · Synthetic data only</span><span>{policy} · {build.slice(0, 10)}</span></footer>
   </div>;
 }

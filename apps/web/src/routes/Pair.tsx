@@ -76,109 +76,113 @@ export function PairPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [landing, s.chain]);
 
-  if (!s.profile.fingerprint) return <Navigate to="/welcome" replace />;
+  if (!s.profile.fingerprint) {
+    // Keep a scanned pairing fragment local while a first-time user sets up their identity.
+    const pairingHash = location.pathname === "/p" ? location.hash : "";
+    return <Navigate to="/welcome" state={{ afterSetup: "/pair", pairingHash }} replace />;
+  }
   if (!s.chain) return <Spinner label="Loading your identity…" />;
 
   const sas = offer && peer ? pairingCheckCode(offer.nonce, s.chain, peer) : null;
 
   return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Pair">Pair with someone in person</PageTitle>
-      <p className="muted">
-        Show each other your codes and scan them. After pairing you can send files to each other from anywhere. Pairing only works face to face: that is what makes it trustworthy.
-      </p>
-      {error && <Notice tone="danger">{error}</Notice>}
-      {!peer && (
-        <div className="stack">
-          <div className="radio-row" role="tablist" aria-label="Pairing step">
-            <button type="button" role="tab" aria-selected={view === "show"} className={`btn small${view === "show" ? " primary" : ""}`} onClick={() => setView("show")}>
-              My code
-            </button>
-            <button type="button" role="tab" aria-selected={view === "scan"} className={`btn small${view === "scan" ? " primary" : ""}`} onClick={() => setView("scan")} data-testid="pair-scan-tab">
-              Scan theirs
-            </button>
+    <div className="workspace-split pairing">
+      <section className="workspace-panel">
+        <PageTitle eyebrow="Contacts">Pair in person</PageTitle>
+        <p className="muted">Scan each other’s QR codes, then compare the six digits together. Once paired, you can send files from anywhere.</p>
+        {error && <Notice tone="danger">{error}</Notice>}
+        <Link to="/contacts">Back to contacts</Link>
+      </section>
+      <section className="workspace-panel">
+        {!peer && (
+          <div className="stack">
+            <div className="radio-row" role="group" aria-label="Pairing step">
+              <button type="button" aria-pressed={view === "show"} className={`btn small${view === "show" ? " primary" : ""}`} onClick={() => setView("show")}>
+                My code
+              </button>
+              <button type="button" aria-pressed={view === "scan"} className={`btn small${view === "scan" ? " primary" : ""}`} onClick={() => setView("scan")} data-testid="pair-scan-tab">
+                Scan theirs
+              </button>
+            </div>
+            {view === "show" &&
+              (offer ? (
+                <div className="stack" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                  <QrCode text={offer.code} label="Your pairing code" testId="pairing-code" />
+                  <p className="subtle">Let them scan this, then scan theirs.</p>
+                  <details style={{ width: "100%" }}>
+                    <summary className="subtle">Copy as text</summary>
+                    <input type="text" readOnly value={offer.code} className="mono" onFocus={(e) => e.currentTarget.select()} aria-label="Pairing code" data-testid="pairing-link" />
+                  </details>
+                </div>
+              ) : (
+                <Spinner label="Preparing your code…" />
+              ))}
+            {view === "scan" && <Scanner label="Scan their pairing code" onCode={accept} />}
+            {checking && <Spinner label="Verifying their identity…" />}
           </div>
-          {view === "show" &&
-            (offer ? (
-              <div className="stack" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                <QrCode text={offer.code} label="Your pairing code" testId="pairing-code" />
-                <p className="subtle">Let them scan this, then scan theirs.</p>
-                <details style={{ width: "100%" }}>
-                  <summary className="subtle">Copy as text</summary>
-                  <input type="text" readOnly value={offer.code} className="mono" onFocus={(e) => e.currentTarget.select()} aria-label="Pairing code" data-testid="pairing-link" />
-                </details>
-              </div>
-            ) : (
-              <Spinner label="Preparing your code…" />
-            ))}
-          {view === "scan" && <Scanner label="Scan their pairing code" onCode={accept} />}
-          {checking && <Spinner label="Verifying their identity…" />}
-        </div>
-      )}
-      {peer && sas && offer && (
-        <div className="stack-lg">
-          <div className="card stack">
-            <p>
-              Verified <strong>{peer.label}</strong>'s identity ({[...peer.chain.devices.values()].filter((d) => d.revokedSeq === undefined).length} active devices).
-            </p>
-            <CheckCode value={sas} label="Pairing check code" testId="pair-sas" />
-            <p className="muted">Compare with their screen. Both of you must see the same six digits. If they differ, stop: someone is in the middle.</p>
-            <p className="muted">Make sure they have scanned your code too, so they can confirm on their side.</p>
-            <details>
-              <summary className="subtle">Show my code again</summary>
-              <div style={{ marginTop: 12 }}>
-                <QrCode text={offer.code} label="Your pairing code" small />
-              </div>
-            </details>
+        )}
+        {peer && sas && offer && (
+          <div className="stack-lg">
+            <div className="card stack">
+              <p>
+                Verified <strong>{peer.label}</strong>'s identity ({[...peer.chain.devices.values()].filter((d) => d.revokedSeq === undefined).length} active devices).
+              </p>
+              <CheckCode value={sas} label="Pairing check code" testId="pair-sas" />
+              <p className="muted">Compare with their screen. Both of you must see the same six digits. If they differ, stop: someone is in the middle.</p>
+              <p className="muted">Make sure they have scanned your code too, so they can confirm on their side.</p>
+              <details>
+                <summary className="subtle">Show my code again</summary>
+                <div style={{ marginTop: 12 }}>
+                  <QrCode text={offer.code} label="Your pairing code" small />
+                </div>
+              </details>
+            </div>
+            <label className="field">
+              Save as
+              <input type="text" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} data-testid="contact-name" />
+            </label>
+            <div className="row">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving || !name.trim()}
+                data-testid="confirm-pair"
+                onClick={() => {
+                  setSaving(true);
+                  setError(null);
+                  void (async () => {
+                    try {
+                      const contact = contactFromPeer(peer, name.trim());
+                      // Cache exactly the links that were verified against the scanned code, not a second fetch.
+                      const links = peer.links;
+                      const existing = await getContact(recordFromContact(contact, links).id);
+                      await saveContact({ ...recordFromContact(contact, links), ...(existing ? { pairedAt: existing.pairedAt } : {}) });
+                      await watchContacts();
+                      navigate("/contacts", { replace: true, state: { paired: name.trim() } });
+                    } catch (e) {
+                      setError(errorMessage(e));
+                    } finally {
+                      setSaving(false);
+                    }
+                  })();
+                }}
+              >
+                The codes match — save contact
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setPeer(null);
+                  setOffer(null);
+                }}
+              >
+                They do not match
+              </button>
+            </div>
           </div>
-          <label className="field">
-            Save as
-            <input type="text" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} data-testid="contact-name" />
-          </label>
-          <div className="row">
-            <button
-              type="button"
-              className="btn primary"
-              disabled={saving || !name.trim()}
-              data-testid="confirm-pair"
-              onClick={() => {
-                setSaving(true);
-                setError(null);
-                void (async () => {
-                  try {
-                    const contact = contactFromPeer(peer, name.trim());
-                    // Cache exactly the links that were verified against the scanned code, not a second fetch.
-                    const links = peer.links;
-                    const existing = await getContact(recordFromContact(contact, links).id);
-                    await saveContact({ ...recordFromContact(contact, links), ...(existing ? { pairedAt: existing.pairedAt } : {}) });
-                    await watchContacts();
-                    navigate("/contacts", { replace: true, state: { paired: name.trim() } });
-                  } catch (e) {
-                    setError(errorMessage(e));
-                  } finally {
-                    setSaving(false);
-                  }
-                })();
-              }}
-            >
-              The codes match — save contact
-            </button>
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setPeer(null);
-                setOffer(null);
-              }}
-            >
-              They do not match
-            </button>
-          </div>
-        </div>
-      )}
-      <Link to="/contacts" className="btn ghost">
-        Back to contacts
-      </Link>
+        )}
+      </section>
     </div>
   );
 }
