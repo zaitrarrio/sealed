@@ -1,0 +1,65 @@
+name: Optical lab
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feature/optical-feedback]
+    paths:
+      - '.github/workflows/optical-feedback.yml'
+      - 'apps/optical-lab/**'
+      - 'packages/core/src/fec/rs.ts'
+      - 'packages/core/src/fec/gf256.ts'
+permissions:
+  contents: read
+concurrency:
+  group: sealed-optics
+  cancel-in-progress: false
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/optical-lab
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and test codec, feedback and relay
+        run: |
+          npm install --prefix "$RUNNER_TEMP/optics" --no-audit --no-fund --ignore-scripts jsqr@1.4.0
+          export NODE_PATH="$RUNNER_TEMP/optics/node_modules"
+          node build.mjs
+          node --test test/*.test.js
+      - name: Install browser and local Workers runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/optics" --no-audit --no-fund playwright@1.56.0 wrangler@4.149.0
+          echo "NODE_PATH=$RUNNER_TEMP/optics/node_modules" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/optics/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "CHROME=$(which google-chrome)" >> "$GITHUB_ENV"
+          google-chrome --version
+      - name: Exercise real WebSockets and browser with a synthetic camera
+        run: |
+          wrangler dev --local --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/lab.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8787/health || { cat "$RUNNER_TEMP/lab.log"; exit 1; }
+          LATE=1 QUICK=1 EVIDENCE=local node e2e.mjs
+      - name: Stress camera geometry and payload recovery
+        run: node bench.mjs --frames=2 --json > dist/bench.json
+      - name: Check deployed lab with generated data
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feature/optical-feedback'
+        run: LATE=1 PAIRED=1 EVIDENCE=deployed LAB_URL=https://sealed-optics.maximalize.workers.dev node e2e.mjs
+      - name: Run the full paired optimization round
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/optics" --no-audit --no-fund @napi-rs/canvas@0.1.100
+          node iterate.mjs --full
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sealed-optics
+          path: apps/optical-lab/dist/

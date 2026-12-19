@@ -14,6 +14,10 @@ paired contacts anywhere, and — with no network at all — through a screen an
 The relay never sees file names, contents or keys. Device keys are hardware-backed on phones (Secure Enclave,
 Android Keystore) and non-exportable WebCrypto keys in browsers.
 
+## Live optical feedback experiment
+
+Open the [optical lab](https://sealed-optics.maximalize.workers.dev/) on a sending screen and scan its QR on a second device. The default tests black-and-white patterns and verifies an encrypted 64 KiB file. The new experiment is separate from the offline protocols. It requires a network return channel for measurements and acknowledgments. See [setup and limitations](apps/optical-lab/README.md), [measurements and iteration plan](docs/optical-iterations.md) and the [research review](docs/optical-research.md).
+
 ## Repository
 
 ```

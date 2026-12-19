@@ -164,6 +164,26 @@ describe("detector dual ranking", () => {
 });
 
 describe("FacetReceiver dual-code", () => {
+  it("counts a panel with a second plausible top-right corner only once per capture", () => {
+    const rng = new Rng(22);
+    const sender = new FacetSender({
+      envelope: rng.bytes(64 * 1024),
+      tier: 1,
+      descriptor: { cek: rng.bytes(32) },
+      streamId: Uint8Array.of(33, 45, 66, 67),
+    });
+    // The second data frame creates a false finder at (447.5, 32). Its
+    // three shared corners let the receiver read the same bottom strip.
+    for (let i = 0; i < 7; i++) sender.next();
+    const image = sender.render(sender.next(), 500);
+    const receiver = new FacetReceiver({ tiers: [1] });
+    for (let capture = 1; capture <= 2; capture++) {
+      receiver.push(image, capture * 100);
+      expect(receiver.progress.framesDecoded).toBe(capture);
+      expect(receiver.measure().pixelsPerCellList).toHaveLength(1);
+    }
+  });
+
   it(
     "decodes both codes in the SAME push, symbols from both landing in the assembler",
     { timeout: 240_000 },
@@ -286,27 +306,39 @@ describe("FacetReceiver dual-code", () => {
     () => {
       const tier = 1 as Tier;
       const budget = TIER_REQUIREMENTS[1].maxDecodeMsPerFrame;
-      const run = (dual: boolean): number => {
-        const rng = new Rng(24);
-        const envelope = rng.bytes(64 * 1024);
-        const sender = new FacetSender({ envelope, tier, descriptor: { cek: rng.bytes(32) } });
-        const receiver = new FacetReceiver({ tiers: [tier] });
-        const ms: number[] = [];
-        let pushes = 0;
-        while (pushes < 40 && !receiver.progress.complete) {
-          const frames = dual ? sender.nextDual() : [sender.next()];
-          const img = dual
-            ? composeDual(sender.render(frames[0]!, 500), sender.render(frames[1]!, 500), "x")
-            : sender.render(frames[0]!, 500);
-          const t = performance.now();
-          receiver.push(img, pushes * 100);
-          if (pushes >= 6) ms.push(performance.now() - t);
-          pushes++;
-        }
-        return median(ms);
+      // Time the same data frames in alternating order. Dropping six pushes
+      // from both paths used to leave only two timed dual samples, including
+      // the final assembly, since a dual push advances the stream twice.
+      const rng = new Rng(24);
+      const envelope = rng.bytes(128 * 1024);
+      const sender = new FacetSender({ envelope, tier, descriptor: { cek: rng.bytes(32) }, streamId: rng.bytes(4) });
+      const single = new FacetReceiver({ tiers: [tier] });
+      const dual = new FacetReceiver({ tiers: [tier] });
+      const singles: number[] = [];
+      const pairs: number[] = [];
+      const measure = (receiver: FacetReceiver, img: RgbaImage, at: number, times: number[], data: boolean) => {
+        if (receiver.progress.complete) return;
+        const t = performance.now();
+        receiver.push(img, at);
+        if (data) times.push(performance.now() - t);
       };
-      const singleMs = run(false);
-      const dualMs = run(true);
+      for (let i = 0; i < 40 && !(single.progress.complete && dual.progress.complete); i++) {
+        const [a, b] = sender.nextDual();
+        const left = sender.render(a, 500);
+        const right = sender.render(b, 500);
+        const pair = composeDual(left, right, "x");
+        const data = a.type === "data" && b.type === "data";
+        if (i % 2 === 0) measure(dual, pair, i * 100, pairs, data);
+        measure(single, left, i * 200, singles, data);
+        measure(single, right, i * 200 + 100, singles, data);
+        if (i % 2 === 1) measure(dual, pair, i * 100, pairs, data);
+      }
+      expect(same(single.result(), envelope)).toBe(true);
+      expect(same(dual.result(), envelope)).toBe(true);
+      expect(singles.length).toBeGreaterThanOrEqual(16);
+      expect(pairs.length).toBeGreaterThanOrEqual(8);
+      const singleMs = median(singles);
+      const dualMs = median(pairs);
       console.log(
         `T1 push cost on this VM: single median ${singleMs.toFixed(1)} ms, dual median ${dualMs.toFixed(1)} ms, ` +
           `ratio ${(dualMs / singleMs).toFixed(2)}x, tier budget ${budget} ms (phone target — this VM's JS decode ` +

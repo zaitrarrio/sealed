@@ -91,11 +91,12 @@ const MAX_RUN_ERROR: f64 = 0.5;
 const BIN_WINDOW_DIVISORS: [f64; 2] = [64.0, 20.0];
 /// Bounds the work on adversarial images (each row hit costs up to four line scans).
 const MAX_ROW_HITS: usize = 60000;
-/// Long side above which anchor detection runs on a box-downsampled luma plane.
-/// A full scan of a ~2 MP frame exhausts `MAX_ROW_HITS` before a corner set forms
-/// (measured: corner sets at 960, none at 1440 or 1920 — the phone's 1080p frame).
-/// Refinement and sampling stay on the full-resolution luma; positions scale back.
-const DETECT_MAX_SIDE: usize = 1024;
+/// Keep compact captures at native resolution in either orientation. Halving
+/// 1280×960 to 640×480 can push a dense grid below `MIN_UNIT_PX`. Larger
+/// frames can exhaust `MAX_ROW_HITS`, so target a 1024 px long side for those.
+const NATIVE_LONG_SIDE: usize = 1280;
+const NATIVE_SHORT_SIDE: usize = 1024;
+const DOWNSAMPLED_LONG_SIDE: usize = 1024;
 const MAX_CLUSTERS: usize = 4096;
 /// Hits after which an anchor cluster stops accepting more (its center is already well averaged).
 const SATURATED_HITS: f64 = 24.0;
@@ -630,18 +631,35 @@ fn cross_check(
     })
 }
 
-/// Integer downsample factor so the long side of the detection plane is at most `DETECT_MAX_SIDE`,
-/// without shrinking either side below the detector's 32 px minimum. `1` when no downsample is needed.
+/// Use native resolution inside the detection bounds. Outside them, keep
+/// both sides above the detector's 32 px minimum when choosing a box filter.
 fn detect_factor(w: usize, h: usize) -> usize {
     let long = w.max(h);
-    if long <= DETECT_MAX_SIDE {
+    if long <= NATIVE_LONG_SIDE && w.min(h) <= NATIVE_SHORT_SIDE {
         return 1;
     }
-    let mut f = long.div_ceil(DETECT_MAX_SIDE);
+    let mut f = long.div_ceil(DOWNSAMPLED_LONG_SIDE);
     while f > 1 && (w / f < 32 || h / f < 32) {
         f -= 1;
     }
     if w / f < 32 || h / f < 32 { 1 } else { f }
+}
+
+#[test]
+fn detection_scale_preserves_detail_and_bounds_large_frames_in_both_orientations() {
+    for (w, h, factor) in [
+        (1280, 720, 1),
+        (1280, 960, 1),
+        (1280, 1024, 1),
+        (1200, 1200, 2),
+        (1440, 810, 2),
+        (1920, 1080, 2),
+        (3840, 2160, 4),
+        (1920, 32, 1),
+    ] {
+        assert_eq!(detect_factor(w, h), factor, "{w}×{h}");
+        assert_eq!(detect_factor(h, w), factor, "{h}×{w}");
+    }
 }
 
 /// Box-average `src` by `f` into `out` (width/f × height/f). Remainder rows and columns are dropped.
@@ -728,9 +746,8 @@ impl GridDetector {
     /// Candidate corner sets of `img`, best first (at most three). Empty when the image is smaller than 32 × 32, its
     /// buffer is short, it has no white level, or no anchors are found.
     ///
-    /// Frames whose long side exceeds [`DETECT_MAX_SIDE`] are detected on a box-downsampled luma plane and the
-    /// corner positions are scaled back. `luma` is always the full-resolution plane, so refinement and sampling
-    /// keep the camera's pixels. At or below the cap this is the same scan as before.
+    /// For large frames, detect on a box-downsampled plane and scale the corner positions back.
+    /// `luma` is always the full-resolution plane, so refinement and sampling keep the camera's pixels.
     pub fn detect(&mut self, img: &RgbaImage<'_>) -> Vec<CornerSet> {
         let w = img.width;
         let h = img.height;

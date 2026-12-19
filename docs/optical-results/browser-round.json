@@ -1,0 +1,556 @@
+{
+  "fixture": "Synthetic 1280x720 camera via canvas.captureStream(30) in Chrome 158.0.8127.88. 620px square at 90 degrees with 120px square white patch. No physical display or lens.",
+  "commit": "d8123a12706049929f49154ee4c0dac659c8fffc",
+  "moduleSHA256": "6385b8a71df4d4bd2454777cbae62b99dc5f190d03fab4606cccc2ad3a098a19",
+  "workerVersion": "4e99705d-d433-40e5-92ba-a2e0330892a1",
+  "workflow": "https://github.com/zaitrarrio/sealed/actions/runs/50238935261",
+  "source": "Successful browser checks in CI order. Times per run rounded to nearest millisecond in logs. Paired summary uses original unrounded reports. Observations are last periodic reports per epoch and may predate final completion.",
+  "legend": {
+    "fixed": "Fixed RGB 6x6",
+    "gray": "Fixed four-level gray 6x6",
+    "mono": "Fixed binary 6x6 at 15fps",
+    "auto": "Auto black and white, with calibration",
+    "quick": "Quick black and white, 64 KiB",
+    "sustained": "Quick black and white, 1 MiB",
+    "ms": "Transfer to authenticated confirmation",
+    "overallMs": "Preparation, calibration, transfer and confirmation",
+    "frames": "Data draws",
+    "deadline": "Timed draws, including calibration",
+    "profile12": "Binary 8x8 at 20 fps",
+    "profile19": "Binary 8x8 at 30 fps"
+  },
+  "deployedFivePairs": {
+    "fileBytes": 65536,
+    "baseline": {
+      "attempts": 5,
+      "verified": 5,
+      "successFraction": 1,
+      "overallBps": 33145.52755889473,
+      "medianVerifiedBps": 33561.7350335441,
+      "medianOverallMs": 1973.5,
+      "p95OverallMs": 1989
+    },
+    "candidate": {
+      "attempts": 5,
+      "verified": 5,
+      "successFraction": 1,
+      "overallBps": 71810.83035655804,
+      "medianVerifiedBps": 73479.08958404175,
+      "medianOverallMs": 913,
+      "p95OverallMs": 988.3999999999069
+    },
+    "checks": {
+      "atLeastFivePairs": true,
+      "allCandidatesVerified": true,
+      "verifiedBytesPerElapsedSecond": true,
+      "tailWithinTenPercent": true
+    },
+    "advanceToReplication": true
+  },
+  "verified": [
+    {
+      "environment": "local",
+      "mode": "fixed",
+      "observations": [
+        {
+          "profile": 4,
+          "displayUpdates": 6,
+          "locked": 9,
+          "seen": 9,
+          "valid": 288,
+          "unique": 160,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 361,
+          "decodedMs": 70
+        }
+      ],
+      "fileBytes": 16387,
+      "ms": 535,
+      "overallMs": 548,
+      "frames": 8,
+      "deadline": 7,
+      "endingProfile": "RGB 6×6"
+    },
+    {
+      "environment": "local",
+      "mode": "gray",
+      "observations": [
+        {
+          "profile": 21,
+          "displayUpdates": 6,
+          "locked": 10,
+          "seen": 10,
+          "valid": 310,
+          "unique": 155,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 380,
+          "decodedMs": 85
+        }
+      ],
+      "fileBytes": 16387,
+      "ms": 617,
+      "overallMs": 628,
+      "frames": 9,
+      "deadline": 8,
+      "endingProfile": "Gray 6×6"
+    },
+    {
+      "environment": "local",
+      "mode": "auto",
+      "observations": [
+        {
+          "profile": 13,
+          "displayUpdates": 10,
+          "locked": 14,
+          "seen": 14,
+          "valid": 1238,
+          "unique": 796,
+          "dropped": 0,
+          "retryMs": 300,
+          "elapsed": 483,
+          "decodedMs": 124
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 556,
+      "overallMs": 17951,
+      "frames": 11,
+      "deadline": 341,
+      "endingProfile": "Mono 10×10"
+    },
+    {
+      "environment": "local",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 28,
+          "locked": 55,
+          "seen": 55,
+          "valid": 1658,
+          "unique": 811,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 1848,
+          "decodedMs": 353
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1955,
+      "overallMs": 1968,
+      "frames": 29,
+      "deadline": 28,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "local",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 12,
+          "locked": 17,
+          "seen": 17,
+          "valid": 969,
+          "unique": 627,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 595,
+          "decodedMs": 146
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 820,
+      "overallMs": 835,
+      "frames": 16,
+      "deadline": 15,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "local",
+      "mode": "sustained",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 43,
+          "locked": 62,
+          "seen": 62,
+          "valid": 3514,
+          "unique": 2380,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 2110,
+          "decodedMs": 441
+        },
+        {
+          "profile": 19,
+          "displayUpdates": 188,
+          "locked": 187,
+          "seen": 187,
+          "valid": 10608,
+          "unique": 10496,
+          "dropped": 0,
+          "retryMs": 300,
+          "elapsed": 6247,
+          "decodedMs": 1222
+        }
+      ],
+      "fileBytes": 1048576,
+      "ms": 8570,
+      "overallMs": 8579,
+      "frames": 236,
+      "deadline": 225,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "fixed",
+      "observations": [
+        {
+          "profile": 4,
+          "displayUpdates": 9,
+          "locked": 13,
+          "seen": 13,
+          "valid": 416,
+          "unique": 201,
+          "dropped": 1,
+          "retryMs": 324,
+          "elapsed": 488,
+          "decodedMs": 86
+        }
+      ],
+      "fileBytes": 16387,
+      "ms": 573,
+      "overallMs": 586,
+      "frames": 9,
+      "deadline": 8,
+      "endingProfile": "RGB 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "gray",
+      "observations": [
+        {
+          "profile": 21,
+          "displayUpdates": 7,
+          "locked": 10,
+          "seen": 10,
+          "valid": 307,
+          "unique": 154,
+          "dropped": 0,
+          "retryMs": 307,
+          "elapsed": 337,
+          "decodedMs": 79
+        }
+      ],
+      "fileBytes": 16387,
+      "ms": 571,
+      "overallMs": 630,
+      "frames": 9,
+      "deadline": 8,
+      "endingProfile": "Gray 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "auto",
+      "observations": [
+        {
+          "profile": 13,
+          "displayUpdates": 10,
+          "locked": 13,
+          "seen": 13,
+          "valid": 1151,
+          "unique": 797,
+          "dropped": 0,
+          "retryMs": 300,
+          "elapsed": 430,
+          "decodedMs": 105
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 586,
+      "overallMs": 18269,
+      "frames": 12,
+      "deadline": 338,
+      "endingProfile": "Mono 10×10"
+    },
+    {
+      "environment": "deployed",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 26,
+          "locked": 49,
+          "seen": 49,
+          "valid": 1477,
+          "unique": 754,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 1673,
+          "decodedMs": 290
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1951,
+      "overallMs": 1972,
+      "frames": 30,
+      "deadline": 28,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 18,
+          "locked": 23,
+          "seen": 23,
+          "valid": 1304,
+          "unique": 810,
+          "dropped": 1,
+          "retryMs": 342,
+          "elapsed": 789,
+          "decodedMs": 187
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 900,
+      "overallMs": 959,
+      "frames": 18,
+      "deadline": 17,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 17,
+          "locked": 22,
+          "seen": 22,
+          "valid": 1249,
+          "unique": 810,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 763,
+          "decodedMs": 172
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 865,
+      "overallMs": 869,
+      "frames": 18,
+      "deadline": 17,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 30,
+          "locked": 54,
+          "seen": 54,
+          "valid": 1625,
+          "unique": 816,
+          "dropped": 1,
+          "retryMs": 317,
+          "elapsed": 1860,
+          "decodedMs": 322
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1970,
+      "overallMs": 1981,
+      "frames": 30,
+      "deadline": 28,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 26,
+          "locked": 49,
+          "seen": 49,
+          "valid": 1475,
+          "unique": 753,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 1669,
+          "decodedMs": 290
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1953,
+      "overallMs": 1974,
+      "frames": 30,
+      "deadline": 28,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 18,
+          "locked": 23,
+          "seen": 23,
+          "valid": 1306,
+          "unique": 816,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 817,
+          "decodedMs": 182
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 929,
+      "overallMs": 988,
+      "frames": 19,
+      "deadline": 18,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 18,
+          "locked": 23,
+          "seen": 23,
+          "valid": 1312,
+          "unique": 810,
+          "dropped": 1,
+          "retryMs": 336,
+          "elapsed": 788,
+          "decodedMs": 182
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 892,
+      "overallMs": 913,
+      "frames": 18,
+      "deadline": 16,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 27,
+          "locked": 50,
+          "seen": 50,
+          "valid": 1504,
+          "unique": 782,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 1714,
+          "decodedMs": 303
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1950,
+      "overallMs": 1971,
+      "frames": 30,
+      "deadline": 28,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "mono",
+      "observations": [
+        {
+          "profile": 2,
+          "displayUpdates": 28,
+          "locked": 53,
+          "seen": 53,
+          "valid": 1592,
+          "unique": 809,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 1785,
+          "decodedMs": 314
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 1973,
+      "overallMs": 1989,
+      "frames": 30,
+      "deadline": 29,
+      "endingProfile": "Mono 6×6"
+    },
+    {
+      "environment": "deployed",
+      "mode": "quick",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 13,
+          "locked": 16,
+          "seen": 16,
+          "valid": 905,
+          "unique": 622,
+          "dropped": 1,
+          "retryMs": 351,
+          "elapsed": 565,
+          "decodedMs": 139
+        }
+      ],
+      "fileBytes": 65536,
+      "ms": 813,
+      "overallMs": 834,
+      "frames": 17,
+      "deadline": 15,
+      "endingProfile": "Mono 8×8"
+    },
+    {
+      "environment": "deployed",
+      "mode": "sustained",
+      "observations": [
+        {
+          "profile": 12,
+          "displayUpdates": 43,
+          "locked": 60,
+          "seen": 60,
+          "valid": 3386,
+          "unique": 2312,
+          "dropped": 1,
+          "retryMs": 300,
+          "elapsed": 2092,
+          "decodedMs": 421
+        },
+        {
+          "profile": 19,
+          "displayUpdates": 195,
+          "locked": 193,
+          "seen": 193,
+          "valid": 10895,
+          "unique": 10611,
+          "dropped": 0,
+          "retryMs": 301,
+          "elapsed": 6444,
+          "decodedMs": 1230
+        }
+      ],
+      "fileBytes": 1048576,
+      "ms": 8754,
+      "overallMs": 8816,
+      "frames": 241,
+      "deadline": 222,
+      "endingProfile": "Mono 8×8"
+    }
+  ]
+}
