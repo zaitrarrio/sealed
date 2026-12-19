@@ -62,10 +62,10 @@ jobs:
       - name: Check native receiver rotations and detector parity on the same captures
         run: cargo test -p sealed-facet --release --test receiver --test parity_detect
 
-      - name: Run standard web and simulated camera tests against the local relay
+      - name: Run simulated camera tests against the local relay
         run: |
           pnpm --filter @sealed/web exec playwright install --with-deps chromium
-          pnpm --filter @sealed/web e2e
+          pnpm --filter @sealed/web e2e optical.e2e.ts
 
   keystore-native:
     name: Native modules (Swift / Kotlin presence and syntax)
@@ -148,3 +148,22 @@ jobs:
         run: |
           VITE_SEALED_ALLOW_EXPORT=1 pnpm --filter @sealed/web exec vite build
           pnpm --filter @sealed/web exec node e2e/enterprise.mjs export
+
+  web-relay:
+    name: Passkeys, Direct, pairing and Room in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sealed/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @sealed/web e2e sealed.e2e.ts
