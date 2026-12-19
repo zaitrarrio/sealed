@@ -3,6 +3,7 @@
  * entries API) and folder pickers (webkitdirectory). Each becomes an EnvelopeInput that streams from the Blob,
  * so large selections are never fully buffered.
  */
+import { requireStandardClient } from "./managed";
 import type { EnvelopeInput } from "@sealed/core";
 
 export interface PickedFile {
@@ -25,6 +26,7 @@ export async function* blobChunks(blob: Blob, chunkSize = CHUNK): AsyncGenerator
 }
 
 export function toEnvelopeInputs(files: readonly PickedFile[]): EnvelopeInput[] {
+  requireStandardClient();
   return files.map((f) => ({
     path: f.path,
     size: f.size,
@@ -45,6 +47,7 @@ export function sanitizePath(p: string): string {
 }
 
 export function fromFileList(list: FileList | readonly File[]): PickedFile[] {
+  requireStandardClient();
   return Array.from(list).map((f) => ({
     path: sanitizePath(f.webkitRelativePath || f.name),
     size: f.size,
@@ -80,6 +83,7 @@ async function walk(entry: FileSystemEntry, prefix: string, out: PickedFile[]): 
 
 /** Collects files (and whole folders) from a drop event. */
 export async function fromDataTransfer(dt: DataTransfer): Promise<PickedFile[]> {
+  requireStandardClient();
   const entries: FileSystemEntry[] = [];
   for (const item of Array.from(dt.items)) {
     if (item.kind !== "file") continue;

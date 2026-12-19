@@ -1,6 +1,7 @@
 /**
  * Acoustic Air-gap send: scan reverse key (camera), then play Envelope ciphertext as tones.
  */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import {
   ACOUSTIC_SIZE_WARN_BYTES,
   compress,
@@ -33,7 +34,8 @@ export default function AcousticSend() {
   const { ref } = useLocalSearchParams<{ ref?: string }>();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
-  const [prepared, setPrepared] = useState<{ sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
+  const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
+  const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export default function AcousticSend() {
       senderLabel: s.profile.label || "Sealed sender",
       profile: 0,
     })
-      .then((p) => setPrepared({ sender: p.sender, sas: p.sas, profile: p.profile }))
+      .then((p) => setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, profile: p.profile }))
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
   }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
@@ -117,16 +119,20 @@ export default function AcousticSend() {
     );
   }
 
-  if (prepared) {
+  if (prepared && rk) {
     return (
       <Screen>
         <Steps current={2} steps={["They show, you film", "You play, they listen"]} />
-        <CheckCode value={prepared.sas} label="Safety code — their screen shows the same" testID="acoustic-sender-sas" />
-        <Notice tone="info">Keep the phones close. Do not read the safety code aloud while the tones play.</Notice>
+        {playing ? (
+          <CheckCode value={prepared.sas} label="Safety code" testID="acoustic-sender-sas" />
+        ) : (
+          <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testID="sender-check" />
+        )}
+        <Notice tone="info">Compare all three groups with the receiver before playing. If any differ, stop. Keep both devices close in a quiet room.</Notice>
         {playing ? (
           <Button title="Stop" tone="ghost" onPress={() => abortRef.current?.abort()} />
         ) : (
-          <Button title="Play tones" testID="acoustic-play" onPress={() => void startPlay()} />
+          <Button title="Codes match · Play tones" testID="acoustic-play" onPress={() => void startPlay()} />
         )}
         {error ? <Notice tone="danger">{error}</Notice> : null}
       </Screen>
@@ -147,6 +153,7 @@ export default function AcousticSend() {
         <>
           <P tone="muted">On their phone: Sealed → Receive over sound. Film the key code it shows.</P>
           <Scanner
+            autoStart={false}
             label="Film their key code"
             onCode={(text) => {
               try {

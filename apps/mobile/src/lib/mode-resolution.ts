@@ -6,10 +6,10 @@
 export type ResolvedSendMode = "direct" | "room" | "airgap" | "broadcast";
 export type OfflineChannel = "optical" | "acoustic";
 
-/** What the sender chose. The one-button path defaults to an open screen stream; the others stay selectable. */
-export const SEND_MODES = ["screen-open", "screen-secure", "sound-open", "sound-secure", "code"] as const;
+/** What the sender chose. Private screen is the default. Open modes require an explicit selection. */
+export const SEND_MODES = ["screen-secure", "screen-open", "sound-secure", "sound-open", "code"] as const;
 export type SendModeChoice = (typeof SEND_MODES)[number];
-export const DEFAULT_SEND_MODE: SendModeChoice = "screen-open";
+export const DEFAULT_SEND_MODE: SendModeChoice = "screen-secure";
 
 export interface SendIntent {
   online: boolean;
@@ -27,7 +27,7 @@ export function resolveSendMode(intent: SendIntent): ResolvedSendMode {
   return intent.allowRoom ? "room" : "direct";
 }
 
-/** Stored choice, or the open screen stream when the value is missing or stale. */
+/** Stored choice, or a private screen stream when the value is missing or stale. */
 export function sendModeChoice(v: unknown): SendModeChoice {
   return (SEND_MODES as readonly string[]).includes(v as string) ? (v as SendModeChoice) : DEFAULT_SEND_MODE;
 }
@@ -52,13 +52,13 @@ export function sendModePath(mode: SendModeChoice): "/send" | "/offline/send" | 
 export function sendModeOptionLabel(mode: SendModeChoice): string {
   switch (mode) {
     case "screen-open":
-      return "Screen";
+      return "Screen · public";
     case "screen-secure":
-      return "Only their phone";
+      return "Screen · private";
     case "sound-open":
-      return "Speaker";
+      return "Speaker · public";
     case "sound-secure":
-      return "Speaker, only their phone";
+      return "Speaker · private";
     case "code":
       return "A code they scan";
   }
@@ -70,7 +70,7 @@ export function sendModeOptionDetail(mode: SendModeChoice): string {
     case "screen-open":
       return "Fastest. Their camera reads this screen. Anyone who can see it can receive the files. No network.";
     case "screen-secure":
-      return "Same screen stream, encrypted to the phone whose key you film. Anyone else filming the screen still cannot open the files.";
+      return "Scan their code and compare both screens. Only that device can open your files.";
     case "sound-open":
       return "Slower than the screen. This phone plays tones, and anyone who can hear them can receive the files.";
     case "sound-secure":
@@ -84,9 +84,9 @@ export function sendModeOptionDetail(mode: SendModeChoice): string {
 export function sendModeHomeDesc(mode: SendModeChoice): string {
   switch (mode) {
     case "screen-open":
-      return "Their camera reads this screen. Fastest, and no network.";
+      return "Public broadcast. Anyone who sees your screen can save these files.";
     case "screen-secure":
-      return "Film their key, then stream through this screen. Only that phone can open it.";
+      return "Scan their code and compare both screens before you send.";
     case "sound-open":
       return "Play the file as tones. Anyone who can hear this phone can receive it.";
     case "sound-secure":

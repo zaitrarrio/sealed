@@ -31,6 +31,8 @@ function originHost(origin: string): { host: string; scheme: "https" | "http" } 
 }
 
 export default ({ config }: ConfigContext): ExpoConfig => {
+  const profile = process.env.EXPO_PUBLIC_SEALED_MANAGED;
+  const managed = profile !== undefined && profile !== "0";
   const webOrigin = (process.env.EXPO_PUBLIC_WEB_ORIGIN || DEFAULT_WEB_ORIGIN).replace(/\/+$/, "");
   const { host, scheme } = originHost(webOrigin);
   const bundleId = process.env.SEALED_IOS_BUNDLE_ID || "to.sealed.app";
@@ -135,7 +137,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     runtimeVersion: { policy: "appVersion" },
     // Wait for a published update before showing the embedded bundle. A 0ms wait
     // opens the old copy immediately and only applies a download on a later cold start.
-    updates: { url: `https://u.expo.dev/${easProjectId}`, fallbackToCacheTimeout: 15000 },
+    updates: managed ? { enabled: false } : { url: `https://u.expo.dev/${easProjectId}`, fallbackToCacheTimeout: 15000 },
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",

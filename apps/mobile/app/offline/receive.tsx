@@ -7,6 +7,7 @@
  * The safety code appears once the first frames are read; files are stored encrypted at rest on completion and
  * kept only after the user confirms the codes matched.
  */
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import { DEFAULT_FEC_LEVEL, PALETTE_MASK_ALL, createReverseKeyOffer, type Tier } from "@sealed/core";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -32,6 +33,11 @@ const STEPS = ["You show, they film", "Switch: they show, you film"] as const;
 const NOOP = () => undefined;
 
 export default function ReceiveOffline() {
+  const [attempt, setAttempt] = useState(0);
+  return <ReceiveAttempt key={attempt} restart={() => setAttempt((n) => n + 1)} />;
+}
+
+function ReceiveAttempt({ restart }: { restart: () => void }) {
   const s = useSession();
   const tier: Tier = tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable());
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
@@ -84,6 +90,7 @@ export default function ReceiveOffline() {
     return (
       <Screen>
         <Title eyebrow="Received offline">{n === 1 ? "Your file is here" : `${n} files are here`}</Title>
+        {error ? <Notice tone="danger">{error}</Notice> : null}
         {signal.busy ? (
           <Row>
             <View style={{ width: 64, height: 48, borderRadius: 8, overflow: "hidden" }}>
@@ -101,12 +108,13 @@ export default function ReceiveOffline() {
             <P tone="subtle">If it does not match, the stream was not from the person in front of you. Delete the files.</P>
             <Row>
               <Button title="It matches — keep" tone="primary" onPress={() => setResult({ ...result, kept: true })} />
-              <Button title="It does not match — delete" tone="danger" onPress={() => void Promise.all(result.files.map((f) => deleteReceived(f.id))).then(() => router.replace("/"))} />
+              <Button title="It does not match — delete" tone="danger" onPress={() => void Promise.all(result.files.map((f) => deleteReceived(f.id))).then(restart).catch((e: unknown) => setError(errorMessage(e)))} />
             </Row>
           </Card>
         ) : (
           <>
             <ReceivedFiles files={result.files} />
+            <Button title="Receive another" tone="primary" onPress={restart} testID="receive-another" />
             <Button title="Done" tone="ghost" onPress={() => router.replace("/")} />
           </>
         )}
@@ -122,9 +130,10 @@ export default function ReceiveOffline() {
       {!capturing ? (
         <View style={{ gap: 16 }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testID="reverse-key-code" /> : <Spinner label="Preparing…" />}
-          <P>They film this with Sealed → Share offline. It carries only this phone's public key; nothing secret.</P>
+          {offer && s.keys ? <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testID="receiver-check" /> : null}
+          <P>Compare all three groups with the sender before they start. If any differ, stop.</P>
           <P tone="subtle">Point the camera at their screen when you switch. A QR stream, a colour grid, or palette frames are read on their own.</P>
-          <Button title="They have it — switch to my camera" tone="primary" disabled={!offer} onPress={() => setCapturing(true)} testID="start-capture" />
+          <Button title="Codes match · Start camera" tone="primary" disabled={!offer} onPress={() => setCapturing(true)} testID="start-capture" />
         </View>
       ) : null}
       {capturing && options ? (
@@ -169,13 +178,12 @@ export default function ReceiveOffline() {
           {update?.files ? <P tone="subtle">{update.files.map((f) => `${f.path} (${formatBytes(f.size)})`).join(", ")}</P> : null}
           {update ? <Progress fraction={update.progress.fraction} label="Received" /> : null}
           <Button
-            title="Back to my key code"
+            title="Stop and show a new code"
             tone="ghost"
             onPress={() => {
               rememberPixelSpeed();
               signal.stop();
-              setCapturing(false);
-              setUpdate(null);
+              restart();
             }}
           />
         </View>

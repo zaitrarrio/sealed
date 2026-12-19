@@ -15,13 +15,15 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as Updates from "expo-updates";
 import { useEffect, useState } from "react";
-import { AppState, View } from "react-native";
+import { AppState, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { InboxArrivalBanner } from "../src/components/inbox-arrival";
 import { applyPublishedUpdate } from "../src/lib/apply-published-update";
 import { attachInbox, refreshInbox } from "../src/lib/inbox";
 import { launchNotificationRoute, listenForPush } from "../src/lib/push";
 import { usePortraitLock } from "../src/lib/screen-orientation";
+import { sweepExportCache } from "../src/lib/received";
+import { MANAGED } from "../src/lib/managed";
 import { session, useSession } from "../src/lib/session";
 import { cryptoReady } from "../src/polyfills";
 import { Notice, P, Screen, Spinner, fonts } from "../src/ui/kit";
@@ -29,6 +31,33 @@ import { Notice, P, Screen, Spinner, fonts } from "../src/ui/kit";
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 export default function RootLayout() {
+  useEffect(() => {
+    try {
+      sweepExportCache();
+    } catch {
+      // The OS may have evicted this cache already. Retry at next cold start.
+    }
+  }, []);
+  return MANAGED ? <RestrictedClient /> : <StandardLayout />;
+}
+
+// Never mount a router, open the session or request permissions on a restricted device.
+function RestrictedClient() {
+  useEffect(() => {
+    void SplashScreen.hideAsync().catch(() => undefined);
+  }, []);
+  return (
+    <View style={{ flex: 1, backgroundColor: "#0d141b", justifyContent: "center", padding: 32, gap: 16 }}>
+      <Text accessibilityRole="header" style={{ color: "#97efce", fontSize: 26, fontWeight: "600" }}>Use Sealed on the web</Text>
+      <Text style={{ color: "#ffffff", fontSize: 17, lineHeight: 25 }}>
+        Your organization requires a managed transfer. Open its Sealed enterprise site on an approved browser.
+        This app cannot send or receive files under this policy.
+      </Text>
+    </View>
+  );
+}
+
+function StandardLayout() {
   const [fontsLoaded, fontError] = useFonts({ DMSans_400Regular, DMSans_700Bold, Fraunces_400Regular, Fraunces_600SemiBold, JetBrainsMono_400Regular, JetBrainsMono_600SemiBold });
   const [crypto, setCrypto] = useState(false);
   const updatesEnabled = !__DEV__ && Updates.isEnabled;

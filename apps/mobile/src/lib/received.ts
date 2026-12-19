@@ -2,9 +2,9 @@
  * Received files at rest (spec §10.2, ADR-0005). Every decrypted file is immediately re-encrypted on its way to
  * disk: a random 256-bit file key seals 1 MiB chunks with AES-256-GCM (nonce = 11-byte counter ∥ last flag, as
  * in the Envelope's STREAM construction), and the file key is stored only as an HPKE wrap to this device's
- * hardware agreement key (wrap context "local"). Opening or exporting a file therefore needs the owner's face,
- * fingerprint or passcode. Export decrypts into a temporary cache file that is deleted after sharing.
+ * agreement key (wrap context "local"). User authentication depends on device key protection. Export decrypts into a temporary cache file that is deleted after sharing.
  */
+import { requireStandardClient } from "./managed";
 import * as Sharing from "expo-sharing";
 import { Directory, File, Paths } from "expo-file-system";
 import {
@@ -148,6 +148,7 @@ export class ReceiveSink implements ExtractSink {
   ) {}
 
   onFileStart(): void {
+    requireStandardClient();
     if (this.discarded) throw new Error("receive cancelled");
     this.writer = new EncryptingWriter();
   }
@@ -215,8 +216,15 @@ export function baseName(path: string): string {
   return path.split("/").pop() || "file";
 }
 
+/** Remove temporary plaintext left by a terminated share sheet on the next cold start. */
+export function sweepExportCache(): void {
+  const exports = new Directory(Paths.cache, "export");
+  if (exports.exists) exports.delete();
+}
+
 /** Decrypts a received file into a temporary cache file (one biometric prompt) and returns its URI. */
 export async function decryptToCache(rec: ReceivedFile, deviceKey: AgreementKey): Promise<File> {
+  requireStandardClient();
   const key = await unwrapKey(rec.wrap, deviceKey, { kind: "local", fileId: fromB64url(rec.id) });
   const outDir = new Directory(Paths.cache, "export", rec.id);
   if (outDir.exists) outDir.delete();

@@ -25,17 +25,20 @@ export function HomePage() {
 
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow={s.profile.label || "Sealed"}>Send a file. It shows up in their inbox.</PageTitle>
+      <PageTitle eyebrow={s.profile.label || "Sealed"}>Send or receive a file.</PageTitle>
       <div className="grid-2">
         <Link to={sendModePath(sendMode)} className="action-tile primary" data-testid="action-share">
           <span className="title">Send</span>
           <span className="desc">{sendModeHomeDesc(sendMode)}</span>
         </Link>
-        <Link to="/inbox" state={{ listen: true }} className="action-tile" data-testid="action-receive">
+        <Link to="/offline/receive" className="action-tile" data-testid="action-receive">
           <span className="title">Receive</span>
-          <span className="desc">{pending > 0 ? `${pending} already waiting. New files show up here.` : "Tap once and point your camera at their screen."}</span>
+          <span className="desc">Show your code to the sender. Compare both screens before streaming.</span>
         </Link>
       </div>
+      <Link to="/inbox" state={{ listen: true }} className="subtle">
+        Receive an open broadcast{pending ? " · " + pending + " waiting" : ""}
+      </Link>
       <Link to="/receive" className="subtle">
         Scan a code instead
       </Link>
@@ -48,6 +51,10 @@ export function HomePage() {
           <strong>Devices</strong>
           <span className="count">{devices} active</span>
         </Link>
+        <a href="/enterprise" className="link-tile">
+          <strong>Enterprise</strong>
+          <span className="count">private vaults</span>
+        </a>
         <Link to="/settings" className="link-tile">
           <strong>Settings</strong>
           <span className="count">security</span>

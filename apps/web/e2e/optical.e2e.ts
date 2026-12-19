@@ -5,6 +5,7 @@
  * browser's non-extractable device key, and saving the exact bytes. Also a Broadcast receive, unsigned.
  */
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
+import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import { SoftwareAgreementKey, airgapSas, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBenchmarkStream, prepareBroadcastStream } from "@sealed/core";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -57,6 +58,7 @@ test("Air-gap receive: reverse key code → Facet stream on the camera → check
   if (rk.kind !== "reverse-key") throw new Error("expected a reverse key code");
   // With the native decoder built, the browser offers grid tier 1 and the sender streams it (ADR-0023).
   expect(rk.tier).toBe(1);
+  await expect(page.getByTestId("receiver-check")).toHaveText(receiverCheck(rk.receiverPublicKey, rk.nonce));
   await expect(page.getByTestId("offer-tier")).toHaveAttribute("data-tier", "1");
 
   const payload = randomBytes(30_000);
@@ -72,6 +74,10 @@ test("Air-gap receive: reverse key code → Facet stream on the camera → check
   await expect(page.getByTestId("airgap-done")).toBeVisible({ timeout: 120_000 });
   const got = await saveDownload(page, "save-0");
   expect(sha256(got)).toBe(sha256(payload));
+  await page.getByTestId("receive-another").click();
+  await expect(page.getByTestId("reverse-key-code")).toBeVisible();
+  await expect(page.getByTestId("reverse-key-code")).not.toHaveAttribute("data-code", code);
+  await expect(page.getByTestId("start-capture")).toBeVisible();
   await context.close();
 });
 
@@ -134,12 +140,15 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
   await page.getByTestId("paste-code").fill(rk);
   await page.getByRole("button", { name: "Use this code" }).click();
   const payload = randomBytes(20_000);
-  // Filming the key code and choosing files is all it takes: encryption and streaming start by themselves.
+  // Local preparation must never release a single frame.
   await page.getByTestId("file-input").setInputFiles({ name: "sent.bin", mimeType: "application/octet-stream", buffer: payload });
+  await expect(page.getByTestId("sender-check")).toHaveText(receiverCheck(rxKey.publicKey, offer.nonce));
+  await expect(page.getByTestId("facet-canvas")).toHaveCount(0);
+  await page.getByTestId("start-stream").click();
   const sas = (await page.getByTestId("airgap-sender-sas").textContent())!.trim();
   expect(sas).toMatch(/^\d{3} \d{3}$/);
 
-  // Install the in-page receiver before the stream starts: it samples the canvas once per animation frame.
+  // Sample the looping stream once per animation frame.
   await page.evaluate(async ({ url, secret, nonce }) => {
     const core = await import(/* @vite-ignore */ url);
     const w = window as unknown as { __rx: { key: unknown; nonce: Uint8Array; done?: Promise<unknown> } };
@@ -196,6 +205,7 @@ test("Torch back-channel: a receiver's torch flashing \"done\" makes the sender 
   await page.getByTestId("paste-code").fill(offer.code);
   await page.getByRole("button", { name: "Use this code" }).click();
   await page.getByTestId("file-input").setInputFiles({ name: "sent.bin", mimeType: "application/octet-stream", buffer: randomBytes(5000) });
+  await page.getByTestId("start-stream").click();
   await expect(page.getByTestId("facet-canvas")).toBeVisible();
   await expect(page.getByTestId("airgap-delivered")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("facet-canvas")).toHaveCount(0);
