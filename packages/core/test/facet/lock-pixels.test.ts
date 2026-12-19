@@ -131,7 +131,7 @@ describe("lock pixels: detection", () => {
   it("finds all four mid anchors on a rendered v2 frame and fits the boundary through them", { timeout: 60_000 }, () => {
     const rng = new Rng(7);
     const envelope = rng.bytes(8 * 1024);
-    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) } });
+    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) }, streamId: rng.bytes(4) });
     const channel = new CameraChannel({ seed: 31, width: 576, height: 576, blurCells: 0.3, maxRotationDeg: 5, dropRate: 0, scale: [0.9, 1.0] });
     let frame = sender.next();
     for (let i = 0; i < 12 && frame.type !== "data"; i++) frame = sender.next();
@@ -157,10 +157,17 @@ describe("lock pixels: detection", () => {
     }
   });
 
-  it("bounds the frame from the mids alone when a corner is occluded, and still decodes", { timeout: 120_000 }, () => {
+  // Stream IDs change the data pixels next to the lock anchors. These three fixtures
+  // each defeated the original pair of binarization windows with camera seed 41.
+  it.each([
+    "5a779395",
+    "9ac97297",
+    "07f2ca1c",
+  ])("bounds the frame from the mids alone when a corner is occluded, and still decodes (%s)", { timeout: 120_000 }, (id) => {
     const rng = new Rng(11);
     const envelope = rng.bytes(4 * 1024);
-    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) } });
+    const streamId = Uint8Array.from(Buffer.from(id, "hex"));
+    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) }, streamId });
     const receiver = new FacetReceiver();
     const channel = new CameraChannel({ seed: 41, width: 576, height: 576, blurCells: 0.3, maxRotationDeg: 3, dropRate: 0, scale: [0.95, 1.0] });
     const sizePx = 580;
@@ -224,7 +231,7 @@ describe("lock pixels: version interop", () => {
   it("a v2 frame does not misdecode under the v1 layout", { timeout: 60_000 }, () => {
     const rng = new Rng(17);
     const envelope = rng.bytes(8 * 1024);
-    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) } });
+    const sender = new FacetSender({ envelope, tier: 1, descriptor: { cek: rng.bytes(32) }, streamId: rng.bytes(4) });
     const channel = new CameraChannel({ seed: 61, width: 576, height: 576, blurCells: 0.3, maxRotationDeg: 5, dropRate: 0, scale: [0.9, 1.0] });
     let frame = sender.next();
     for (let i = 0; i < 12 && frame.type !== "data"; i++) frame = sender.next();

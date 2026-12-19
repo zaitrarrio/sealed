@@ -342,15 +342,27 @@ export class GridDetector {
     // dark under heavy blur; the wider window serves large codes whose cells exceed the small window.
     const minSide = Math.min(W, H);
     const radii = Array.from(new Set(BIN_WINDOW_DIVISORS.map((d) => Math.max(4, Math.round(minSide / d)))));
+    let retryRadius = 0;
     for (const radius of radii) {
       this.binarize(luma, bin, radius, white);
-      const sets = this.scan(luma, bin, white);
-      if (sets.length > 0) return sets;
+      const result = this.scan(luma, bin, white);
+      if (result.sets.length > 0) return result.sets;
+      retryRadius ||= result.retryRadius;
+    }
+    // A missing corner forces a mid-only fit. Nearby payload cells can bias the local
+    // mean enough to hide one mid or create a stronger impostor. Retry once at the
+    // observed anchor scale, keeping the normal scan and all geometry checks intact.
+    if (retryRadius && !radii.includes(retryRadius)) {
+      const previous = this.midClusters;
+      this.binarize(luma, bin, retryRadius, white);
+      const result = this.scan(luma, bin, white);
+      if (result.sets.length > 0) return result.sets;
+      this.midClusters = previous; // Preserve the standard scan for the tag path.
     }
     return [];
   }
 
-  private scan(luma: LumaPlane, bin: Uint8Array, white: number): CornerSet[] {
+  private scan(luma: LumaPlane, bin: Uint8Array, white: number): { sets: CornerSet[]; retryRadius: number } {
     const W = luma.width;
     const H = luma.height;
     const maxUnit = Math.max(W, H) / 80;
@@ -389,7 +401,18 @@ export class GridDetector {
     // Stash the mid clusters for the AprilTag path (Phase 4): a v3 frame has no finder corners, but its
     // mid-edge anchors are still found by this scan and attach to a tag-derived corner set.
     this.midClusters = midClusters.map((c) => ({ x: c.sx / c.w, y: c.sy / c.w, unit: c.su / c.w, w: c.w }));
-    return selectCornerSets(clusters, midClusters);
+    const sets = selectCornerSets(clusters, midClusters);
+    if (sets.length || midClusters.length < 3) return { sets, retryRadius: 0 };
+    // Require three distinct, well-supported corner IDs before spending a third scan.
+    // Use the median cell size from their strongest matches to bound the local window.
+    const strongest = new Map<AnchorId, Cluster>();
+    for (const c of clusters) {
+      if (c.w > (strongest.get(c.id)?.w ?? 2)) strongest.set(c.id, c);
+    }
+    if (strongest.size < 3) return { sets, retryRadius: 0 };
+    const sizes = Array.from(strongest.values(), (c) => c.su / c.w).sort((a, b) => a - b);
+    const unit = sizes[Math.floor(sizes.length / 2)] as number;
+    return { sets, retryRadius: Math.max(4, Math.round(1.5 * unit)) };
   }
 
   /** Image white level: 99.5th percentile of luma (subsampled). */
