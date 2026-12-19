@@ -48,11 +48,11 @@ function makeReceiver(tiers: Tier[] | undefined): FacetReceiver {
  */
 let nativeFactory: Promise<NativeDecoderFactory | null> | null = null;
 let native: NativeGridDecoder | null = null;
-let nativeTiers: number[] = [];
+let nativeSetup: Promise<void> | null = null;
 function loadNative(): Promise<NativeDecoderFactory | null> {
   nativeFactory ??= (async () => {
     try {
-      return await loadNativeDecoder(fetch(nativeWasmUrl));
+      return await loadNativeDecoder(init?.nativeWasm ?? fetch(nativeWasmUrl));
     } catch (e) {
       console.warn("native grid decoder unavailable; using the JavaScript decoder", e);
       post({ type: "note", message: `native grid decoder unavailable (${e instanceof Error ? e.message : String(e)}); using the JavaScript decoder` });
@@ -64,19 +64,28 @@ function loadNative(): Promise<NativeDecoderFactory | null> {
 async function setupNative(tiers: number[] | undefined): Promise<void> {
   native?.dispose();
   native = null;
-  nativeTiers = (tiers ?? [0, 1, 2, 3, 6, 7, 8]).filter((t) => (t >= 1 && t <= 3) || (t >= 6 && t <= 8));
+  const target = receiver;
+  const nativeTiers = (tiers ?? [0, 1, 2, 3, 6, 7, 8]).filter((t) => (t >= 1 && t <= 3) || (t >= 6 && t <= 8));
   if (nativeTiers.length === 0) return;
   const f = await loadNative();
-  if (f) {
-    native = f.create(nativeTiers);
+  if (!f || target !== receiver) return;
+  let decoder: NativeGridDecoder | undefined;
+  try {
+    decoder = f.create(nativeTiers);
     // The demodulator and AprilTag choices reach the native decoder too (see the note on `demod` above):
     // without these calls an "LDA" or v3 run would decode sealed-native and only fall back to LDA/tags in
     // JavaScript, so the Settings choice would be silently ignored on the path doing the real work.
-    native.setDemod(demod);
-    native.setApriltag(apriltag);
-    native.setFec(fecLevel);
+    decoder.setDemod(demod);
+    decoder.setApriltag(apriltag);
+    decoder.setFec(fecLevel);
+    native = decoder;
     receiver.setGridFromImages(false);
     post({ type: "note", message: `native grid decoder ready for tiers ${nativeTiers.join(",")}` });
+  } catch (error) {
+    decoder?.dispose();
+    native = null;
+    receiver.setGridFromImages(true);
+    console.warn("native grid setup failed, using the JavaScript decoder", error);
   }
 }
 let init: WorkerInit | null = null;
@@ -204,6 +213,9 @@ async function pump(): Promise<void> {
   if (busy) return;
   busy = true;
   try {
+    // Only wait for a local instantiation. Unprobed streams may still decode in JavaScript
+    // while fetching the module. Camera frames remain bounded by MAX_QUEUE during startup.
+    if (init?.nativeWasm && nativeSetup) await nativeSetup;
     while (queue.length > 0 && !finished) {
       const item = queue.shift()!;
       let img: ImageData | null = null;
@@ -327,7 +339,7 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
       receiver = makeReceiver(msg.tiers);
       learned = new LearnedTransferReceiver();
       framesSeen = 0;
-      void setupNative(msg.modem === "t5" ? [] : msg.tiers);
+      nativeSetup = setupNative(msg.modem === "t5" ? [] : msg.tiers);
       finished = false;
       manifestFiles = null;
       manifestTried = null;
@@ -343,7 +355,7 @@ self.onmessage = (ev: MessageEvent<ToWorker>) => {
       receiver = makeReceiver(init?.tiers);
       learned = new LearnedTransferReceiver();
       framesSeen = 0;
-      void setupNative(init?.modem === "t5" ? [] : init?.tiers);
+      nativeSetup = setupNative(init?.modem === "t5" ? [] : init?.tiers);
       finished = false;
       manifestFiles = null;
       manifestTried = null;
