@@ -76,6 +76,8 @@ test("Air-gap receive: reverse key code → Facet stream on the camera → check
   // After displaying the receiver QR, starting capture must not depend on downloading Wasm again.
   let refetches = 0;
   await page.route(/sealed_facet[^/]*\.wasm(?:\?.*)?$/, (route) => {
+    // Vite serves a JavaScript module for the ?url import. Only block binary fetches.
+    if (route.request().resourceType() !== "fetch") return route.continue();
     refetches++;
     return route.abort();
   });
