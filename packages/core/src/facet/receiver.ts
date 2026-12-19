@@ -560,9 +560,10 @@ export class FacetReceiver {
   }
 
   /**
-   * The sealed finder path (pre-Phase-4 `tryGrid` body, unchanged): every detected corner set is
-   * processed — the old first-success-wins early-out is gone, so two codes of one stream in the same frame
-   * both decode in this push.
+   * Decode each distinct code in the image. Several candidate sets can describe the same code:
+   * three real corners and a spurious fourth can still read the intact header strip. After the
+   * real set succeeds the alreadyHave shortcut would count that header again without reading data.
+   * Only suppress alternatives after success so a failed fit cannot hide a valid one.
    *
    * Phantom cross-sets (corners borrowed from both codes) can pass the detector's geometry gates and outrank
    * a true set; they are rejected downstream by the header CRC and the loop continues to the next set — the
@@ -573,7 +574,9 @@ export class FacetReceiver {
    */
   private tryFinderSets(image: RgbaImage, luma: LumaPlane, sets: ReturnType<GridDetector["detect"]>): number {
     let decoded = 0;
+    const accepted: CornerSet[] = [];
     for (const set of sets) {
+      if (reusesThreeCorners(set, accepted)) continue;
       for (const n of gridSizesFor(set)) {
         // The grid size identifies the codec version for v1 (112/144) and v2 (120/152); v3 shares the v2
         // sizes, so a v3 frame found here is rejected downstream by the header-nibble filter in
@@ -595,6 +598,8 @@ export class FacetReceiver {
           this.lastPixelsPerCell = Number.isNaN(this.lastPixelsPerCell) ? ppc : Math.max(this.lastPixelsPerCell, ppc);
           this.lastPixelsPerCellList.push(ppc);
           decoded += count;
+          accepted.push(set);
+          break;
         }
       }
     }
@@ -884,6 +889,16 @@ function fractionOf(dec: RaptorQDecoder): number {
 
 function fusionKey(h: FrameHeader): string {
   return `${h.tier}/${h.type}/${h.sbn}/${h.esi}/${Array.from(h.streamId).join(".")}`;
+}
+
+// A candidate can borrow its corners from more than one decoded panel.
+// Reused clusters have identical centers, even when both panels show the same data.
+function reusesThreeCorners(set: CornerSet, accepted: readonly CornerSet[]): boolean {
+  let matches = 0;
+  for (const [i, [x, y]] of set.points.entries()) {
+    if (accepted.some((prior) => prior.points[i]?.[0] === x && prior.points[i]?.[1] === y)) matches++;
+  }
+  return matches >= 3;
 }
 
 function isImage(img: RgbaImage): boolean {
