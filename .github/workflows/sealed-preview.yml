@@ -1,0 +1,44 @@
+name: Sealed preview checks
+
+# Manually repeat for a deployed ref. Also exercise the initial workflow
+# on the V3 branch without scheduling live requests for routine PRs.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/sealed-workspace-v3]
+    paths: [.github/workflows/sealed-preview.yml]
+
+permissions:
+  contents: read
+concurrency:
+  group: sealed-hosted-preview
+  cancel-in-progress: true
+
+jobs:
+  hosted:
+    name: Hosted transfer and signed device cards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      SEALED_E2E_APP_URL: https://sealed-preview.gialabs.sh
+      SEALED_PREVIEW_URL: https://sealed-preview.gialabs.sh
+      EXPECT_REV: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sealed/web exec playwright install --with-deps chromium
+      - name: Confirm the exact hosted revision and preview relay
+        run: pnpm --filter @sealed/web exec node e2e/preview-ready.mjs
+      - name: Exercise receive, pairing, Direct, mailbox, WebRTC, fallback and Room
+        run: pnpm --filter @sealed/web exec playwright test -c e2e/playwright.config.ts sealed.e2e.ts --trace off
+      - name: Exchange, verify and revoke public device cards
+        run: pnpm --filter @sealed/web exec node e2e/card-exchange.mjs
+      - name: Check for deployment changes during the run
+        run: pnpm --filter @sealed/web exec node e2e/preview-ready.mjs --once

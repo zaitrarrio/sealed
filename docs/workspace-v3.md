@@ -24,3 +24,37 @@ Open **Vaults** or **Review**. Create a unique local passphrase of at least 12 c
 Run `pnpm install --frozen-lockfile` and `bash deploy/preview/build.sh` from a clean checkout with Node 22 and the Rust Wasm toolchain. Use the repository’s Wrangler installation with the explicit `deploy/preview/wrangler.jsonc` configuration. It targets only the preview. The connected client uses the existing preview relay. Do not use the production web configuration for this build.
 
 Run the repository CI suites and the preview checks with the same revision. Validate all supported links with fresh and existing profiles. Confirm keyboard access, small-screen layouts, interruption recovery and auto-lock. Do a witnessed field trial with real cameras, microphones and five independently controlled devices before making operational claims. Roll back by restoring the prior compatible preview Worker version and associated assets while preserving its storage and authentication bindings. Leave production unchanged.
+
+## Compatibility register
+
+Keep these links from the original connected client available. The shell changes with the viewport. The same permissions and confirmation steps apply on every screen. The isolated build has its own entry point and permits only its managed workflows.
+
+| Area and owner | Existing destinations | What to verify |
+| --- | --- | --- |
+| Transfer · recipient | `/`, `/receive`, `/welcome` | Receive before onboarding, scan or paste a code, restore with a paper key and resume a pending invitation after passkey setup. |
+| Transfer · sender | `/send`, `/share`, `/c/:transferId` | Keep the selected method and files. Check Direct and Room approvals, decline, replay, stop and revocation. |
+| Optical · both devices | `/offline`, `/offline/send`, `/offline/receive`, `/k` | Start in Receive. Check direction, autofocus, consent, receiver and file codes, cancellation and a fresh QR. |
+| Broadcast · presenter | `/broadcast`, `/broadcast/receive` | Warn about public access, require explicit start and allow the presenter to stop. |
+| Sound · both devices | `/acoustic`, `/acoustic/send`, `/acoustic/receive`, `/acoustic/broadcast`, `/acoustic/broadcast/receive` | Preserve private and open channels separately. Check denied microphone access, interrupted playback and retry. |
+| Contacts · account holder | `/pair`, `/p`, `/contacts`, `/contacts/:fp/send`, `/contacts/:fp/call` | Compare before pairing. Verify names, incoming and outgoing calls, folder send, changed keys and removal. |
+| My devices · account holder | `/devices`, `/devices/add`, `/d` | Check identity, add a browser, cancel enrollment and revoke access. |
+| Inbox · recipient | `/inbox` | Check live and stored delivery, interruption, notifications and refresh. Complete one item without opening another. |
+| Settings · device owner | `/settings`, `/security`, `/lab`, `/calibrate`, `/bench` | Retain the relay, sender preference, passkeys, trusted clients, alerts, reporting, diagnostics and calibration. |
+| Workspace · custodians | `/enterprise`, `/enterprise/vaults` | Preserve local key custody, signed packets and quorum controls. Verify re-lock and links to the selected area. |
+
+For each pilot task record the build, role, device, elapsed time, help, outcome and any residual files on both builds. Do not infer human task times from browser automation. The existing production client remains available for comparison.
+
+## Hosted checks
+
+The **Sealed preview checks** workflow uses no deployment credentials. It targets the fixed preview and creates synthetic identities and test deliveries on its separate relay. It checks the deployed commit and relay before running the Chromium transfer suite and device card exchange, then checks the commit again. Run it for the deployed revision through Actions once the workflow is on the default branch. The initial workflow change also runs on the V3 preview branch. Normal app edits do not start hosted tests.
+
+For a local run from the repository root, use the following commands after installing the locked dependencies and Playwright Chromium.
+
+```sh
+export SEALED_E2E_APP_URL=https://sealed-preview.gialabs.sh
+export SEALED_PREVIEW_URL="$SEALED_E2E_APP_URL"
+export EXPECT_REV="$(git rev-parse HEAD)"
+pnpm --filter @sealed/web exec node e2e/preview-ready.mjs --once
+pnpm --filter @sealed/web exec playwright test -c e2e/playwright.config.ts sealed.e2e.ts --trace off
+pnpm --filter @sealed/web exec node e2e/card-exchange.mjs
+```
