@@ -1,11 +1,12 @@
 import { useState } from "react";
+import { useSealedReader } from "./SealedReader";
 import { comparison, inspect, maxFile, peer, prepare, receive, type Delivery } from "./delivery";
 import { active, canExport, identifier, save, saveJSON, type Commit, type Profile } from "./workspace";
 
-type Props = { profile: Profile; label: (id: string) => string; commit: Commit; devices: () => void };
-export function Transfer({ profile, label, commit, devices }: Props) {
-  const [sending, setSending] = useState(false);
-  const [recipient, setRecipient] = useState("");
+type Props = { profile: Profile; label: (id: string) => string; commit: Commit; devices: () => void; initialRecipient?: string; initialSending?: boolean };
+export function Transfer({ profile, label, commit, devices, initialRecipient, initialSending }: Props) {
+  const [sending, setSending] = useState(!!initialSending);
+  const [recipient, setRecipient] = useState(initialRecipient ?? "");
   const [file, setFile] = useState<File>();
   const [item, setItem] = useState<Delivery>();
   const [confirmed, setConfirmed] = useState(false);
@@ -13,7 +14,9 @@ export function Transfer({ profile, label, commit, devices }: Props) {
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const [code, setCode] = useState("");
-  const peers = active(profile).slice(1);
+  const trusted = active(profile);
+  const reader = useSealedReader(canExport, trusted);
+  const peers = trusted.slice(1);
   const target = peers.find(d => d.id === recipient);
 
   function reset(send: boolean) {
@@ -54,7 +57,7 @@ export function Transfer({ profile, label, commit, devices }: Props) {
       throw new Error("Blocked. Verify both devices, then ask for a fresh package addressed to this device.");
     }
   }
-  async function decide(allow: boolean) {
+  async function decide(allow: boolean, view = false) {
     if (!item) return;
     const used = [...profile.used, item.id];
     if (!allow) {
@@ -72,6 +75,13 @@ export function Transfer({ profile, label, commit, devices }: Props) {
     try {
       await commit({ used }, "receive", item.id);
       inspect(profile, item);
+      if (view && canExport) {
+        reset(false);
+        reader.open(bytes, { deviceId: profile.device.public.id, requestId: item.id, expiresAt: item.expires,
+          requiredIds: [item.packet.sender] });
+        setResult("Verified and opened in Sealed Reader. Ask the sender for a new package to open it again.");
+        return;
+      }
       if (canExport) {
         await commit({ used }, "export", item.id);
         inspect(profile, item);
@@ -81,7 +91,8 @@ export function Transfer({ profile, label, commit, devices }: Props) {
         (canExport ? "Download requested. Protect the clear copy." : "File discarded after verification. Export is disabled."));
     } finally { bytes.fill(0); }
   }
-  return <div className="split">
+  if (reader.view) return reader.view;
+  return <div className="split private-transfer">
     <div className="stage"><div className="focus">
       <div className="eyebrow">{code ? "Compare in person" : "Private delivery"}</div>
       {code ? <code className="big-code">{code}</code> :
@@ -93,8 +104,9 @@ export function Transfer({ profile, label, commit, devices }: Props) {
         "Files stay off the relay. Only the selected key can open the package."}</p>
     </div></div>
     <section className="panel">
-      <div className="row tabs">{[false, true].map(value => <button key={String(value)}
-        className="secondary" disabled={busy} aria-pressed={sending === value} onClick={() => reset(value)}>
+      <div className="eyebrow">Offline packet · Private delivery</div>
+      <div className="row tabs" role="group" aria-label="Direction">{[false, true].map(value => <button key={String(value)}
+        className="secondary" disabled={busy} aria-pressed={sending === value} onClick={() => { if (result || sending !== value) reset(value); }}>
         {value ? "Send" : "Receive"}</button>)}</div>
       {result ? <><h1>Delivery record</h1><p role="status">{result}</p>
         <button onClick={() => reset(false)}>New session</button></> : <>
@@ -103,7 +115,7 @@ export function Transfer({ profile, label, commit, devices }: Props) {
           <p>Start by exchanging public device cards. You’ll need to verify each other before sending or receiving a file.</p>
           <button onClick={devices}>Add a device</button>
         </> : sending ? <>
-          <label>Send to<select value={recipient} onChange={e => { setRecipient(e.target.value); setFile(undefined); setConfirmed(false); }}>
+          <label>Send to<select disabled={busy} value={recipient} onChange={e => { setRecipient(e.target.value); setFile(undefined); setConfirmed(false); }}>
             <option value="">Select a verified device</option>
             {peers.map(d => <option key={d.id} value={d.id}>{label(d.id)} · {d.id.slice(0, 10)}</option>)}
           </select></label>
@@ -114,15 +126,19 @@ export function Transfer({ profile, label, commit, devices }: Props) {
               try { peer(profile, recipient); setFile(e.target.files?.[0]); setError(""); }
               catch { e.target.value = ""; setFile(undefined); setError("Verify the recipient again before selecting a file."); }
             }}/></label>
-            <label className="check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
+            <label className="check"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
               I confirmed the recipient and fingerprint.</label>
             <button disabled={busy || !file || !confirmed} onClick={() => run(send)}>Seal for {label(recipient)}</button>
           </>}
         </> : item ? <>
           <p>Claimed sender · {label(item.packet.sender)}. The signature will be verified before release.</p>
-          <label className="check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
+          <label className="check"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>
             The sender and I see the same code.</label>
           <button disabled={!confirmed || busy} onClick={() => run(() => decide(true))}>{canExport ? "Verify and save" : "Verify and discard"}</button>
+          {canExport && <>
+            <button className="secondary" disabled={!confirmed || busy} onClick={() => run(() => decide(true, true))}>Open in Sealed Reader</button>
+            <small>Reader accepts UTF-8 text up to 256 KiB. This uses the delivery even if the file cannot be displayed.</small>
+          </>}
           <button className="secondary" disabled={busy} onClick={() => run(() => decide(false))}>Decline</button>
         </> : <>
           <p>Choose the encrypted package you received. You can decline it before opening.</p>
@@ -133,7 +149,10 @@ export function Transfer({ profile, label, commit, devices }: Props) {
         </>}
       </>}
       {error && <p role="alert" className="error">{error}</p>}
-      <small>Hybrid v2 · Software keys · {canExport ? "Clear downloads allowed" : "Clear downloads blocked"}</small>
+      <div className="enterprise-policy"><span>Hybrid v2 · Software keys</span><strong>{canExport ? "Clear downloads allowed" : "Clear downloads blocked"}</strong></div>
+      <details><summary>How this packet is protected</summary>
+        <p>P-256 and ML-KEM-1024 protect the key. Sealed checks an ML-DSA-87 signature before releasing the content. Use the approved channel to exchange the signed package within 30 minutes.</p>
+      </details>
     </section>
   </div>;
 }

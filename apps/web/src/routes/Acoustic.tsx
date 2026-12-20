@@ -2,6 +2,7 @@
  * Offline acoustic transfer (ADR-0024): Air-gap and Broadcast over the speaker and microphone.
  * Reverse-key scan still uses the camera for strangers; the file then moves as audible tones.
  */
+import { ReceiverLink } from "./ReceiverLink";
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import {
   ACOUSTIC_SIZE_WARN_BYTES,
@@ -51,8 +52,7 @@ export function AcousticHubPage() {
     <div className="stack-lg">
       <PageTitle eyebrow="Share offline">Send through the speaker</PageTitle>
       <p className="muted">
-        No network is needed. This device plays audible tones; the other listens with its microphone. Sound is slower than the
-        screen — prefer the camera for large files.
+        No network is needed. This device plays audible tones and the other listens with its microphone. Use the camera for larger files.
       </p>
       {files.length > 0 && (
         <p className="subtle">
@@ -71,8 +71,9 @@ export function AcousticHubPage() {
       </div>
       <div className="row">
         <Link to="/acoustic/receive" className="btn">
-          Listen
+          Receive privately
         </Link>
+        <Link to="/acoustic/receive?audience=open" className="btn ghost">Listen for a public broadcast</Link>
         <Link to="/offline" className="btn ghost">
           Use the screen instead
         </Link>
@@ -110,19 +111,22 @@ export function AcousticSendPage() {
   }, [landing, location.pathname]);
 
   useEffect(() => {
+    setPinnedName(null);
     if (!rk) return;
+    let current = true;
     void (async () => {
       for (const c of await listContacts()) {
         const chain = cachedChain(c);
         if (!chain) continue;
         for (const d of chain.devices.values()) {
           if (d.revokedSeq === undefined && ctEqual(compress(d.agreementPublicKey), compress(rk.receiverPublicKey))) {
-            setPinnedName(`${c.displayName} (${d.label})`);
+            if (current) setPinnedName(`${c.displayName} (${d.label})`);
             return;
           }
         }
       }
-    })();
+    })().catch(() => undefined);
+    return () => { current = false; };
   }, [rk]);
 
   useEffect(() => {
@@ -154,8 +158,11 @@ export function AcousticSendPage() {
         signal: ctl.signal,
         onPacket: (n) => setPackets(n),
       });
-      setDone(true);
+      if (!ctl.signal.aborted) setDone(true);
+      else setPrepared(null);
     } catch (e) {
+      // A partially played sender has already advanced. Prepare a fresh stream for a retry.
+      setPrepared(null);
       if ((e as Error).name !== "AbortError") setError(errorMessage(e));
     } finally {
       setPlaying(false);
@@ -183,13 +190,18 @@ export function AcousticSendPage() {
   if (prepared && rk) {
     return (
       <div className="stack-lg">
-        <Steps current={2} steps={["They show, you film", "You play, they listen"]} />
+        <PageTitle eyebrow="Private · Sound">{playing ? "Playing tones" : "Compare receiver codes"}</PageTitle>
+        <Steps current={2} steps={["Scan their QR", "Play tones"]} />
+        <strong>{pinnedName ? "Matched contact" : "Receiver label"} · {pinnedName ?? rk.label}</strong>
+        <p className="muted">{files.length} {files.length === 1 ? "file" : "files"} · {formatBytes(bytes)} · about {formatDuration(eta)}</p>
         {playing ? (
           <CheckCode value={prepared.sas} label="Safety code" testId="acoustic-sender-sas" />
         ) : (
           <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
         )}
-        <Notice tone="info">Compare all three groups with the receiver before playing. If any differ, stop. Keep both devices close in a quiet room.</Notice>
+        <Notice tone="info">
+          {playing ? "Keep both devices close. Compare this file code before saving." : "Compare all three groups before playing. If they match, ask the receiver to start listening."}
+        </Notice>
         {playing ? (
           <p className="muted" data-testid="acoustic-playing">
             Playing… {packets} packets
@@ -199,10 +211,10 @@ export function AcousticSendPage() {
             Codes match · Play tones
           </button>
         )}
-        {playing && (
-          <button type="button" className="btn ghost" onClick={() => abortRef.current?.abort()}>
-            Stop
-          </button>
+        {playing ? (
+          <button type="button" className="btn ghost" onClick={() => abortRef.current?.abort()}>Stop</button>
+        ) : (
+          <button type="button" className="btn ghost" onClick={() => { setRk(null); setPrepared(null); }}>Different receiver</button>
         )}
         {error && <Notice tone="danger">{error}</Notice>}
       </div>
@@ -210,39 +222,48 @@ export function AcousticSendPage() {
   }
 
   return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Share offline · Sound · Secure">Send to one device, through the speaker</PageTitle>
-      <SendModePicker current="sound-secure" />
-      <Steps current={rk ? 2 : 1} steps={["They show, you film", "You play, they listen"]} />
-      {error && <Notice tone="danger">{error}</Notice>}
-      {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
-      {bytes > ACOUSTIC_SIZE_WARN_BYTES && (
-        <Notice tone="info">
-          About {formatBytes(bytes)} over sound takes roughly {formatDuration(eta)}. Prefer{" "}
-          <Link to="/offline/send">the screen</Link> for large files.
-        </Notice>
-      )}
-      {!rk && (
-        <div className="stack">
-          <p className="muted">On their device: Sealed → Receive over sound. Point your camera at the key code it shows.</p>
-          {!cameraAvailable() && <Notice tone="danger">This device has no camera to scan their key code. A pinned contact can skip this step in a later release; for now use the screen path or a device with a camera.</Notice>}
-          <Scanner
-            autoStart={false}
-            label="Film their key code"
-            onCode={(text) => {
-              try {
-                setRk(expectCode(text, "reverse-key", acceptedOrigins()));
-                setError(null);
-                return null;
-              } catch (e) {
-                return friendlyCodeError(e);
-              }
-            }}
-          />
-        </div>
-      )}
-      {rk && files.length > 0 && busy && <Spinner label="Encrypting…" />}
-      {rk && pinnedName && <p className="subtle">Key matches pinned contact {pinnedName}.</p>}
+    <div className="workspace-split handoff tx-send">
+      <section className="workspace-panel">
+        <PageTitle eyebrow="Private · Sound">Send a file</PageTitle>
+        <SendModePicker current="sound-secure" />
+        <FilePicker files={files} onChange={setFiles} disabled={busy} />
+        {bytes > ACOUSTIC_SIZE_WARN_BYTES && (
+          <Notice tone="info">
+            About {formatBytes(bytes)} over sound takes roughly {formatDuration(eta)}. Prefer{" "}
+            <Link to="/offline/send">the screen</Link> for large files.
+          </Notice>
+        )}
+        <Link to="/?direction=send" className="tx-alternative">Other ways to send</Link>
+      </section>
+      <section className="workspace-panel camera-panel">
+        <Steps current={rk ? 2 : 1} steps={["Scan their QR", "Play tones"]} />
+        {error && <>
+          <Notice tone="danger">{error}</Notice>
+          <button type="button" className="btn" onClick={() => setError(null)}>Try again</button>
+        </>}
+        {!rk && (
+          <div className="stack">
+            <p className="muted">Ask the receiver to select Sound, then show their QR. Scan it with this device.</p>
+            {!cameraAvailable() && <Notice tone="danger">Camera unavailable. Paste the receiver link below and check it with them in person.</Notice>}
+            <Scanner
+              autoStart={false}
+              label="Film their key code"
+              onCode={(text) => {
+                try {
+                  setRk(expectCode(text, "reverse-key", acceptedOrigins()));
+                  setError(null);
+                  return null;
+                } catch (e) {
+                  return friendlyCodeError(e);
+                }
+              }}
+            />
+          </div>
+        )}
+        {rk && files.length > 0 && busy && <Spinner label="Encrypting…" />}
+        {rk && <p className="subtle">{pinnedName ? "Matched contact" : "Receiver label"} · {pinnedName ?? rk.label}</p>}
+        {rk && <button type="button" className="btn ghost" disabled={busy} onClick={() => { setRk(null); setError(null); }}>Different receiver</button>}
+      </section>
     </div>
   );
 }
@@ -250,89 +271,110 @@ export function AcousticSendPage() {
 // --------------------------------------------------------------------------------------------- air-gap receive
 
 export function AcousticReceivePage() {
+  const [attempt, setAttempt] = useState(0);
+  const open = new URLSearchParams(useLocation().search).get("audience") === "open";
+  return <SoundAttempt key={String(open) + attempt} open={open} restart={() => setAttempt((n) => n + 1)} />;
+}
+
+function SoundAttempt({ open, restart }: { open: boolean; restart: () => void }) {
   const s = useSession();
-  const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array } | null>(null);
+  const [offer] = useState(() => !open && s.keys ? createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed device", 0) : null);
   const [listening, setListening] = useState(false);
   const [fraction, setFraction] = useState(0);
   const [sas, setSas] = useState<string | null>(null);
   const [files, setFiles] = useState<ReceivedFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const receiverRef = useRef<AcousticReceiver | null>(null);
 
-  useEffect(() => {
-    if (!s.keys || offer) return;
-    setOffer(createReverseKeyOffer(codeOrigin(), s.keys, s.profile.label || "Sealed device", 0));
-  }, [s.keys, s.profile.label, offer]);
-
-  const startListen = useCallback(async () => {
-    if (!s.keys || !offer) return;
-    abortRef.current?.abort();
+  const startListen = async () => {
+    if (!s.keys || (!open && !offer) || listening) return;
+    const keys = s.keys;
     const ctl = new AbortController();
     abortRef.current = ctl;
     const receiver = new AcousticReceiver(0);
-    receiverRef.current = receiver;
     setListening(true);
     setError(null);
-    setFiles(null);
+    setSas(null);
+    setFraction(0);
     try {
       await captureAcousticReceiver(receiver, 0, {
         signal: ctl.signal,
         onProgress: () => {
           setFraction(receiver.progress.fraction);
-          const next = airgapAcousticReceiverSas(receiver, offer.nonce, s.keys!.agreement.publicKey);
-          if (next) setSas(next);
+          const descriptor = receiver.streamDescriptor;
+          if (descriptor && Boolean(descriptor.cek) !== open) {
+            setError(open ? "This is a private transfer. Ask the sender to scan your sound QR first." : "This is a public broadcast. Choose public listening to receive it.");
+            ctl.abort();
+            return;
+          }
+          if (offer) setSas(airgapAcousticReceiverSas(receiver, offer.nonce, keys.agreement.publicKey));
         },
       });
-      const opened = await openAcousticEnvelope(receiver, { device: s.keys });
+      if (ctl.signal.aborted) return;
+      const opened = await openAcousticEnvelope(receiver, { device: keys });
+      if (ctl.signal.aborted) return;
+      if ((opened.mode === "broadcast") !== open) throw new Error("The sound source changed. Start a fresh transfer.");
+      if (offer && !airgapAcousticReceiverSas(receiver, offer.nonce, keys.agreement.publicKey)) {
+        throw new Error("Missing file check. Ask the sender to try again.");
+      }
       setFiles(memoryFiles(opened.files));
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError(errorMessage(e));
+      if (!ctl.signal.aborted) {
+        const reason = e instanceof DOMException ? e.name : "";
+        if (reason === "NotAllowedError") setError("Microphone access is blocked. Allow it in your browser’s site settings, then try again.");
+        else if (reason === "NotFoundError") setError("No microphone was found. Connect one or use the camera instead.");
+        else setError(errorMessage(e));
+      }
     } finally {
       setListening(false);
     }
-  }, [s.keys, offer]);
-
+  };
   useEffect(() => () => abortRef.current?.abort(), []);
 
   if (files) {
     return (
       <div className="stack-lg" data-testid="acoustic-airgap-received">
-        <PageTitle eyebrow="Received">Files arrived over sound</PageTitle>
-        {sas && <CheckCode value={sas} label="Safety code — must match the sender's screen" testId="acoustic-receiver-sas" />}
+        <PageTitle eyebrow={open ? "Public broadcast" : "Private · Sound"}>Files arrived over sound</PageTitle>
+        {sas && <CheckCode value={sas} label="Compare with sender before saving" testId="acoustic-receiver-sas" />}
         <ReceivedFiles files={files} />
+        <button type="button" className="btn primary" onClick={restart} data-testid="sound-receive-another">Receive another</button>
+        <Link to="/" className="btn ghost">Done</Link>
       </div>
     );
   }
 
   return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Receive over sound">Listen</PageTitle>
-      <p className="muted">Tap Listen and the microphone reads an open tone stream. For a transfer only this device can open, show this key code to the sender first — the microphone stays off until you tap Listen.</p>
-      {offer && (
-        <div className="stack" data-testid="acoustic-reverse-key">
-          <QrCode text={offer.code} label="Your key code" />
-          {s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
-          <p className="subtle">They film this with Sealed → Share offline / sound. It carries only this device's public key.</p>
+    <div className={open || listening ? "stack-lg" : "workspace-split receive-offer tx-receive"}>
+      {offer && !listening && (
+        <div className="code-stage" data-testid="acoustic-reverse-key">
+          <QrCode text={offer.code} label="Your sound QR" testId="sound-key-code" />
+          <ReceiverLink code={offer.code} />
         </div>
       )}
-      {sas && <CheckCode value={sas} label="Safety code — must match the sender's screen" testId="acoustic-receiver-sas" />}
-      {listening ? (
-        <>
+      <section className={open || listening ? "stack" : "workspace-panel"}>
+        <PageTitle eyebrow={open ? "Public broadcast · Sound" : "Private · Sound"}>{listening ? "Listening…" : "Receive over sound"}</PageTitle>
+        {!listening && offer && s.keys && <>
+          <Steps current={1} steps={["Show your code", "Listen for tones"]} />
+          <p className="muted">Have the sender select Sound and scan this QR. Compare all three groups before you start the microphone.</p>
+          <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />
+        </>}
+        {open && <Notice>Anyone in hearing range can receive these files. Only use this for a public broadcast.</Notice>}
+        {listening ? <>
           <Progress fraction={fraction} label="Listening…" />
-          <button type="button" className="btn ghost" onClick={() => abortRef.current?.abort()}>
-            Stop
+          {sas && <CheckCode value={sas} label="Compare with the sender" testId="acoustic-receiver-sas" />}
+          <button type="button" className="btn ghost" onClick={restart}>Stop</button>
+        </> : <>
+          {error && <Notice tone="danger">{error}</Notice>}
+          <button type="button" className="btn primary" data-testid="acoustic-listen" disabled={!s.keys || (!open && !offer)} onClick={() => void startListen()}>
+            {open ? "Listen to public tones" : "Codes match · Listen"}
           </button>
-        </>
-      ) : (
-        <button type="button" className="btn primary" data-testid="acoustic-listen" disabled={!offer || !s.keys} onClick={() => void startListen()}>
-          Listen
-        </button>
-      )}
-      {error && <Notice tone="danger">{error}</Notice>}
-      <Link to="/offline/receive" className="btn ghost">
-        Use the camera instead
-      </Link>
+          {!open && <button type="button" className="btn ghost" onClick={restart} data-testid="new-sound-code">Show a new QR</button>}
+          <Link className="tx-alternative" to={open ? "/acoustic/receive" : "/acoustic/receive?audience=open"}>
+            {open ? "Receive a private transfer" : "Listen to a public broadcast"}
+          </Link>
+          <Link to="/offline/receive" className="btn ghost">Use the camera instead</Link>
+        </>}
+      </section>
     </div>
   );
 }
@@ -430,11 +472,11 @@ export function AcousticBroadcastSendPage() {
   );
 }
 
-/** Old route. Listen reads an open tone stream and a stream sealed to this device. */
+/** Preserve the legacy broadcast link without entering a private exchange. */
 export function AcousticBroadcastReceivePage() {
   const navigate = useNavigate();
   useEffect(() => {
-    navigate("/acoustic/receive", { replace: true });
+    navigate("/acoustic/receive?audience=open", { replace: true });
   }, [navigate]);
   return null;
 }

@@ -1,4 +1,6 @@
+import { testInbox } from "./enterprise-inbox.mjs";
 import assert from "node:assert/strict";
+import { testReader } from "./vault-reader.mjs";
 import { readFile } from "node:fs/promises";
 
 const panel = (page) => page.locator(".vault-panel");
@@ -36,7 +38,7 @@ async function approveRemote(page, request, code) {
 export async function testVault(pages) {
   assert.equal(new Set(pages.map((p) => p.context())).size, 5);
   const [owner, second, third, fourth, requester] = pages;
-  const data = Buffer.from("Synthetic release exercise · five independent profiles");
+  const data = Buffer.from("Synthetic release exercise · five independent profiles\n<img src='/never-fetch'>");
   await panel(owner).getByLabel("Vault type").selectOption("circle");
   await panel(owner).getByLabel(/^File to protect/).setInputFiles({
     name: "exercise.txt", mimeType: "text/plain", buffer: data,
@@ -85,6 +87,21 @@ export async function testVault(pages) {
   for (const vote of votes) await receive(owner, vote);
   await button(owner, "Renew access").click();
   await panel(owner).getByText("Revision 3 · Legal hold active").waitFor();
+
+  // A preservation hold survives renewal. It is not a release freeze.
+  const renewed = await download(owner, "Download signed vault");
+  await Promise.all([second, third].map(page => receive(page, renewed)));
+  await panel(owner).getByLabel(/^Purpose/).fill("One-time text viewing");
+  await button(owner, "Sign 30-minute request").click();
+  const viewing = await download(owner, "Download request");
+  const viewingCode = await panel(owner).locator(".vault-review code").innerText();
+  for (const page of [second, third]) {
+    await receive(owner, await approveRemote(page, viewing, viewingCode));
+  }
+  assert.equal(await button(owner, "Open in Sealed Reader").count(), 0);
+  await panel(owner).getByRole("checkbox", { name: /^I verified the requester/ }).check();
+  await button(owner, "Approve request").click();
+  await testReader(owner, data.toString("utf8"));
 }
 
 /** A two-person Data Vault on the default profile may verify but cannot download clear files. */
@@ -99,11 +116,13 @@ export async function testDataVault(owner, peer) {
   await button(owner, "Sign 30-minute request").click();
   const request = await download(owner, "Download request");
   const code = await panel(owner).locator(".vault-review code").innerText();
+  await testInbox(owner, code);
   const response = await approveRemote(peer, request, code);
   await receive(owner, response);
   await panel(owner).getByRole("checkbox", { name: /^I verified the requester/ }).check();
   await button(owner, "Approve request").click();
   await button(owner, "Verify and discard").waitFor();
+  assert.equal(await button(owner, "Open in Sealed Reader").count(), 0);
   assert.equal(await button(owner, "Open and download plaintext").count(), 0);
   const forbidden = [];
   owner.on("download", f => forbidden.push(f.suggestedFilename()));

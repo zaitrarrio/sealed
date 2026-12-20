@@ -1,8 +1,11 @@
+import { FontNotices } from "./components/font-notices";
 /** App shell and routes. */
 import { Suspense, lazy, useEffect, type ReactNode } from "react";
 import { Link, NavLink, Outlet, createBrowserRouter, useLocation, useRouteError } from "react-router";
 import { BrandMark, Spinner } from "./components/ui";
 import { InboxArrivalBanner } from "./components/inbox-arrival";
+import { NavItem } from "./components/workspace-nav";
+import { WorkspaceSignIn, WorkspaceAccountLink } from "./components/workspace-sign-in";
 import { Glyph } from "./components/workspace";
 import { versionLine } from "./lib/config";
 import { attachInbox, refreshInbox, useInbox } from "./lib/inbox";
@@ -64,26 +67,30 @@ function Shell() {
     return () => navigator.serviceWorker.removeEventListener("message", onMsg);
   }, []);
 
-  const pending = inbox.items.length + inbox.live.filter((l) => l.status !== "failed").length;
+  const directory = /^\/(contacts|devices|pair|p|d)(\/|$)/.test(pathname);
+  const isTransfer = pathname === "/" || /^\/(send|share|receive|offline|acoustic|broadcast|c|k)(\/|$)/.test(pathname);
+  const pending = inbox.items.filter(item => item.expires_at * 1000 > Date.now()).length + inbox.live.filter(l => l.status === "failed").length;
 
   return (
     <div className="shell">
       <a href="#main" className="skip-link">
         Skip to content
       </a>
-      <header className="topbar">
+      <header className="topbar workspace-bar">
         <Link to="/" className="brand" aria-label="Sealed home">
           <BrandMark />
           <span>Sealed</span>
         </Link>
-        <nav className="topnav" aria-label="Main">
-          <NavLink to="/" end>Transfer</NavLink>
-          <NavLink to="/inbox">Inbox{pending > 0 && <span className="pending-count">{pending}</span>}</NavLink>
-          <NavLink to="/contacts">Contacts</NavLink>
-          <NavLink to="/devices">Devices</NavLink>
-          <a href="/enterprise/vaults" data-testid="open-vaults">Vaults</a>
+        <nav className="topnav workspace-nav" aria-label="Main">
+          <Link to="/" aria-current={isTransfer ? "page" : undefined}><NavItem name="Transfer"/></Link>
+          <NavLink to="/inbox" aria-label={pending ? "Inbox, " + pending + " pending" : "Inbox"}><NavItem name="Inbox" count={pending}/></NavLink>
+          <Link to="/contacts" aria-current={directory ? "page" : undefined}><NavItem name="Contacts"/></Link>
+          <a href="/enterprise/vaults" data-testid="open-vaults"><NavItem name="Vaults"/></a>
+          <a href="/enterprise/review"><NavItem name="Review"/></a>
         </nav>
-        <div className="toptools">
+        <div className="toptools workspace-tools">
+          <a className="workspace-badge" href="/enterprise" title="Switch to signed file delivery">Local workspace</a>
+          <WorkspaceAccountLink />
           {!s.profile.fingerprint && s.status === "ready" && pathname !== "/welcome" && (
             <Link to="/welcome" className="btn small">Set up</Link>
           )}
@@ -111,9 +118,10 @@ function Shell() {
         <div>
           <Link to="/acoustic">Sound transfer</Link>
           <Link to="/lab">Lab</Link>
+          <a href="/enterprise/inbox">Workspace inbox</a>
           <a href="https://sealed-optics.maximalize.workers.dev/" rel="noreferrer" target="_blank">Optical lab ↗</a>
         </div>
-        <span>{versionLine}</span>
+        <FontNotices /><span>{versionLine}</span>
       </footer>
     </div>
   );
@@ -154,6 +162,7 @@ export const router = createBrowserRouter([
     errorElement: <RouteError />,
     children: [
       { index: true, element: <HomePage /> },
+      { path: "sign-in", element: <WorkspaceSignIn /> },
       { path: "welcome", element: <OnboardingPage /> },
       { path: "send", element: <QuickSendPage /> },
       { path: "share", element: <SharePage /> },

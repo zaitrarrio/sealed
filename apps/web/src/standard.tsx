@@ -4,6 +4,7 @@ import { RouterProvider } from "react-router";
 import { router } from "./App";
 import { sweepOpfs } from "./lib/received";
 import "./styles/app.css";
+import "./styles/workspace.css";
 import { applyTheme } from "./theme";
 
 applyTheme();

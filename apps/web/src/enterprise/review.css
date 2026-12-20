@@ -1,0 +1,86 @@
+.review-workspace {
+  --review-amber: #ffdda2;
+  --review-muted: var(--subtle, #a5b6c8);
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: clamp(1rem,2.2vw,1.5rem);
+  font-size: .94rem;
+}
+.review-workspace .panel {
+  padding: clamp(1rem,2vw,1.55rem);
+  border-radius: 1.18rem;
+  background: #111a22;
+  border-color: var(--line, #22303d);
+  align-content: start;
+  gap: 1rem;
+}
+.review-workspace .review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: clamp(1rem,2.5vw,2rem);
+}
+.review-head > div:first-child { flex: 1 1 24rem; min-width: 0 }
+.review-head h1 { font-size: clamp(1.35rem,2.15vw,1.85rem); letter-spacing: -.025em; margin: .45rem 0 }
+.review-workspace h2 { font-size: 1.14rem; letter-spacing: -.01em }
+.review-workspace button { font-size: .9rem; padding: .65rem 1rem; border-radius: .6rem }
+.review-workspace .row { gap: .55rem }
+.review-meta, .review-title { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem }
+.review-meta, .review-policy dd, .review-title small {
+  font: 500 .78rem/1.45 "Spline Sans Mono", ui-monospace, monospace;
+  color: var(--review-muted);
+}
+.review-badge {
+  display: inline-block; background: #442f0b; color: var(--review-amber);
+  border-radius: 1.25rem; padding: .24rem .6rem; font-size: .78rem;
+}
+.review-badge[data-complete=true] { background: #193b30; color: var(--mint) }
+.review-nav {
+  border: 1px solid var(--line); background: #111a22; border-radius: .9rem;
+  display: flex; gap: .3rem; padding: .28rem; justify-self: start; flex-wrap: wrap;
+}
+.review-nav button { background: transparent; color: var(--review-muted); padding: .5rem 1.05rem }
+.review-nav button[aria-pressed=true] { color: var(--mint); background: #1d2a36 }
+.review-grid { display: grid; grid-template-columns: minmax(0,1.38fr) minmax(0,1fr); gap: inherit }
+.review-title { justify-content: space-between; padding: 1.45rem }
+.review-workspace .review-checks { padding: 0; gap: 0; grid-template-rows: auto repeat(5,1fr) }
+.review-checks button.review-group {
+  display: flex; align-items: center; text-align: start; gap: .7rem; justify-content: space-between;
+  background: transparent; color: inherit; padding: 1rem 1.45rem; border-radius: 0; font-size: .98rem;
+  border: 0; border-top: 1px solid var(--line); min-width: 0;
+}
+.review-group small { font-size: .83rem; font-weight: 400; margin-top: .2rem }
+.review-group .review-badge { flex-shrink: 0 }
+.review-checks button.review-group:is(:hover,:focus-visible) { background: #1a2934 }
+.review-checks .review-group:last-child { border-radius: 0 0 1.15rem 1.15rem }
+.review-policy { display: grid; margin: 0; border: 1px solid var(--line); border-radius: .85rem; background: #16212b }
+.review-policy div { display: flex; gap: .65rem; flex-wrap: wrap; padding: .88rem 1rem; align-items: center; justify-content: space-between }
+.review-policy div + div { border-top: 1px solid var(--line) }
+.review-policy dt { color: var(--review-muted); font-size: .88rem }
+.review-policy dd { margin: 0; font-size: .83rem; color: inherit }
+.review-result { margin: .2rem 0 0 1.1rem; color: var(--review-amber) }
+.review-result[data-complete=true] { color: var(--mint) }
+.review-roles summary, .review-entries summary { color: inherit; min-height: 2.3rem; padding-block: .35rem }
+.review-entries.list { gap: .6rem }
+.review-entries details { padding-block: .35rem }
+.review-scope { display: grid; gap: .3rem }
+.review-workspace small, .review-workspace p { overflow-wrap: anywhere }
+.review-workspace input[type=file] { max-width: 100%; text-overflow: ellipsis }
+.review-workspace .panel:has(.review-roles) { align-self: start }
+@media(max-width: 850px) {
+  .review-grid { grid-template-columns: minmax(0,1fr) }
+  .review-workspace .review-checks { grid-template-rows: none }
+  .review-title, .review-checks button.review-group { padding: 1rem }
+  .review-workspace .review-head { display: grid; grid-template-columns: minmax(0,1fr) }
+  .review-meta { gap: .4rem; font-size: .7rem }
+  .review-head .row button { flex: 1 1 auto; padding-inline: .6rem }
+  .review-workspace .review-head > div:first-child > p { font-size: .87rem }
+}
+@media(max-width: 600px) {
+  .review-nav { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); justify-self: stretch }
+  .review-nav button { padding: .4rem .15rem; font-size: .85rem }
+  .review-checks button.review-group { font-size: .9rem; padding: .85rem 1rem }
+  .review-group small { font-size: .78rem }
+  .review-badge { font-size: .72rem }
+}
