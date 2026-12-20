@@ -25,11 +25,11 @@ function age(at: number) {
 }
 
 export function InboxView<T extends InboxRow>({ description, items, filters, tools, detail, empty, children }: {
-  description: string;
+  description: ReactNode;
   items: T[];
   filters: InboxFilter<T>[];
   tools?: ReactNode;
-  detail: (item: T) => ReactNode;
+  detail: (item: T, follow: () => void) => ReactNode;
   empty: ReactNode;
   children?: ReactNode;
 }) {
@@ -92,7 +92,12 @@ export function InboxView<T extends InboxRow>({ description, items, filters, too
             <h2>{current.title}</h2>
             <p>{current.context}</p>
           </div>
-          {detail(current)}
+          {detail(current, () => {
+            // A stored delivery leaves Needs action as soon as verification starts.
+            // Pin it in All so progress and the permitted save controls stay visible.
+            chooseFilter(0);
+            select(current.key);
+          })}
         </div> : <p role="status">This item is no longer in this view. Select another item.</p>}
       </section>
     </div> : <div className="iq-empty">

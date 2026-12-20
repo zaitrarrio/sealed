@@ -146,10 +146,10 @@ export function HomePage() {
 
         <div className="tx-links">
           {!scanPrimary && <Link to="/receive" data-testid="scan-qr"><Glyph name="scan" />Scan a QR code</Link>}
-          {!sending && <Link to={sendModePath(saved)} data-testid="action-share">
+          {!sending && <Link to={sendModePath(saved)} data-testid="action-share" title="Quick send with your saved method">
             <Glyph name="send" />{saved === "code" ? "Send a code" : "Send · " + sendModeOptionLabel(saved)}
           </Link>}
-          {sending && <Link to="/offline/receive" data-testid="action-receive"><Glyph name="receive" />Receive by screen</Link>}
+          {sending && <Link to="/devices"><Glyph name="pair" />My devices</Link>}
         </div>
 
         <details className="tx-open" key={direction}>

@@ -151,7 +151,7 @@ export function InboxPage() {
     <DirectReceive autoStart={listenNow}/>
   </section>;
 
-  return <InboxView<Delivery> description="Live and stored deliveries to this device." items={rows}
+  return <InboxView<Delivery> description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={rows}
     filters={[
       { label: "Needs action", matches: row => row.needsAction },
       { label: "Stored", matches: row => row.kind === "stored" },
@@ -174,7 +174,7 @@ export function InboxPage() {
       <div className="iq-actions"><Link className="btn primary" to="/offline/receive">Receive a file</Link>
         <Link className="btn" to="/receive">Scan a code</Link></div>
     </>}
-    detail={row => {
+    detail={(row, follow) => {
       if (row.kind === "live") return <LiveDetail live={row.live} files={inbox.liveFiles[row.live.id]}/>;
       const { item, opened: result, expired } = row;
       return <>
@@ -190,7 +190,7 @@ export function InboxPage() {
               label={result?.manifest ? result.manifest.files.length + " files · " + formatBytes(result.total) : "Verifying sender and unwrapping"}/> :
             <>
               {result?.error && <Notice tone="danger">{result.error} If retry fails, ask for a fresh delivery.</Notice>}
-              <div className="iq-actions"><button type="button" className="btn primary" onClick={() => open(item)} data-testid="open-inbox-item">
+              <div className="iq-actions"><button type="button" className="btn primary" onClick={() => { follow(); open(item); }} data-testid="open-inbox-item">
                 {result?.error ? "Retry delivery" : "Verify and open"}
               </button></div>
             </>}

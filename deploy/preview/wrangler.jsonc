@@ -1,0 +1,23 @@
+{
+  "name": "sealed-workspace-preview",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-08-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "sealed-preview.gialabs.sh", "custom_domain": true }],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../../apps/web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/auth/*", "/cards", "/cards/*"]
+  },
+  "vars": {
+    "GIA_CLIENT_ID": "gia_r-55xd3qozXi2yWeYWWfJMai",
+    "SEALED_ORIGIN": "https://sealed-preview.gialabs.sh"
+  },
+  "durable_objects": { "bindings": [{ "name": "CARDS", "class_name": "PublicCard" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PublicCard"] }],
+  "ratelimits": [
+    { "name": "CARD_LIMIT", "namespace_id": "3076", "simple": { "limit": 30, "period": 60 } }
+  ]
+}

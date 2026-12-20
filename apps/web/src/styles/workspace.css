@@ -2,7 +2,7 @@
 @font-face {font-family:"Albert Sans";font-weight:600 700;font-display:swap;src:url("./fonts/albertsans.woff2") format("woff2")}
 @font-face {font-family:Commissioner;font-weight:400 600;font-display:swap;src:url("./fonts/commissioner.woff2") format("woff2")}
 @font-face {font-family:"Spline Sans Mono";font-weight:500;font-display:swap;src:url("./fonts/splinesansmono.woff2") format("woff2")}
-:root {
+html:root {
   --bg:#0b1117;
   --bg-sunken:#0b1117;
   --bg-raised:#111a22;
@@ -27,7 +27,7 @@
   --workspace-inset:0px;
   scroll-padding-block:1rem calc(1rem + var(--workspace-inset));
 }
-body {background:var(--bg); color:var(--text);font-family:var(--font-body); -webkit-text-size-adjust:100%}
+html body {background:var(--bg); color:var(--text);font-family:var(--font-body); -webkit-text-size-adjust:100%}
 .enterprise {--paper:var(--bg-raised)}
 h1,h2,h3,.brand,.workspace-nav,.btn,button {font-family:var(--font-display);letter-spacing:-.02em}
 code,.eyebrow,.fingerprint,.big-code {font-family:var(--font-mono)}
@@ -86,7 +86,7 @@ code,.eyebrow,.fingerprint,.big-code {font-family:var(--font-mono)}
   .workspace-bar,.enterprise > header.workspace-bar {gap:.7rem}
 }
 @media(max-width:960px){
-  :root {--workspace-inset:calc(var(--bar-height) + env(safe-area-inset-bottom));--gutter:1rem}
+  html:root {--workspace-inset:calc(var(--bar-height) + env(safe-area-inset-bottom));--gutter:1rem}
   .enterprise:has(.welcome) {--workspace-inset:0px}
   .workspace-bar .workspace-nav {
     position:fixed;bottom:0;left:0;right:0;z-index:20;
@@ -123,7 +123,7 @@ code,.eyebrow,.fingerprint,.big-code {font-family:var(--font-mono)}
   .workspace-bar .brand svg {width:1.5rem;height:1.5rem}
 }
 @media(max-width:400px) {
-  :root {--gutter:.75rem}
+  html:root {--gutter:.75rem}
   .workspace-bar,.enterprise > header.workspace-bar {gap:.25rem}
   .workspace-bar .workspace-tools .btn.small {padding-inline:.45rem}
   .workspace-bar .brand {font-size:1.05rem}
@@ -133,7 +133,7 @@ code,.eyebrow,.fingerprint,.big-code {font-family:var(--font-mono)}
 }
 @media print {
   .workspace-bar,.enterprise > header.workspace-bar,.enterprise > footer {display:none}
-  :root {--workspace-inset:0px}
+  html:root {--workspace-inset:0px}
 }
 .workspace-tools a.workspace-badge {display:inline-flex;align-items:center;min-height:44px;border-radius:.6rem;text-decoration:none}
 .workspace-tools a.workspace-badge:hover {border-color:var(--mint)}
@@ -142,3 +142,9 @@ footer .font-notices {border:0;min-width:0;padding:0}
 .font-notices summary {cursor:pointer;color:var(--subtle)}
 .font-notices[open] {order:5;flex-basis:100%}
 .font-notices p {white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;margin-block:1.25rem}
+.workspace-bar .workspace-nav {gap:.25rem}
+.shell > .workspace-bar,.enterprise > .workspace-bar {padding:.6rem var(--gutter)}
+@media(max-width:960px) {
+  .workspace-bar .workspace-nav {gap:.15rem}
+  .shell > .workspace-bar,.enterprise > .workspace-bar {padding:.5rem var(--gutter)}
+}

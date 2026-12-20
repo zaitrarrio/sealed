@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { MANAGED } from "../lib/managed";
 import { hash } from "@sealed/core/enterprise/crypto";
 import { InboxFacts, InboxSteps, InboxView } from "../components/InboxView";
 import { custodyTasks, receiptTasks, type Task } from "./inbox-tasks";
@@ -75,7 +76,7 @@ export function Inbox({ profile, label, vault, receipt, transfer, importVault }:
   const tasks = custodyTasks(profile, label, now);
   const imported = profile.log.findLast(({ event }) => event.action === "verify" || event.action === "receive");
   return <InboxView<Task>
-    description="Vault decisions and signed receipts on this device."
+    description={<>Vault decisions and signed receipts on this device. {!MANAGED && <a href="/inbox">Personal deliveries</a>}</>}
     items={[...tasks, ...receipts]}
     filters={[
       { label: "Needs action", matches: t => t.needsAction },

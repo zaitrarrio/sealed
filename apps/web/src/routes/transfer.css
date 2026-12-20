@@ -127,6 +127,7 @@
   padding: .7rem 1rem;
 }
 .tx-facts div + div, .tx-inbox a + a { border-top: 1px solid var(--tx-border) }
+.tx-facts dt { flex-shrink: 0 }
 .tx-facts dd { color: var(--text); margin: 0; text-align: right; font-weight: 600 }
 .tx-facts div:last-child dd { color: var(--mint); font: .84rem var(--font-mono) }
 .tx-actions { display: flex; flex-wrap: wrap; gap: .7rem }
@@ -284,4 +285,15 @@
 @media (max-width: 365px) {
   .tx-actions .btn svg { display: none }
   .tx-home .tx-facts div { min-height: 40px; padding-block: .4rem }
+}
+@media (max-width: 550px) { .tx-receive.workspace-split .workspace-panel { gap: .58rem; padding: .95rem } }
+/* Keep both actions above the navigation on compact phones. */
+@media (max-height: 675px) and (max-width: 550px) {
+  .shell .main[data-route=home] { padding-block: .7rem }
+  .tx-home, .tx-home .tx-options { gap: .6rem }
+  .tx-home .tx-stage { padding-block: .55rem }
+  .tx-home .tx-stage .eyebrow { display:none }
+  .tx-home .tx-facts div { min-height: 32px; padding: .25rem .6rem; gap:.35rem }
+  .tx-home .tx-facts { font-size: .8rem }
+  .tx-home .tx-actions .btn { padding-block:.38rem; min-height:44px }
 }

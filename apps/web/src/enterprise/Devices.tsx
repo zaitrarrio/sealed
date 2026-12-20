@@ -1,7 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { MANAGED } from "../lib/managed";
 import { DirectoryAvatar, Fingerprint } from "../components/directory";
 import { filterFleet, fleet, inventory, type FleetFilter } from "./fleet";
 import { card, checkCard, enroll, identifier, saveJSON, type Card, type Commit, type Profile } from "./workspace";
+
+// Keep the env guard inline so even an accidentally enabled preview flag cannot
+// make the isolated bundler emit the QR, network or camera chunk.
+const Exchange = import.meta.env.VITE_SEALED_CARD_EXCHANGE === "1"
+  && (import.meta.env.VITE_SEALED_MANAGED === undefined || import.meta.env.VITE_SEALED_MANAGED === "0")
+  && !MANAGED
+  ? lazy(() => import("./CardExchange").catch(() => ({
+    default: () => <small>QR exchange unavailable. Use signed card files.</small>,
+  }))) : null;
 
 type Props = { profile: Profile; commit: Commit; onSend?: (id: string) => void };
 const labels = { eligible: "Verified", revoked: "Revoked", expired: "Expired", blocked: "Blocked" };
@@ -44,7 +54,12 @@ export function Devices({ profile, commit, onSend }: Props) {
   function reset() {
     setPending(undefined); setChecked(false); setName(""); setRemove(""); setError("");
   }
-  async function load(file: File, expected?: string) {
+  async function exportCard() {
+    const proof = card(profile.device);
+    await commit({}, "export", own);
+    return proof;
+  }
+  async function load(file: Blob, expected?: string) {
     reset();
     let proof: Card;
     try {
@@ -105,11 +120,12 @@ export function Devices({ profile, commit, onSend }: Props) {
             if (file) void run(() => load(file, expected));
           }}/>
           <button disabled={busy} className="secondary" onClick={() => run(async () => {
-            const proof = card(profile.device);
-            await commit({}, "export", own);
-            saveJSON("sealed-device.json", proof);
+            saveJSON("sealed-device.json", await exportCard());
           })}>Save my card</button>
         </div>
+        {Exchange && !pending && <Suspense fallback={<small>Loading card exchange…</small>}>
+          <Exchange busy={busy} run={run} receive={load} create={exportCard}/>
+        </Suspense>}
         <p>Exchange signed cards. Compare both fingerprints independently.</p>
       </section>
       <section className="dir-card">

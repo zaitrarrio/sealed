@@ -8,6 +8,7 @@
  *   3. Pairing A ↔ B with matching check codes, then a Paired send A → B through the mailbox (B offline),
  *      opened from B's inbox with exact bytes.
  */
+import "./transfer-v3";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";

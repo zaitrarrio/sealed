@@ -117,3 +117,8 @@
   .directory .dir-fingerprint { padding-block: .45rem; }
   .directory .dir-fingerprint code { font-size: .81rem; }
 }
+.directory .dir-exchange { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.directory .dir-exchange :is(.qr-frame, video) { width: min(100%, 18rem); justify-self: center; }
+.directory .dir-exchange .qr-frame { padding: .8rem; background: #fff; border-radius: .6rem; }
+.directory .dir-exchange .qr-frame svg { display: block; width: 100%; }
+.directory .dir-exchange video { max-height: 16rem; object-fit: contain; }
