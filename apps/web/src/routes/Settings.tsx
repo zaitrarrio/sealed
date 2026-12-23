@@ -29,6 +29,11 @@ export function SettingsPage() {
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Settings">This device</PageTitle>
+      <div className="row">
+        <Link className="btn ghost" to="/sign-in">Account</Link>
+        <a className="btn ghost" href="/enterprise">Local workspace</a>
+        <a className="btn ghost" href="/enterprise/inbox">Workspace inbox</a>
+      </div>
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
       <form
         className="stack"
@@ -153,6 +158,8 @@ export function SettingsPage() {
         <Link to="/security" className="btn ghost">
           What the relay can see
         </Link>
+        <Link to="/calibrate" className="btn ghost">Calibrate camera</Link>
+        <Link to="/bench" className="btn ghost">Benchmark</Link>
         <Link to="/lab" className="btn ghost" data-testid="open-lab">
           Lab
         </Link>

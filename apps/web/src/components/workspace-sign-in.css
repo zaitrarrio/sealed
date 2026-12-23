@@ -1,0 +1,43 @@
+.sealed-account {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; position:relative;
+  color:var(--text); min-width:44px; min-height:44px; text-decoration:none;
+  font-size:.85rem; font-weight:600; white-space:nowrap; border-radius:9px;
+}
+.sealed-account:hover { color:var(--mint); background:#16212b; }
+.sealed-account i { width:7px; height:7px; border-radius:50%; background:var(--mint); }
+.sealed-sso {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(16px,2.5vw,32px);
+  width:100%; margin-inline:auto; max-width:1216px; padding-block:4px 24px;
+}
+.sealed-sso .sso-panel {
+  min-width:0; background:#111a22; border:1px solid #22303d; border-radius:16px;
+  padding:clamp(20px,2.4vw,32px); display:flex; flex-direction:column; gap:12px;
+}
+.sealed-sso .eyebrow,.sealed-sso .sso-divider {
+  color:var(--mint); text-transform:uppercase; font:.75rem/1.5 var(--font-mono);
+}
+.sealed-sso h1 { font-size:clamp(1.5rem,2.3vw,2rem); margin:0 0 8px; }
+.sealed-sso p { font-size:.95rem; margin:0 0 8px; overflow-wrap:anywhere; }
+.sealed-sso .subtle { font-size:.85rem; margin:0; }
+.sealed-sso .sso-divider { display:flex; align-items:center; gap:16px; color:var(--text-subtle); margin:14px 0; }
+.sso-divider::before,.sso-divider::after { content:""; flex:1; height:1px; background:#2d3c48; }
+.sealed-sso .sso-explain {
+  display:flex; align-items:center; gap:16px; background:#0b1117; border:1px solid #22303d;
+  padding:clamp(15px,2vw,24px); border-radius:16px; margin-top:8px;
+}
+.sealed-sso .sso-explain svg { flex:none; color:var(--mint); padding:7px; background:#17372c; border-radius:50%; }
+.sealed-sso .sso-facts { display:grid; background:#16212b; border:1px solid #22303d; border-radius:14px; margin:8px 0; }
+.sso-facts div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:16px; font-size:.91rem; }
+.sso-facts div + div { border-top:1px solid #22303d; }
+.sso-facts dd { color:var(--mint); font:.81rem/1.5 var(--font-mono); margin:0; }
+.sealed-sso .sso-user { color:var(--mint); font-weight:650; }
+.sealed-sso .notice { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.sealed-sso .btn { white-space:normal; text-align:center; min-height:46px; }
+@media(max-width:900px) {
+  .sealed-sso { grid-template-columns:minmax(0,1fr); }
+  .sealed-account span { display:none; }
+  .sealed-account i { position:absolute; top:7px; right:6px; }
+}
+@media(max-width:530px) {
+  .sealed-sso .sso-explain { flex-direction:column; align-items:flex-start; }
+}

@@ -3,6 +3,7 @@
  * camera scans it, both show the Air-gap check code, and the sender's screen streams Facet frames that only the
  * receiver's device key can open. Broadcast (open): the sender loops the stream and anyone in view can decode it.
  */
+import { ReceiverLink } from "./ReceiverLink";
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
 import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, TIERS, applyReceiverFeedback, carriesOpenSend, compress, createReverseKeyOffer, ctEqual, cycleSendProtocol, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, resolveSendProtocol, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type SendProtocol, type Tier } from "@sealed/core";
 import { streamLabel } from "../components/fec-select";
@@ -60,7 +61,7 @@ export function OfflineHubPage() {
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Share offline">Send through the screen</PageTitle>
-      <p className="muted">No network is needed on either device. The file streams as colored frames from this screen to the other device's camera.</p>
+      <p className="muted">No network is needed on either device. The file streams as a sequence of frames from this screen to the other device's camera.</p>
       {files.length > 0 && (
         <p className="subtle">
           Using your selection: {files.length} {files.length === 1 ? "file" : "files"} · {formatBytes(totalSize(files))}
@@ -208,12 +209,22 @@ export function SendOfflinePage() {
   }
 
   return (
-    <div className="workspace-split handoff">
+    <div className="workspace-split handoff tx-send">
       <section className="workspace-panel">
         <PageTitle eyebrow="Private · Optical transfer">Send a file</PageTitle>
         <SendModePicker current="screen-secure" />
         {(files.length === 0 || !rk) && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
-        {files.length > 0 && rk && <p className="muted">{files.length} {files.length === 1 ? "file" : "files"} selected · {formatBytes(bytes)}</p>}
+        {files.length > 0 && rk && (
+          <>
+            <p className="muted">{files.length} {files.length === 1 ? "file" : "files"} selected · {formatBytes(bytes)}</p>
+            <ul className="list" aria-label="Files to send">{files.slice(0, 10).map((f) => <li key={f.path}>{f.path}</li>)}</ul>
+            {files.length > 10 && <p className="subtle">and {files.length - 10} more</p>}
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => { setPrepared(null); setRk(null); setError(null); }}>
+              Change files and rescan
+            </button>
+          </>
+        )}
+        <Link to="/?direction=send" className="tx-alternative">Other ways to send</Link>
       </section>
       <section className="workspace-panel camera-panel">
         <Steps current={rk ? 2 : 1} steps={["Scan their code", "Show your screen"]} />
@@ -253,7 +264,8 @@ export function SendOfflinePage() {
         )}
         {rk && (
           <div className="card stack">
-            <strong>Receiver label · {pinnedName ?? rk.label}</strong>
+            <strong>{pinnedName ? "Matched contact" : "Receiver label"} · {pinnedName ?? rk.label}</strong>
+            {!prepared && <button type="button" className="btn ghost" onClick={() => { setRk(null); setPrepared(null); setError(null); }}>Different receiver</button>}
             {prepared?.negotiation.fallback && prepared.negotiation.reason && (
               <Notice>
                 {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
@@ -311,7 +323,10 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
   const [stored, setStored] = useState<StoredDeviceKeys | null>(null);
 
   useEffect(() => {
-    void kvGet<StoredDeviceKeys>("device-keys").then((k) => setStored(k ?? null));
+    void kvGet<StoredDeviceKeys>("device-keys").then((k) => {
+      if (!k) setError("This browser’s key is missing. Reopen Sealed to try again.");
+      setStored(k ?? null);
+    }).catch((e: unknown) => setError(errorMessage(e)));
   }, [s.keys]);
 
   // The tier offered is what this browser can decode: grid tier 1 with the native decoder (ADR-0023), else T0
@@ -335,7 +350,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
     if (!s.keys || capturing) return;
     if (offeredKey.current === "ready") return;
     offeredKey.current = "ready";
-    void makeOffer();
+    void makeOffer().catch((e: unknown) => setError(errorMessage(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.keys, capturing]);
 
@@ -358,9 +373,12 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
 
   if (!capturing) {
     return (
-      <div className="workspace-split receive-offer">
+      <div className="workspace-split receive-offer tx-receive">
         <div className="code-stage">
-          {offer ? <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" /> : <Spinner label="Preparing…" />}
+          {offer ? <>
+            <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" />
+            <ReceiverLink code={offer.code} />
+          </> : !error && <Spinner label="Preparing…" />}
         </div>
         <section className="workspace-panel">
           <PageTitle eyebrow="Private · Optical transfer">Receive a file</PageTitle>
@@ -369,10 +387,13 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
           {offer && s.keys && <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testId="receiver-check" />}
           {error && <Notice tone="danger">{error}</Notice>}
           {offer && <p className="subtle" data-testid="offer-tier" data-tier={offer.tier}>
-            If the codes differ, stop. Otherwise, point your camera at the sender’s screen.
+            If the codes differ, get a new QR. The sender’s screen will flash during transfer.
           </p>}
           <button type="button" className="btn primary block" disabled={!offer || !stored} onClick={() => setCapturing(true)} data-testid="start-capture">
             Codes match · Start camera
+          </button>
+          <button type="button" className="btn ghost" onClick={restart} data-testid="replace-receiver-code">
+            {error ? "Retry with a new QR" : "Show a new QR"}
           </button>
         </section>
       </div>
@@ -417,7 +438,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
               <p className="subtle">If it does not match, stop: you are not receiving from the person in front of you.</p>
             </div>
           )}
-          <button type="button" className="btn ghost" onClick={restart}>
+          <button type="button" className="btn ghost tx-stop" onClick={restart}>
             Stop and show a new code
           </button>
         </div>
@@ -511,7 +532,7 @@ export function BroadcastSendPage() {
         <strong>Anyone who can see this screen can receive these files.</strong>
         <p style={{ margin: 0 }}>The stream loops and is not encrypted to anyone. Cameras across the room, recordings and reflections all work. Use it only for material meant for everyone present.</p>
       </div>
-      <FilePicker files={files} onChange={setFiles} disabled={busy} />
+      <FilePicker files={files} onChange={(next) => { setAcknowledged(false); setFiles(next); }} disabled={busy} />
       <label className="toggle">
         <input type="checkbox" checked={sign} disabled={!s.active} onChange={(e) => setSign(e.target.checked)} />
         <span>

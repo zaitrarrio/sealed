@@ -5,7 +5,9 @@
  */
 import { activeDevices, addDeviceCheckCode, compress, createPairingOffer, ctEqual, toB64url, type ParsedCode } from "@sealed/core";
 import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
+import { DirectoryAvatar, Fingerprint } from "../components/directory";
+import { DirectoryNav, NewDirectory } from "./directory-nav";
 import { PaperKeyCard } from "../components/PaperKeyCard";
 import { QrCode } from "../components/QrCode";
 import { Scanner } from "../components/Scanner";
@@ -19,6 +21,7 @@ export function DevicesPage() {
   const s = useSession();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState("");
   const [paper, setPaper] = useState(false);
   const [poolCount, setPoolCount] = useState<number | null>(null);
 
@@ -28,76 +31,80 @@ export function DevicesPage() {
     if (s.active) void session.prekeyCount().then(setPoolCount, () => undefined);
   }, [s.profile.fingerprint, s.active]);
 
-  if (!s.profile.fingerprint) return <Navigate to="/welcome" replace />;
+  if (!s.profile.fingerprint) return <NewDirectory personal />;
   if (!s.chain || !s.keys) return <Spinner label="Loading devices…" />;
 
   const mine = compress(s.keys.signing.publicKey);
   const devices = [...s.chain.devices.values()].sort((a, b) => a.addedSeq - b.addedSeq);
-  const paperKeys = [...s.chain.paperKeys.values()];
-
-  return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Identity">Devices</PageTitle>
-      <p className="muted">
-        Your identity is the signed list below. Contacts verify every change against what they pinned when you paired. Fingerprint <span className="mono">{s.profile.fingerprint.slice(0, 16)}</span>.
-      </p>
-      {error && <Notice tone="danger">{error}</Notice>}
-      <ul className="list" aria-label="Devices">
-        {devices.map((d) => {
+  const paperKeys = [...s.chain.paperKeys.values()].filter(p => !p.revoked);
+  const activeCount = activeDevices(s.chain).length;
+  return <div className="directory">
+    <DirectoryNav />
+    {error && <Notice tone="danger">{error}</Notice>}
+    <div className="dir-pair">
+      <section className="dir-card">
+        <div className="dir-label">My identity · {s.profile.label}</div>
+        <h2>{activeCount} active {activeCount === 1 ? "device" : "devices"}</h2>
+        <Fingerprint value={s.profile.fingerprint} />
+        <div className="dir-actions">
+          <Link to="/devices/add" className="btn primary" data-testid="add-device">Add a device</Link>
+          <Link to="/pair" className="btn">Show my pairing code</Link>
+        </div>
+      </section>
+      <section className="dir-card">
+        <div className="dir-label">Recovery</div>
+        <h2>Paper keys</h2>
+        <p>{!paperKeys.length ? "No paper key. Without one, losing every device means losing this identity." :
+          paperKeys.length + (paperKeys.length === 1 ? " active paper key." : " active paper keys.")}</p>
+        {!paper && <div className="dir-actions">
+          <button type="button" className="btn" onClick={() => setPaper(true)}>Create a paper key</button>
+        </div>}
+      </section>
+    </div>
+    {paper && <PaperKeyCard onDone={() => setPaper(false)} skipLabel="Cancel" />}
+    <section className="dir-list">
+      <div className="dir-bar">
+        <h2>My devices</h2><small>Contacts check changes against your paired identity.</small>
+      </div>
+      <ul aria-label="Devices">
+        {devices.map(d => {
           const id = toB64url(compress(d.signingPublicKey));
           const self = ctEqual(compress(d.signingPublicKey), mine);
           const revoked = d.revokedSeq !== undefined;
-          return (
-            <li key={id} data-testid="device-row">
-              <div className="grow stack" style={{ gap: 4 }}>
-                <div className="row">
-                  <strong style={revoked ? { textDecoration: "line-through", opacity: 0.6 } : undefined}>{d.label}</strong>
-                  {self && <span className="badge">this browser</span>}
-                  <ProtectionBadge protection={d.protection} />
-                  {revoked && <span className="badge bad">revoked</span>}
-                </div>
-                {self && poolCount !== null && <span className="subtle">{poolCount} one-time prekeys on the relay</span>}
+          return <li className="dir-item" key={id} data-testid="device-row">
+            <DirectoryAvatar name={d.label} warning={revoked} />
+            <div className="dir-info">
+              <div className="dir-actions">
+                <strong>{d.label}</strong>
+                {self && <span className="dir-tag">This browser</span>}
+                {revoked && <span className="dir-tag caution">Revoked</span>}
               </div>
-              {!revoked && !self && (
-                <button
-                  type="button"
-                  className="btn small danger"
-                  disabled={busy !== null}
-                  onClick={() => {
-                    if (!window.confirm(`Revoke ${d.label}? It will stop receiving files immediately. Files already on it stay there.`)) return;
-                    setBusy(id);
-                    setError(null);
-                    revokeOwnDevice(d.signingPublicKey, "revoked by owner")
-                      .catch((e: unknown) => setError(errorMessage(e)))
-                      .finally(() => setBusy(null));
-                  }}
-                >
-                  {busy === id ? "Revoking…" : "Revoke"}
-                </button>
-              )}
-            </li>
-          );
+              <div className="dir-actions">
+                <small>Reported protection</small><ProtectionBadge protection={d.protection} />
+              </div>
+              {self && poolCount !== null && <small>{poolCount} one-time prekeys on the relay</small>}
+              <details><summary>Public signing key</summary><code>{id}</code></details>
+            </div>
+            {!revoked && !self && (confirming === id ? <div className="dir-confirm">
+              <p>Revoke {d.label}? It will stop receiving files. Existing copies stay on the device.</p>
+              <div className="dir-actions">
+                <button type="button" className="btn danger" disabled={busy !== null} onClick={() => {
+                  setBusy(id);
+                  setError(null);
+                  void revokeOwnDevice(d.signingPublicKey, "revoked by owner")
+                    .then(() => setConfirming(""))
+                    .catch((e: unknown) => setError(errorMessage(e)))
+                    .finally(() => setBusy(null));
+                }}>{busy === id ? "Revoking…" : "Confirm revocation"}</button>
+                <button type="button" className="dir-link" disabled={busy !== null} onClick={() => setConfirming("")}>Cancel</button>
+              </div>
+            </div> : <button type="button" className="dir-link dir-danger" disabled={busy !== null}
+              onClick={() => setConfirming(id)}>Revoke</button>)}
+          </li>;
         })}
       </ul>
-      <div className="row">
-        <Link to="/devices/add" className="btn primary" data-testid="add-device">
-          Add a device
-        </Link>
-        <Link to="/pair" className="btn ghost">
-          Show my pairing code
-        </Link>
-      </div>
-      <section className="stack">
-        <h2>Paper keys</h2>
-        <p className="muted">{paperKeys.filter((p) => !p.revoked).length === 0 ? "No paper key. Without one, losing every device means losing this identity." : `${paperKeys.filter((p) => !p.revoked).length} active paper key(s).`}</p>
-        {paper ? <PaperKeyCard onDone={() => setPaper(false)} skipLabel="Cancel" /> : (
-          <button type="button" className="btn" onClick={() => setPaper(true)}>
-            Create a paper key
-          </button>
-        )}
-      </section>
-    </div>
-  );
+    </section>
+  </div>;
 }
 
 /**
@@ -142,7 +149,9 @@ export function AddDevicePage() {
 
   return (
     <div className="stack-lg">
-      <PageTitle eyebrow="Devices">Add a device</PageTitle>
+      <PageTitle eyebrow="My devices">Add a device</PageTitle>
+      <p className="muted">Adding to the identity of {s.profile.label}. Only approve a device you control.</p>
+      <details><summary>Identity fingerprint</summary><span className="mono">{s.profile.fingerprint}</span></details>
       {error && <Notice tone="danger">{error}</Notice>}
       {phase === "scan" && (
         <div className="stack">

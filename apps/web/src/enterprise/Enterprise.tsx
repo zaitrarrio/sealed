@@ -1,6 +1,9 @@
+import { FontNotices } from "../components/font-notices";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BrandMark as Mark } from "../components/brand-mark";
 import { MANAGED } from "../lib/managed";
+import { NavItem } from "../components/workspace-nav";
+import { Inbox, pendingTasks } from "./Inbox";
 import { Devices } from "./Devices";
 import { Review } from "./Review";
 import { Transfer } from "./Transfer";
@@ -9,10 +12,25 @@ import {
   active, build, canExport, exists, identifier, policy, unlock, unsupported, write, type Commit, type Session,
 } from "./workspace";
 
-const pages = ["Transfer", "Vaults", "Devices", "Review"] as const;
+const pages = ["Transfer", "Inbox", "Devices", "Vaults", "Review"] as const;
+type Page = typeof pages[number];
+type Destination = {
+  page: Page;
+  recipient?: string;
+  vault?: { vaultId: string; requestId?: string };
+  sequence?: number;
+  sending?: boolean;
+};
+function landing(): Destination {
+  if (MANAGED) return { page: "Transfer" };
+  const tab = location.pathname.replace(/\/$/, "").split("/")[2];
+  const page = pages.find(p => p.toLowerCase() === tab) ?? "Transfer";
+  return { page, sending: page === "Transfer" && new URLSearchParams(location.search).get("direction") === "send" };
+}
+const first = landing();
 const idle = 5 * 60_000;
 // A route only selects the initial view. It cannot change the managed build policy.
-const enterVaults = !MANAGED && /^\/enterprise\/vaults\/?$/.test(location.pathname);
+const enterVaults = first.page === "Vaults";
 function Welcome({ enter }: { enter: (s: Session) => void }) {
   const [known, setKnown] = useState<boolean>();
   const [error, fail] = useState("");
@@ -35,9 +53,12 @@ function Welcome({ enter }: { enter: (s: Session) => void }) {
   return <div className="split welcome">
     <div className="stage"><div className="focus">
       <div className="orbit"><Mark/></div>
-      <div className="eyebrow">Sealed Enterprise</div>
-      <h2>{enterVaults ? "Share control of a file." : "Decide who can open it."}</h2>
-      <p>{enterVaults ? "Use Data Vault for group approval or Circle Vault when the owner must also approve." :
+      <div className="eyebrow">Sealed Enterprise · {first.page}</div>
+      <h2>{first.page === "Review" ? "Check the evidence." : first.page === "Devices" ? "Verify a device." :
+        first.page === "Inbox" ? "Review requests." : enterVaults ? "Share control of a file." : "Decide who can open it."}</h2>
+      <p>{first.page === "Review" ? "Verify signed receipts, inspect decisions and compare pilot outcomes." :
+        first.page === "Devices" ? "Exchange signed device cards and compare fingerprints in person." :
+        first.page === "Inbox" ? "Check pending decisions and imported receipts on this device." : enterVaults ? "Use Data Vault for group approval or Circle Vault when the owner must also approve." :
         "Send a file to one device or require several people to approve access."}</p>
     </div></div>
     <section className="panel">
@@ -58,7 +79,8 @@ function Welcome({ enter }: { enter: (s: Session) => void }) {
           </>}
           {error && <p role="alert" className="error">{error}</p>}
         </>}
-      <small>Evaluation only · Use synthetic files. Locks after five minutes of inactivity.</small>
+      <div className="enterprise-policy"><span>Workspace access</span><strong>Local passphrase · 5 min lock</strong></div>
+      <small>Evaluation only · Use synthetic files. Account sign-in cannot recover this key.</small>
       {!MANAGED && <a href="/">Back to Sealed</a>}
     </section>
   </div>;
@@ -67,14 +89,20 @@ function Welcome({ enter }: { enter: (s: Session) => void }) {
 export function Enterprise() {
   const [session, display] = useState<Session>();
   const current = useRef<Session | undefined>(undefined);
-  const [page, setPage] = useState<typeof pages[number]>(enterVaults ? "Vaults" : "Transfer");
+  const [destination, setDestination] = useState<Destination>(first);
+  const { page } = destination;
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (session) main.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [page, !!session]);
   const generation = useRef(0);
   const until = useRef(0);
   const updating = useRef(false);
   const [, tick] = useState(0);
   function lock() {
     generation.current++;
-    current.current = undefined; display(undefined); setPage(enterVaults ? "Vaults" : "Transfer");
+    current.current = undefined; display(undefined); setDestination(first);
   }
   useEffect(() => {
     const touch = () => {
@@ -129,32 +157,43 @@ export function Enterprise() {
       expected = saved; current.current = saved; display(saved);
     } finally { updating.current = false; }
   };
-  const navigate = (next: typeof pages[number]) => {
-    if (updating.current) return;
-    if (page !== next) { generation.current++; setPage(next); }
+  const navigate = (next: Page, options: Omit<Destination, "page"> = {}) => {
+    if (updating.current || page === next || generation.current !== epoch) return;
+    generation.current++;
+    setDestination({ page: next, ...options });
   };
+  const pending = profile ? pendingTasks(profile) : 0;
   return <div className="enterprise">
-    <header>
+    <a className="enterprise-skip" href="#main">Skip to content</a>
+    <header className="workspace-bar">
       {MANAGED ? <div className="brand"><Mark/>Sealed</div> :
         <a className="brand" href="/" aria-label="Back to Sealed"><Mark/>Sealed</a>}
       {profile && <>
-        <nav aria-label="Workspace">{pages.map(name =>
+        <nav className="workspace-nav" aria-label="Workspace">{pages.map(name =>
           <button key={name} className="link" aria-current={page === name ? "page" : undefined}
-            onClick={() => navigate(name)}>{name}</button>)}</nav>
-        <button className="secondary" onClick={lock}>Lock</button>
+            onClick={() => navigate(name)}><NavItem name={name} count={name === "Inbox" ? pending : 0}/></button>)}</nav>
+        <div className="workspace-tools">
+          <span className="workspace-badge">{MANAGED ? "Isolated" : "Local"} · Hybrid v2</span>
+          <button className="secondary" onClick={lock}><NavItem name="Lock"/></button>
+        </div>
       </>}
     </header>
-    <main>
+    <main id="main" ref={main} tabIndex={-1}>
       {!profile ? <Welcome enter={enter}/> : <>
         {profile.log.length >= 2000 && <p className="error">Archive your receipts now. At 2,048 events this workspace becomes read-only.</p>}
-        {page === "Devices" && <Devices profile={profile} commit={commit}/>}
-        {page === "Transfer" && <Transfer profile={profile} commit={commit} label={label} devices={() => navigate("Devices")}/>}
-        {page === "Vaults" && <VaultPanel device={profile.device} trusted={trusted} state={profile.vaults} label={label}
+        {page === "Inbox" && <Inbox profile={profile} label={label}
+          vault={(vaultId, requestId) => navigate("Vaults", { vault: { vaultId, requestId } })}
+          receipt={sequence => navigate("Review", { sequence })}
+          transfer={() => navigate("Transfer")} importVault={() => navigate("Vaults")}/>}
+        {page === "Devices" && <Devices profile={profile} commit={commit}
+          onSend={recipient => navigate("Transfer", { recipient, sending: true })}/>}
+        {page === "Transfer" && <Transfer initialRecipient={destination.recipient} initialSending={destination.sending} profile={profile} commit={commit} label={label} devices={() => navigate("Devices")}/>}
+        {page === "Vaults" && <VaultPanel devices={() => navigate("Devices")} initialSelection={destination.vault} device={profile.device} trusted={trusted} state={profile.vaults} label={label}
           canExport={canExport} commit={(vaults, action, id, reason) => commit({ vaults }, action, id, reason)}/>}
-        {page === "Review" && <Review log={profile.log} trusted={trusted} label={label} trials={profile.trials}
+        {page === "Review" && <Review device={profile.device} initialSequence={destination.sequence} log={profile.log} trusted={trusted} label={label} trials={profile.trials}
           build={build} policy={policy} record={trials => commit({ trials }, "trial", identifier())}/>}
       </>}
     </main>
-    <footer>{!MANAGED && <a href="/">Back to transfers</a>}<span>Enterprise pilot · Synthetic data only</span><span>{policy} · {build.slice(0, 10)}</span></footer>
+    <footer>{!MANAGED && <a href="/">Back to transfers</a>}<span>Enterprise pilot · Synthetic data only</span><FontNotices /><span>{policy} · {build.slice(0, 10)}</span></footer>
   </div>;
 }

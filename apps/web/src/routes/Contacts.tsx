@@ -1,12 +1,14 @@
-/** Contacts: pinned identities with presence, notices about device changes, and hard blocks on forks. */
+/** Pinned contacts with presence and notice of changes to verified devices. */
 import { activeDevices } from "@sealed/core";
-import { useEffect, useState } from "react";
-import { Link, Navigate, useLocation } from "react-router";
-import { Notice, PageTitle, Spinner, errorMessage } from "../components/ui";
-import { cachedChain, listContacts, removeContact, saveContact, type ContactRecord } from "../lib/contacts-store";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation } from "react-router";
+import { DirectoryAvatar, Fingerprint } from "../components/directory";
+import { Notice, Spinner, errorMessage } from "../components/ui";
+import { cachedChain, getContact, listContacts, removeContact, saveContact, type ContactRecord } from "../lib/contacts-store";
 import { watchContacts } from "../lib/inbox";
 import { ContactBlocked, refreshContact } from "../lib/paired";
 import { useSession } from "../lib/session";
+import { DirectoryNav, NewDirectory } from "./directory-nav";
 
 export function ContactsPage() {
   const s = useSession();
@@ -15,112 +17,144 @@ export function ContactsPage() {
   const [contacts, setContacts] = useState<ContactRecord[] | null>(null);
   const [online, setOnline] = useState<Map<string, number>>(new Map());
   const [error, setError] = useState<string | null>(null);
-
-  const load = async () => {
-    const list = await listContacts();
-    setContacts(list);
-    void watchContacts();
-    // Refresh chains in the background; forks become persistent blocks.
-    for (const c of list) {
-      if (c.blocked) continue;
-      void refreshContact(c)
-        .then(({ record }) => setContacts((prev) => prev?.map((p) => (p.id === record.id ? record : p)) ?? prev))
-        .catch(async (e: unknown) => {
-          if (e instanceof ContactBlocked) setContacts(await listContacts());
-        });
-    }
-  };
+  const [filter, setFilter] = useState<"all" | "online" | "attention">("all");
+  const [remove, setRemove] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (!s.profile.fingerprint) return;
+    let stale = false;
+    const load = async () => {
+      const list = await listContacts();
+      if (stale) return;
+      setContacts(list);
+      void watchContacts();
+      for (const c of list) {
+        if (c.blocked) continue;
+        void refreshContact(c)
+          .then(({ record }) => {
+            if (!stale) setContacts(prev => prev?.map(p => p.id === record.id ? record : p) ?? prev);
+          })
+          .catch(async (e: unknown) => {
+            if (e instanceof ContactBlocked) {
+              const next = await listContacts();
+              if (!stale) setContacts(next);
+            }
+          });
+      }
+    };
     void load().catch((e: unknown) => setError(errorMessage(e)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.presence]);
+    return () => { stale = true; };
+  }, [s.presence, s.profile.fingerprint]);
 
   useEffect(() => {
-    if (!s.presence) return;
     const p = s.presence;
-    setOnline(new Map(p.online));
-    return p.on((f) => {
+    setOnline(new Map(p?.online));
+    return p?.on((f) => {
       if (f.type === "presence") setOnline(new Map(p.online));
     });
   }, [s.presence]);
 
-  if (!s.profile.fingerprint) return <Navigate to="/welcome" replace />;
+  const rows = useMemo(() => (contacts ?? []).map(c => {
+    const chain = cachedChain(c);
+    const devices = chain ? activeDevices(chain) : [];
+    const blocked = !!c.blocked || !devices.length;
+    return { c, devices, blocked, attention: blocked || !!c.notice, count: online.get(c.id) ?? 0 };
+  }), [contacts, online]);
 
-  return (
-    <div className="stack-lg">
-      <PageTitle eyebrow="Paired">Contacts</PageTitle>
-      {paired && <Notice tone="ok">Paired with {paired}.</Notice>}
-      {error && <Notice tone="danger">{error}</Notice>}
-      <Link to="/pair" className="btn primary" data-testid="pair-new">
-        Pair with someone
-      </Link>
-      {contacts === null ? (
-        <Spinner label="Loading contacts…" />
-      ) : contacts.length === 0 ? (
-        <div className="card sunken">
-          <p className="muted" style={{ margin: 0 }}>
-            No contacts yet. Pair in person once, then send files to each other from anywhere.
-          </p>
+  if (!s.profile.fingerprint) return <NewDirectory />;
+  const present = rows.filter(r => r.count > 0);
+  const attention = rows.filter(r => r.attention);
+  const visible = filter === "all" ? rows : filter === "online" ? present : attention;
+
+  async function update(c: ContactRecord, action: "dismiss" | "remove") {
+    setBusy(true); setError(null);
+    try {
+      if (action === "remove") {
+        await removeContact(c.id);
+        setRemove("");
+        void watchContacts();
+      } else {
+        // Do not restore a stale pin or clear a new warning from a background refresh.
+        const latest = await getContact(c.id);
+        if (latest && latest.notice === c.notice) {
+          const { notice: _n, ...rest } = latest;
+          await saveContact(rest);
+        }
+      }
+      setContacts(await listContacts());
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  return <div className="directory">
+    <DirectoryNav />
+    {paired && <Notice tone="ok">Paired with {paired}.</Notice>}
+    {error && <Notice tone="danger">{error}</Notice>}
+    <div className="dir-pair">
+      <section className="dir-card">
+        <div className="dir-label">This identity · {s.profile.label}</div>
+        <h2>My fingerprint</h2>
+        <Fingerprint value={s.profile.fingerprint} />
+        <div className="dir-actions">
+          <Link to="/pair" className="btn primary" data-testid="pair-new">Pair with someone</Link>
+          <Link to="/devices/add" className="btn">Add my device</Link>
         </div>
-      ) : (
-        <ul className="list" aria-label="Contacts">
-          {contacts.map((c) => {
-            const chain = cachedChain(c);
-            const devices = chain ? activeDevices(chain).length : 0;
-            const on = online.get(c.id) ?? 0;
-            return (
-              <li key={c.id} data-testid="contact-row">
-                <div className="grow stack" style={{ gap: 4 }}>
-                  <div className="row">
-                    <span className={`dot${on > 0 ? " on" : ""}`} aria-hidden="true" />
-                    <strong>{c.displayName}</strong>
-                    <span className="subtle">
-                      {devices} {devices === 1 ? "device" : "devices"}
-                      {on > 0 ? ` · ${on} online` : ""}
-                    </span>
-                  </div>
-                  {c.blocked && <span className="badge bad">Blocked: identity changed unexpectedly</span>}
-                  {c.notice && (
-                    <span className="subtle">
-                      {c.notice}{" "}
-                      <button
-                        type="button"
-                        className="btn small ghost"
-                        onClick={() => {
-                          const { notice: _n, ...rest } = c;
-                          void saveContact(rest).then(load);
-                        }}
-                      >
-                        Dismiss
-                      </button>
-                    </span>
-                  )}
-                  <span className="subtle mono">{c.id.slice(0, 16)}</span>
-                </div>
-                <div className="row">
-                  {c.blocked ? (
-                    <span className="subtle">Pair again in person to unblock.</span>
-                  ) : (
-                    <Link to={`/contacts/${c.id}/send`} className="btn small primary" data-testid="send-to-contact">
-                      Send files
-                    </Link>
-                  )}
-                  <button
-                    type="button"
-                    className="btn small ghost"
-                    onClick={() => {
-                      if (window.confirm(`Remove ${c.displayName}? You will need to pair in person again to send to each other.`)) void removeContact(c.id).then(load);
-                    }}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      </section>
+      <section className="dir-card">
+        <div className="dir-label">People · This browser</div>
+        <h2>{rows.length ? present.length + " of " + rows.length + " online" : "Pair in person"}</h2>
+        <p>Exchange QR codes and compare the digits together. Once paired, you can call or send files without scanning again.</p>
+        {!!attention.length && <button className="dir-link" onClick={() => {
+          setRemove(""); setFilter("attention");
+        }}>Review changes ({attention.length})</button>}
+      </section>
     </div>
-  );
+    <section className="dir-list">
+      <div className="dir-bar">
+        <h2>Paired contacts</h2>
+        <div className="dir-tabs" role="group" aria-label="Filter contacts">
+          {([["all", "All", rows.length], ["online", "Online", present.length], ["attention", "Changes", attention.length]] as const)
+            .map(([key, label, count]) => <button type="button" key={key} aria-pressed={filter === key}
+              onClick={() => { setFilter(key); setRemove(""); }}>{label} ({count})</button>)}
+        </div>
+      </div>
+      {!contacts ? <Spinner label="Loading contacts…" /> : !visible.length ?
+        <p className="dir-empty">{!rows.length ? "No contacts yet. Pair with someone to get started." : "No contacts match this filter."}</p> :
+        <ul aria-label="Contacts">
+          {visible.map(({ c, devices, count, blocked, attention }) => <li className="dir-item" key={c.id} data-testid="contact-row">
+            <DirectoryAvatar name={c.displayName} warning={attention} />
+            <div className="dir-info">
+              <div className="dir-actions">
+                <strong>{c.displayName}</strong>
+                {blocked ? <span className="dir-tag caution">Blocked</span> :
+                  count > 0 && <span className="dir-tag">{count} online</span>}
+              </div>
+              <small>{devices.length} {devices.length === 1 ? "device" : "devices"} · Paired {new Date(c.pairedAt * 1000).toLocaleDateString()}</small>
+              {blocked && <p className="dir-warning">{c.blocked ? "Identity changed unexpectedly. Pair again in person." :
+                "No verified active device. Check their devices before pairing again."}</p>}
+              {c.notice && <div className="dir-warning">{c.notice}{" "}
+                <button type="button" className="dir-link" disabled={busy} onClick={() => update(c, "dismiss")}>Dismiss</button>
+              </div>}
+              <details><summary>Fingerprint &amp; devices</summary>
+                <Fingerprint value={c.id} />
+                {devices.map(d => <small key={d.addedSeq}>{d.label}</small>)}
+              </details>
+            </div>
+            {remove === c.id ? <div className="dir-confirm">
+              <p>Remove {c.displayName} from this browser? You’ll need to pair again in person.</p>
+              <div className="dir-actions">
+                <button type="button" className="btn danger" disabled={busy} onClick={() => update(c, "remove")}>Confirm removal</button>
+                <button type="button" className="dir-link" disabled={busy} onClick={() => setRemove("")}>Cancel</button>
+              </div>
+            </div> : <div className="dir-actions">
+              {blocked ? <Link to="/pair" className="btn">Pair again</Link> : <>
+                <Link to={`/contacts/${c.id}/send`} className="btn" data-testid="send-to-contact">Send files</Link>
+                <Link to={`/contacts/${c.id}/call`} className="dir-link">Call</Link>
+              </>}
+              <button type="button" className="dir-link dir-danger" disabled={busy} onClick={() => setRemove(c.id)}>Remove</button>
+            </div>}
+          </li>)}
+        </ul>}
+    </section>
+  </div>;
 }
