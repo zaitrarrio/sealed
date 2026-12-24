@@ -126,7 +126,7 @@ Sealed can share files the user keeps in Google Drive and similar services. The 
 - **Users who skip the check code.** The check code is the defence against key substitution. Sealed makes it prominent, but cannot force attention.
 - **Open broadcasts.** Broadcast mode is readable by anyone in view by design.
 - **Metadata entirely.** The relay sees that a transfer occurred, its approximate size and time, and the accounts or device keys involved. Sealed minimizes, buckets and expires this data, but does not eliminate it.
-- **Future quantum computers.** P-256 key wraps on stored ciphertext could in principle be broken by a large quantum computer. Short retention limits exposure, and the format carries algorithm identifiers so a hybrid post-quantum scheme can be added without a format change.
+- **Future quantum computers.** New private Signal files use a hybrid P-256 + ML-KEM-1024 wrap with mandatory ML-DSA-87 signatures. Classical v1 wraps remain only so older deliveries can still be opened. Calls stay classical. Broadcast stays public. A future break of either half of the hybrid suite is still a risk; the two halves are independent.
 
 ## 5.2 Abuse
 
@@ -174,7 +174,7 @@ End-to-end encrypted file hosting can be abused; Mozilla shut down Firefox Send 
 3. **Public launch** with Room mode, Google Drive sources, a public bug bounty and a completed penetration test.
 4. **Teams** (administration, policies, single sign-on) and **Air-gap and Broadcast** beta.
 5. **Government readiness:** self-hosted relay, FIPS-validated cryptographic module build, and pilots with regulated users.
-6. **Post-quantum hybrid key encapsulation** and group sharing built on Messaging Layer Security (RFC 9420).
+6. **Signal:** hybrid post-quantum protection for new private files, mixed-site ciphertext recovery, and independent vault quorums. Legacy classical reads remain separate. Group sharing on Messaging Layer Security (RFC 9420) stays a later step.
 
 # 10. Conclusion
 

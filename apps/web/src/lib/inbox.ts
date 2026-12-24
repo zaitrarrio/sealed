@@ -70,7 +70,22 @@ async function loadMailbox(): Promise<void> {
   if (!s.active) return;
   set({ loading: true });
   try {
-    const { items } = await s.client.mailbox();
+    const [{ items: classical }, hybrid] = await Promise.all([
+      s.client.mailbox(),
+      s.client.hybridMailbox().catch(() => ({ items: [] as { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] })) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
+    ]);
+    const items = [
+      ...classical,
+      ...hybrid.items.map((h) => ({
+        transfer_id: h.transfer_id,
+        sender_fp: h.sender_fp,
+        sender_device: h.device,
+        prekey_id: h.prekey_id,
+        wrap: h.wrap,
+        created_at: Math.floor(Date.now() / 1000),
+        expires_at: h.expires_at,
+      })),
+    ];
     const fresh: InboxArrival[] = [];
     if (knownStored === null) {
       knownStored = new Set(items.map((item) => item.transfer_id));

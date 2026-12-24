@@ -103,7 +103,7 @@ async function main() {
           TRANSFER: { className: "TransferDO", useSQLite: true },
           IDENTITY: { className: "IdentityDO", useSQLite: true },
         },
-        r2Buckets: { BUCKET: "sealed-transfers" },
+        r2Buckets: { BUCKET: "sealed-transfers", BUCKET_B: "sealed-transfers-b", BUCKET_D: "sealed-transfers-device" },
         d1Databases: { DB: "sealed-meta" },
         cronTriggers: ["17 * * * *"],
       },

@@ -8,7 +8,8 @@
  * chosen before or after filming the key code.
  */
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, TIERS, compress, ctEqual, describeQrStream, isTier, prepareAirgapStream, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, TIERS, compress, ctEqual, describeQrStream, isTier, mergeHybridOfferFrames, parseCode, prepareAirgapStream, symbolSizeFor, type FacetSender, type FrameSender, type HybridOfferFrame, type OpticalNegotiation, type ParsedCode } from "@sealed/core";
+import type { PublicDevice } from "@sealed/core/enterprise/crypto";
 import { streamLabel } from "../../src/components/fec-field";
 import { useAppActive } from "../../src/lib/app-state";
 import { router, useIsFocused, useLocalSearchParams } from "expo-router";
@@ -55,6 +56,8 @@ export default function SendOffline() {
   const { ref } = useLocalSearchParams<{ ref?: string }>();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<PublicDevice | null>(null);
+  const offerFrames = useRef<HybridOfferFrame[]>([]);
   const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
   const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   // A new file selection or key invalidates the release, even on a resumed screen.
@@ -76,7 +79,13 @@ export default function SendOffline() {
     const text = takeCode(ref);
     if (!text) return;
     try {
-      setRk(expectCode(text, "reverse-key", acceptedOrigins()));
+      const parsed = parseCode(text, acceptedOrigins());
+      if (parsed.kind === "reverse-key") setRk(parsed);
+      else if (parsed.kind === "hybrid-offer") {
+        const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+        offerFrames.current = next.frames;
+        if (next.device) setHybridRecipient(next.device);
+      } else throw new Error("Expected an offline key code or a post-quantum offer.");
     } catch (e) {
       setError(friendlyCodeError(e));
     }
@@ -106,27 +115,52 @@ export default function SendOffline() {
   const onDelivered = useCallback(() => setReleased(null), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
+  useEffect(() => {
+    if (!released || !rk) return;
+    let stop = false;
+    const timer = setInterval(() => {
+      void import("../../src/lib/assisted-optical").then(async ({ assistStreamId, assistedOpticalEnabled, readAssistedPace }) => {
+        if (stop || !(await assistedOpticalEnabled())) return;
+        const msg = await readAssistedPace(assistStreamId(rk.nonce)).catch(() => null);
+        if (!msg) return;
+        if (msg.kind === "complete") live.onMessage("done");
+        else if (msg.kind === "pace" && msg.window > 8) live.onMessage("slower");
+        else if (msg.kind === "pace") live.onMessage("faster");
+      });
+    }, 1000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [released, rk, live]);
+
   // Prepare locally. Never mount the stream until the sender confirms this exact receiver and file selection.
   // Everyday sends use QR at the default rate, FEC-1, and no palette or AprilTag experiment.
   useEffect(() => {
-    if (!rk || files.length === 0 || busy || error || prepared) return;
+    if (!rk || !hybridRecipient || files.length === 0 || busy || error || prepared) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapStream({
-      files: toEnvelopeInputs(files),
-      reverseKey: rk,
-      ...(signedBy ? { senderKeys: signedBy } : {}),
-      senderLabel: s.profile.label || "Sealed sender",
-      qr: qrStream,
-      apriltag: false,
-      fecLevel: DEFAULT_FEC_LEVEL,
-    })
+    void (async () => {
+      const { requireHybridWrites } = await import("../../src/lib/hybrid-writes");
+      requireHybridWrites();
+      const hybridSender = await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice();
+      return prepareAirgapStream({
+        files: toEnvelopeInputs(files),
+        reverseKey: rk,
+        ...(signedBy ? { senderKeys: signedBy } : {}),
+        senderLabel: s.profile.label || "Sealed sender",
+        qr: qrStream,
+        apriltag: false,
+        fecLevel: DEFAULT_FEC_LEVEL,
+        hybrid: { sender: hybridSender, recipient: hybridRecipient },
+      });
+    })()
       .then((p) => {
         setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, negotiation: p.negotiation });
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
+  }, [rk, hybridRecipient, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
 
   const bytes = totalSize(files);
   const step = !rk ? 1 : 2;
@@ -191,6 +225,30 @@ export default function SendOffline() {
       ) : (
         <Card>
           <B>{`Receiver label · ${pinnedName ?? rk.label}`}</B>
+          {!hybridRecipient ? (
+            <>
+              <P>Keep filming the cycling post-quantum offer until every frame is read.</P>
+              <Scanner
+                autoStart={false}
+                label="Film their post-quantum offer"
+                onCode={(text) => {
+                  try {
+                    const parsed = expectCode(text, "hybrid-offer", acceptedOrigins());
+                    const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+                    offerFrames.current = next.frames;
+                    if (next.device) {
+                      setHybridRecipient(next.device);
+                      setError(null);
+                      return null;
+                    }
+                    return `Read ${next.frames.length} of ${parsed.frame.total} post-quantum frames`;
+                  } catch (e) {
+                    return friendlyCodeError(e);
+                  }
+                }}
+              />
+            </>
+          ) : null}
           {prepared?.negotiation.fallback && prepared.negotiation.reason ? (
             <Notice>{`${prepared.negotiation.reason}. Showing ${streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.`}</Notice>
           ) : null}

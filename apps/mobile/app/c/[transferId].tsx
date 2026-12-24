@@ -84,7 +84,8 @@ export default function Claim() {
       let handle: ClaimHandle;
       try {
         const attestation = await claimAttestation(sha256(concat(claimSecret, keys.agreement.publicKey)));
-        handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label, ...(attestation ? { attestation } : {}) });
+        const hybridDevice = (await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice()).public;
+        handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label, hybridDevice, ...(attestation ? { attestation } : {}) });
       } catch (e) {
         setPhase({ name: "ended", ...claimError(e) });
         return;
@@ -109,11 +110,13 @@ export default function Claim() {
       const sink = new ReceiveSink(keys.agreement);
       sinkRef.current = sink;
       try {
+        const hybridRecipient = await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice();
         const m = await downloadTransfer({
           client,
           transferId: handle.transferId,
           auth: { claimToken: handle.claimToken, claimId: handle.claimId },
           device: keys,
+          hybridRecipient,
           sink,
           signal,
           onManifest: (mm) => {
@@ -127,6 +130,7 @@ export default function Claim() {
           onProgress: (p) => setPhase({ name: "downloading", handle, manifest, done: p.bytesDone, total: p.totalBytes }),
         });
         finished.current = true;
+        void import("../../src/lib/receipts-store").then(({ appendReceipt }) => appendReceipt("open", handle.transferId)).catch(() => undefined);
         const sender = await senderView.catch(() => null);
         setPhase({ name: "done", handle, manifest: m, files: [...sink.files], sender });
       } catch (e) {

@@ -38,8 +38,34 @@ const fail = (msg) => {
 
 log(`starting (node ${process.version}, platform ${process.platform})`);
 
+if (process.platform === "linux") {
+  log("Android builder — compiling libsealed_facet.so");
+  const repoRootLinux = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const buildScriptLinux = resolve(repoRootLinux, "tools", "build-facet-native.sh");
+  if (!existsSync(buildScriptLinux)) fail(`build script not found at ${buildScriptLinux}`);
+  const homeLinux = process.env.HOME ?? homedir();
+  const cargoBinLinux = resolve(homeLinux, ".cargo", "bin");
+  const envLinux = { ...process.env, PATH: `${cargoBinLinux}:${process.env.PATH ?? ""}` };
+  const runLinux = (cmd, args) => {
+    log(`$ ${cmd} ${args.join(" ")}`);
+    const result = spawnSync(cmd, args, { stdio: "inherit", env: envLinux });
+    if (result.error) fail(`failed to spawn ${cmd}: ${result.error.message}`);
+    if (result.status !== 0) fail(`${cmd} exited with code ${result.status}`);
+  };
+  const checkLinux = (cmd, args) => spawnSync(cmd, args, { stdio: "ignore", env: envLinux }).status === 0;
+  if (!checkLinux("cargo", ["--version"]) || !checkLinux("rustup", ["--version"])) {
+    runLinux("sh", ["-c", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"]);
+  }
+  if (!checkLinux("cargo-ndk", ["--version"])) runLinux("cargo", ["install", "cargo-ndk", "--locked"]);
+  runLinux("bash", [buildScriptLinux, "android"]);
+  const so = resolve(repoRootLinux, "apps/mobile/modules/sealed-facet/android/src/main/jniLibs/arm64-v8a/libsealed_facet.so");
+  if (!existsSync(so)) fail(`Android Facet library missing at ${so}`);
+  log("built Android Facet decoder");
+  process.exit(0);
+}
+
 if (process.platform !== "darwin") {
-  log(`skipping — platform is ${process.platform}, not macOS (iOS-only step)`);
+  log(`skipping — platform is ${process.platform}, not macOS or Linux`);
   process.exit(0);
 }
 

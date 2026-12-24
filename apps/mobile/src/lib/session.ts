@@ -120,6 +120,9 @@ class Session {
     }
     this.set({ client, presence, active });
     if (active) this.scheduleMaintenance();
+    if (active && profile.fingerprint) {
+      void import("./hybrid-store").then(({ publishHybridIdentity }) => publishHybridIdentity(client, profile.fingerprint!)).catch(() => undefined);
+    }
   }
 
   // ------------------------------------------------------------ profile and settings

@@ -3,7 +3,9 @@
 Show a code. Hand over a file. End-to-end encrypted file transfer between people in the same room, between
 paired contacts anywhere, and — with no network at all — through a screen and a camera.
 
-**Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for hybrid post-quantum file delivery, Data Vault, Circle Vault and signed receipts. Use synthetic files. The standard modes below are excluded from managed delivery.
+**Signal** · New private files use hybrid post-quantum wraps. A recipient can recover ciphertext after a storage site goes offline, see whose approval is still needed, and verify a signed receipt after opening it. Storage recovery and custodian approval are shown as separate counts.
+
+**Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for the managed workspace. Use synthetic files. The standard modes below are excluded from managed delivery.
 
 | Mode | What it is for |
 | --- | --- |

@@ -1,5 +1,5 @@
 /** Presentational building blocks shared by every screen, styled from @sealed/tokens. */
-import { HARDWARE_PROTECTIONS, type KeyProtection } from "@sealed/core";
+import { HARDWARE_PROTECTIONS, SIGNAL_FAILURE_TEXT, type KeyProtection } from "@sealed/core";
 import { color, radius, size, space } from "@sealed/tokens";
 import { useState, type ReactNode } from "react";
 import {
@@ -307,8 +307,8 @@ function DisclosureImpl({ title, children, initiallyOpen }: { title: string; chi
 }
 
 export function errorMessage(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  return String(e);
+  const message = e instanceof Error ? e.message : String(e);
+  return SIGNAL_FAILURE_TEXT[message as keyof typeof SIGNAL_FAILURE_TEXT] ?? message;
 }
 
 export const styles = StyleSheet.create({

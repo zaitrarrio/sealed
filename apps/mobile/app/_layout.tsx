@@ -149,6 +149,7 @@ function StandardLayout() {
           <Stack.Screen name="p" options={{ title: "Pair" }} />
           <Stack.Screen name="d" options={{ title: "Add a device" }} />
           <Stack.Screen name="k" options={{ title: "Share offline" }} />
+          <Stack.Screen name="h" options={{ title: "Share offline" }} />
           <Stack.Screen name="contacts/index" options={{ title: "Contacts" }} />
           <Stack.Screen name="contacts/[fp]" options={{ title: "Send" }} />
           <Stack.Screen name="inbox" options={{ title: "Inbox" }} />
@@ -165,6 +166,10 @@ function StandardLayout() {
           <Stack.Screen name="bench" options={{ title: "Lab" }} />
           <Stack.Screen name="security" options={{ title: "Security" }} />
           <Stack.Screen name="unknown-code" options={{ title: "Sealed" }} />
+          <Stack.Screen name="vaults" options={{ title: "Vaults" }} />
+          <Stack.Screen name="review" options={{ title: "Review" }} />
+          <Stack.Screen name="invite" options={{ title: "Invite" }} />
+          <Stack.Screen name="i/[invitationId]" options={{ title: "Invitation" }} />
         </Stack>
         <InboxArrivalBanner />
         </View>

@@ -7,11 +7,15 @@ import {
   compress,
   ctEqual,
   estimateAcousticSeconds,
+  mergeHybridOfferFrames,
+  parseCode,
   prepareAirgapAcousticStream,
   type AcousticProfileId,
   type AcousticSender,
+  type HybridOfferFrame,
   type ParsedCode,
 } from "@sealed/core";
+import type { PublicDevice } from "@sealed/core/enterprise/crypto";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FilePicker } from "../../src/components/FilePicker";
@@ -34,6 +38,8 @@ export default function AcousticSend() {
   const { ref } = useLocalSearchParams<{ ref?: string }>();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<PublicDevice | null>(null);
+  const offerFrames = useRef<HybridOfferFrame[]>([]);
   const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
   const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   const [playing, setPlaying] = useState(false);
@@ -50,7 +56,13 @@ export default function AcousticSend() {
     const text = takeCode(ref);
     if (!text) return;
     try {
-      setRk(expectCode(text, "reverse-key", acceptedOrigins()));
+      const parsed = parseCode(text, acceptedOrigins());
+      if (parsed.kind === "reverse-key") setRk(parsed);
+      else if (parsed.kind === "hybrid-offer") {
+        const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+        offerFrames.current = next.frames;
+        if (next.device) setHybridRecipient(next.device);
+      } else throw new Error("Expected a sound key code or a post-quantum offer.");
     } catch (e) {
       setError(friendlyCodeError(e));
     }
@@ -73,20 +85,26 @@ export default function AcousticSend() {
   }, [rk]);
 
   useEffect(() => {
-    if (!rk || files.length === 0 || prepared || busy || error) return;
+    if (!rk || !hybridRecipient || files.length === 0 || prepared || busy || error) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapAcousticStream({
-      files: toEnvelopeInputs(files),
-      reverseKey: rk,
-      ...(signedBy ? { senderKeys: signedBy } : {}),
-      senderLabel: s.profile.label || "Sealed sender",
-      profile: 0,
-    })
+    void (async () => {
+      const { requireHybridWrites } = await import("../../src/lib/hybrid-writes");
+      requireHybridWrites();
+      const hybridSender = await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice();
+      return prepareAirgapAcousticStream({
+        files: toEnvelopeInputs(files),
+        reverseKey: rk,
+        ...(signedBy ? { senderKeys: signedBy } : {}),
+        senderLabel: s.profile.label || "Sealed sender",
+        profile: 0,
+        hybrid: { sender: hybridSender, recipient: hybridRecipient },
+      });
+    })()
       .then((p) => setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, profile: p.profile }))
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
+  }, [rk, hybridRecipient, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
 
   const startPlay = useCallback(async () => {
     if (!prepared) return;
@@ -160,6 +178,30 @@ export default function AcousticSend() {
                 setRk(expectCode(text, "reverse-key", acceptedOrigins()));
                 setError(null);
                 return null;
+              } catch (e) {
+                return friendlyCodeError(e);
+              }
+            }}
+          />
+        </>
+      ) : null}
+      {rk && !hybridRecipient ? (
+        <>
+          <P>Keep filming the cycling post-quantum offer until every frame is read.</P>
+          <Scanner
+            autoStart={false}
+            label="Film their post-quantum offer"
+            onCode={(text) => {
+              try {
+                const parsed = expectCode(text, "hybrid-offer", acceptedOrigins());
+                const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+                offerFrames.current = next.frames;
+                if (next.device) {
+                  setHybridRecipient(next.device);
+                  setError(null);
+                  return null;
+                }
+                return `Read ${next.frames.length} of ${parsed.frame.total} post-quantum frames`;
               } catch (e) {
                 return friendlyCodeError(e);
               }

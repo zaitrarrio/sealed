@@ -7,6 +7,7 @@
  *     handed to a worker. Never through a video encoder.
  * Camera settings are locked with applyConstraints where the platform exposes them.
  */
+import { cameraReadbackPlan, fastProfileEligible } from "@sealed/core";
 import jsQR from "jsqr";
 
 export class CameraError extends Error {
@@ -81,6 +82,23 @@ export function shortenedExposure(caps: { exposureTime?: { min: number; max: num
  * Where the browser allows it, the exposure is also shortened so two display frames stop blending into one
  * camera frame. Returns which settings were locked.
  */
+/** Optical Lab Fast gate: require a measured projected side and camera rate before the faster profile. */
+export function fastCaptureReady(projectedPx: number, cameraFps: number): boolean {
+  return fastProfileEligible({ projectedPx, cameraFps });
+}
+
+export async function rollbackExposure(track: MediaStreamTrack): Promise<void> {
+  const plan = cameraReadbackPlan({ projectedPx: 0, targetZoom: 1, maxZoom: 1 });
+  if (!plan.rollbackExposure) return;
+  try {
+    await track.applyConstraints({ advanced: [{ exposureMode: "continuous" } as MediaTrackConstraintSet] });
+  } catch {
+    // continuous exposure is best-effort
+  }
+  void plan.zoom;
+  void plan.coverage;
+}
+
 export async function lockCameraSettings(track: MediaStreamTrack): Promise<string[]> {
   const caps = (typeof track.getCapabilities === "function" ? track.getCapabilities() : {}) as ExtendedCapabilities;
   const settings = (typeof track.getSettings === "function" ? track.getSettings() : {}) as ExtendedSettings;

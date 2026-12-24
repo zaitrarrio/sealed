@@ -17,6 +17,9 @@ import { claimArrival, dismissLive, refreshInbox, removeInboxItem, useInbox } fr
 import { openInboxItem } from "../src/lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../src/lib/received";
 import { useSession } from "../src/lib/session";
+import { listInvitations } from "../src/lib/hybrid-store";
+import { lastPlacementId } from "../src/lib/place-share";
+import { kvGet, kvSet } from "../src/lib/storage";
 import { B, Badge, Button, Card, Notice, P, Progress, Row, Screen, Spinner, Title, errorMessage } from "../src/ui/kit";
 
 interface Opened {
@@ -35,6 +38,9 @@ export default function Inbox() {
   const [opened, setOpened] = useState<Record<string, Opened>>({});
   const [sinks] = useState(() => new Map<string, ReceiveSink>());
   const completed = useRef(new Set<string>());
+  const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
+  const [sent, setSent] = useState<string[]>([]);
+  const [archived, setArchived] = useState<string[]>([]);
   useOnUnmount(() => {
     // Only unfinished receives are discarded; completed ones are already stored.
     for (const [id, sink] of sinks) if (!completed.current.has(id)) void sink.discard();
@@ -91,6 +97,9 @@ export default function Inbox() {
       .then((m) => {
         completed.current.add(item.transfer_id);
         setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: m, done: 1, total: 1, files: [...sink.files] } }));
+        void kvGet<string[]>("signal-inbox-archive").then(async (cur) => {
+          await kvSet("signal-inbox-archive", [...new Set([...(cur ?? []), item.transfer_id])]);
+        });
       })
       .catch((e: unknown) => {
         void sink.discard();
@@ -102,6 +111,22 @@ export default function Inbox() {
   return (
     <Screen>
       <Title eyebrow="Inbox">Files sent to you</Title>
+      <Row>
+        <Button small title="Inbox" onPress={() => setFolder("inbox")} />
+        <Button small title="Sent" onPress={() => {
+          setFolder("sent");
+          void Promise.all([listInvitations(), lastPlacementId()]).then(([invites, placement]) => {
+            setSent([...invites.map((i) => `Invitation ${i.record.toAddress ?? i.id}`), ...(placement ? [`Placed ciphertext ${placement}`] : [])]);
+          });
+        }} />
+        <Button small title="Archive" onPress={() => {
+          setFolder("archive");
+          void kvGet<string[]>("signal-inbox-archive").then((v) => setArchived(v ?? []));
+        }} />
+      </Row>
+      {folder === "sent" ? (sent.length ? sent.map((item) => <P key={item}>{item}</P>) : <P>No invitations or placements from this phone yet.</P>) : null}
+      {folder === "archive" ? (archived.length ? archived.map((item) => <P key={item}>{item}</P>) : <P>Opened deliveries appear here.</P>) : null}
+      {folder !== "inbox" ? null : <>
       <DirectReceive autoStart={listen === "1"} />
       {inbox.error && !/fetch|network|Failed to fetch/i.test(inbox.error) ? <Notice tone="danger">{`Could not load saved deliveries: ${inbox.error}`}</Notice> : null}
       <Row between>
@@ -153,6 +178,7 @@ export default function Inbox() {
       {Object.entries(opened).map(([id, o]) => (o.files && inbox.items.some((i) => i.transfer_id === id) ? <AckOnOpen key={id} id={id} /> : null))}
 
       {inbox.loading && inbox.items.length === 0 && s.presence?.status === "open" ? <Spinner label="Loading…" /> : null}
+      </>}
       <View />
     </Screen>
   );

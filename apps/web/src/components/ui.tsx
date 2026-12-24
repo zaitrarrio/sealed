@@ -1,5 +1,5 @@
 /** Small presentational building blocks shared by every screen. */
-import { HARDWARE_PROTECTIONS, type KeyProtection } from "@sealed/core";
+import { HARDWARE_PROTECTIONS, SIGNAL_FAILURE_TEXT, type KeyProtection } from "@sealed/core";
 import { useEffect, useRef, type ReactNode } from "react";
 import { percent } from "../lib/bytes";
 
@@ -72,8 +72,8 @@ export function PageTitle({ children, eyebrow }: { children: ReactNode; eyebrow?
 export { BrandMark } from "./brand-mark";
 
 export function errorMessage(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  return String(e);
+  const message = e instanceof Error ? e.message : String(e);
+  return SIGNAL_FAILURE_TEXT[message as keyof typeof SIGNAL_FAILURE_TEXT] ?? message;
 }
 
 /** A compact step indicator ("Step 1 They show, you film · Step 2 Switch: you show, they film"). */

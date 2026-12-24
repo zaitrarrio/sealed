@@ -182,6 +182,9 @@ export default function Share() {
     });
     let started: Promise<ShareSession> | null = null;
     try {
+      const { requireHybridWrites } = await import("../src/lib/hybrid-writes");
+      requireHybridWrites();
+      const hybridSender = await (await import("../src/lib/hybrid-store")).loadOrCreateHybridDevice();
       started = startShare({
         client: s.client,
         origin: codeOrigin(),
@@ -189,6 +192,7 @@ export default function Share() {
         mode: asRoom ? "room" : "direct",
         ...(asRoom ? { room: { windowSeconds: clampInt(windowMin, 1, 60, 10) * 60, cap: roomCap, approval } } : {}),
         sender: { keys: s.keys, label: s.profile.label, fingerprint: s.chain!.fingerprint },
+        hybridSender,
         source: selectionSource(files),
         onProgress: (p) => setUpload((u) => ({ ...u, done: p.bytesProcessed, total: p.totalBytes, finished: p.phase === "done" })),
         signal: ctl.signal,
@@ -198,7 +202,12 @@ export default function Share() {
       setShare(shareSession);
       setMode(asRoom ? "room" : "direct");
       shareSession.uploaded.then(
-        () => setUpload((u) => ({ ...u, done: u.total, finished: true })),
+        () => {
+          setUpload((u) => ({ ...u, done: u.total, finished: true }));
+          void import("../src/lib/place-share").then(({ placeShare }) => placeShare(s.client, shareSession.transferId)).catch((e: unknown) => {
+            setUpload((u) => ({ ...u, error: errorMessage(e) }));
+          });
+        },
         (e: unknown) => {
           if (!ctl.signal.aborted) setUpload((u) => ({ ...u, error: errorMessage(e) }));
         },

@@ -36,6 +36,7 @@ import { Errors, HttpError, errorResponse, unwrap } from "./http";
 import { hashIp, log } from "./log";
 import { effectiveLimits, limitIp, limitSignup, maxTtlFor, type Plan } from "./limits";
 import { deleteTransferObjects, putPart, streamPart } from "./storage";
+import { mountSignal, sweepShards } from "./signal";
 import type { PartKind } from "./transfer-do";
 import { iceServers } from "./turn";
 import { FINGERPRINT_BYTES, TRANSFER_ID_BYTES, CLAIM_ID_BYTES, DEVICE_ID_BYTES, hashSecret, hourFloor, isB64Id, nowSeconds, randomId, wsOrigin } from "./util";
@@ -134,6 +135,7 @@ app.onError((err, c) => {
   return errorResponse(new HttpError(500, "bad_request", "internal error"));
 });
 
+mountSignal(app);
 app.notFound(() => errorResponse(Errors.notFound()));
 
 // ---------------------------------------------------------------- health, turn
@@ -599,7 +601,8 @@ export async function sweep(env: Env, now = nowSeconds()): Promise<{ expired: nu
 
   const del = await env.DB.prepare("DELETE FROM transfers WHERE status IN ('expired', 'cancelled') AND expires_at <= ?").bind(now - ROW_RETENTION_SECONDS).run();
   const rows = del.meta.changes ?? 0;
-  if (expired + orphans + rows > 0) log({ event: "sweep", count: expired + orphans + rows });
+  const shards = await sweepShards(env, now);
+  if (expired + orphans + rows + shards > 0) log({ event: "sweep", count: expired + orphans + rows + shards });
   return { expired, orphans, rows };
 }
 

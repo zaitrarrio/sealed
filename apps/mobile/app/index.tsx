@@ -37,6 +37,9 @@ export default function Home() {
         <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
         <Stack>
           <Tile title="Set up an identity" desc="Optional. Pairing and codes use an identity. Send and Receive do not." onPress={() => router.push("/welcome")} />
+          <Tile title="Vaults" desc="Personal, Data and Circle libraries. Storage and approval counts stay separate." onPress={() => router.push("/vaults")} />
+          <Tile title="Invite" desc="Send a single-use pairing invitation." onPress={() => router.push("/invite")} />
+          <Tile title="Review" desc="Verify signed receipts." onPress={() => router.push("/review")} />
           <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
           <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />
         </Stack>
@@ -67,6 +70,9 @@ export default function Home() {
       <Button title="Scan a code" tone="ghost" onPress={() => router.push("/receive")} />
       <Stack>
         <Tile title="Contacts" right={contacts === null ? "…" : `${contacts} paired`} onPress={() => router.push("/contacts")} />
+        <Tile title="Vaults" desc="Storage recovery and custodian approval are separate counts." onPress={() => router.push("/vaults")} />
+        <Tile title="Invite" desc="A pairing request. Never vault access." onPress={() => router.push("/invite")} />
+        <Tile title="Review" desc="Verify signed receipts." onPress={() => router.push("/review")} />
         <Tile title="Received files" right={received === null ? "…" : `${received}`} onPress={() => router.push("/files")} />
         <Tile title="Devices" right={`${devices} active`} onPress={() => router.push("/devices")} />
         <Tile title="Settings" right="security" onPress={() => router.push("/settings")} />

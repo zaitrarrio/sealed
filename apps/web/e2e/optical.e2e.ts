@@ -6,7 +6,7 @@
  */
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
-import { SoftwareAgreementKey, airgapSas, benchmarkPayload, createReverseKeyOffer, parseCode, prepareAirgapStream, prepareBenchmarkStream, prepareBroadcastStream } from "@sealed/core";
+import { SoftwareAgreementKey, airgapSas, benchmarkPayload, createHybridDevice, createReverseKeyOffer, hybridDeviceOfferFrames, hybridOfferCode, parseCode, prepareAirgapStream, prepareBenchmarkStream, prepareBroadcastStream } from "@sealed/core";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -151,6 +151,7 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
   const coreUrl = `/@fs${new URL("../../../packages/core/src/index.ts", import.meta.url).pathname}`;
   // The receiver: a software key generated here, recreated inside the page for decoding.
   const rxKey = new SoftwareAgreementKey();
+  const rxHybrid = createHybridDevice();
   const offer = createReverseKeyOffer(APP, { agreement: rxKey }, "Test receiver", 1);
   const rk = offer.code;
   const rxSecret = Buffer.from(rxKey.secretKey).toString("hex");
@@ -159,6 +160,10 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
   await page.goto("/offline/send");
   await page.getByTestId("paste-code").fill(rk);
   await page.getByRole("button", { name: "Use this code" }).click();
+  for (const frame of hybridDeviceOfferFrames(rxHybrid.public, "qr")) {
+    await page.getByTestId("paste-code").fill(hybridOfferCode(APP, frame));
+    await page.getByRole("button", { name: "Use this code" }).click();
+  }
   const payload = randomBytes(20_000);
   // Local preparation must never release a single frame.
   await page.getByTestId("file-input").setInputFiles({ name: "sent.bin", mimeType: "application/octet-stream", buffer: payload });
@@ -169,10 +174,10 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
   expect(sas).toMatch(/^\d{3} \d{3}$/);
 
   // Sample the looping stream once per animation frame.
-  await page.evaluate(async ({ url, secret, nonce }) => {
+  await page.evaluate(async ({ url, secret, nonce, hybrid }) => {
     const core = await import(/* @vite-ignore */ url);
-    const w = window as unknown as { __rx: { key: unknown; nonce: Uint8Array; done?: Promise<unknown> } };
-    w.__rx = { key: new core.SoftwareAgreementKey(core.fromHex(secret)), nonce: core.fromHex(nonce) };
+    const w = window as unknown as { __rx: { key: unknown; nonce: Uint8Array; hybrid: unknown; done?: Promise<unknown> } };
+    w.__rx = { key: new core.SoftwareAgreementKey(core.fromHex(secret)), nonce: core.fromHex(nonce), hybrid };
     const receiver = new core.FacetReceiver();
     w.__rx.done = new Promise((resolve, reject) => {
       let last = -1;
@@ -189,7 +194,7 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
             if (p.complete) {
               const sasOut = core.airgapReceiverSas(receiver, w.__rx.nonce, (w.__rx.key as { publicKey: Uint8Array }).publicKey);
               core
-                .openOpticalEnvelope(receiver, { device: { agreement: w.__rx.key, signing: w.__rx.key } })
+                .openOpticalEnvelope(receiver, { device: { agreement: w.__rx.key, signing: w.__rx.key }, hybridRecipient: w.__rx.hybrid })
                 .then(async (opened: { files: { entry: { path: string }; data: Uint8Array }[] }) => {
                   const f = opened.files[0]!;
                   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(f.data)));
@@ -203,7 +208,7 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
       };
       requestAnimationFrame(tick);
     });
-  }, { url: coreUrl, secret: rxSecret, nonce: rxNonce });
+  }, { url: coreUrl, secret: rxSecret, nonce: rxNonce, hybrid: rxHybrid });
 
   await expect(page.getByTestId("facet-canvas")).toBeVisible();
   const result = (await page.evaluate(() => (window as unknown as { __rx: { done: Promise<unknown> } }).__rx.done)) as { sas: string; path: string; sha: string };
@@ -220,10 +225,15 @@ test("Torch back-channel: a receiver's torch flashing \"done\" makes the sender 
   const context = await browser.newContext({ baseURL: APP, viewport: { width: 1280, height: 720 }, reducedMotion: "no-preference" });
   const page = await context.newPage();
   const rxKey = new SoftwareAgreementKey();
+  const rxHybrid = createHybridDevice();
   const offer = createReverseKeyOffer(APP, { agreement: rxKey }, "Test receiver", 0);
   await page.goto("/offline/send");
   await page.getByTestId("paste-code").fill(offer.code);
   await page.getByRole("button", { name: "Use this code" }).click();
+  for (const frame of hybridDeviceOfferFrames(rxHybrid.public, "qr")) {
+    await page.getByTestId("paste-code").fill(hybridOfferCode(APP, frame));
+    await page.getByRole("button", { name: "Use this code" }).click();
+  }
   await page.getByTestId("file-input").setInputFiles({ name: "sent.bin", mimeType: "application/octet-stream", buffer: randomBytes(5000) });
   await page.getByTestId("start-stream").click();
   await expect(page.getByTestId("facet-canvas")).toBeVisible();

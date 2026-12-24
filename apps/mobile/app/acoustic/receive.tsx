@@ -7,6 +7,7 @@ import {
   openAcousticEnvelopeToSink,
 } from "@sealed/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { HybridOfferQr } from "../../src/components/hybrid-offer";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { captureAcousticReceiver } from "../../src/lib/acoustic-audio";
@@ -50,7 +51,8 @@ export default function AcousticReceive() {
       // Stream the Envelope straight into the sink: the plaintext never exists as a whole file in
       // memory, which is what keeps iOS from terminating the app at completion.
       const sink = new ReceiveSink(s.keys.agreement);
-      await openAcousticEnvelopeToSink(receiver, { device: s.keys }, sink);
+      const hybridRecipient = await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice();
+      await openAcousticEnvelopeToSink(receiver, { device: s.keys, hybridRecipient }, sink);
       setFiles([...sink.files]);
     } catch (e) {
       if ((e as Error).message !== "aborted") setError(errorMessage(e));
@@ -77,6 +79,7 @@ export default function AcousticReceive() {
       <P tone="muted">Tap Listen and the microphone reads an open tone stream. For a transfer only this phone can open, show this key code to the sender first — the microphone stays off until you tap Listen.</P>
       {offer && s.keys ? <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testID="receiver-check" /> : null}
       {offer ? <QrCode text={offer.code} label="Your key code" testID="acoustic-reverse-key" /> : null}
+      {offer ? <HybridOfferQr origin={codeOrigin()} /> : null}
       {sas ? <CheckCode value={sas} label="Safety code — must match the sender's screen" testID="acoustic-receiver-sas" /> : null}
       {listening ? (
         <>

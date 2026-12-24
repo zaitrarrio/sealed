@@ -142,6 +142,7 @@ async function tryManifest(): Promise<void> {
     let cek: Uint8Array | null = null;
     if (d.cek) cek = d.cek;
     else if (d.wrap && device) {
+      if (d.wrap.length > 1024 || new TextDecoder().decode(d.wrap) === "hybrid-v2") return;
       cek = await unwrapKey(d.wrap, device.agreement, { kind: "airgap", streamId: d.streamId });
     }
     if (!cek) return;
@@ -185,7 +186,7 @@ async function complete(): Promise<void> {
   finished = true;
   try {
     const source = useLearned() ? learned : receiver;
-    const opened = await openOpticalEnvelope(source, device ? { device } : {});
+    const opened = await openOpticalEnvelope(source, { ...(device ? { device } : {}), ...(init?.hybridRecipient ? { hybridRecipient: init.hybridRecipient } : {}) });
     const files: OpenedFileMessage[] = opened.files.map((f) => ({
       path: f.entry.path,
       size: f.entry.size,

@@ -6,7 +6,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { CameraOverlay } from "./camera-overlay";
-import { CameraError, feedFrames, lockCameraSettings, openCamera, qrDetector, setTorch, stopStream, torchSupported, watchQrCodes } from "../lib/camera";
+import { CameraError, fastCaptureReady, feedFrames, lockCameraSettings, openCamera, qrDetector, rollbackExposure, setTorch, stopStream, torchSupported, watchQrCodes } from "../lib/camera";
+import { cameraReadbackPlan } from "@sealed/core";
 import type { FromWorker, ToWorker, WorkerInit } from "../workers/facet-protocol";
 import { Notice } from "./ui";
 
@@ -88,7 +89,20 @@ export function OpticalCapture({
         trackRef.current = track;
         const facing = track?.getSettings().facingMode;
         if (facing === "environment") setMirrored(false);
-        if (track) cbs.current.onTorchSupport?.(torchSupported(track));
+        if (track) {
+          cbs.current.onTorchSupport?.(torchSupported(track));
+          const fps = Number(track.getSettings().frameRate ?? 30);
+          const projectedPx = Math.round((video.videoWidth || 1280) * 0.5);
+          if (fastCaptureReady(projectedPx, fps)) {
+            const caps = typeof track.getCapabilities === "function" ? track.getCapabilities() as MediaTrackCapabilities & { zoom?: { max?: number } } : {};
+            const plan = cameraReadbackPlan({ projectedPx, targetZoom: 1.2, maxZoom: caps.zoom?.max ?? 1 });
+            try {
+              await track.applyConstraints({ advanced: [{ zoom: plan.zoom } as MediaTrackConstraintSet] });
+            } catch {
+              // zoom is best-effort on this camera
+            }
+          }
+        }
         const learnedOnly = init.modem === "t5";
         const tiers = init.tiers;
         const qrOnly = !learnedOnly && tiers !== undefined && tiers.every((t) => t === 0);
@@ -123,6 +137,8 @@ export function OpticalCapture({
     return () => {
       cancelled = true;
       stopFeed?.();
+      const track = trackRef.current ?? stream?.getVideoTracks()[0] ?? null;
+      if (track) void rollbackExposure(track);
       trackRef.current = null;
       stopStream(stream);
       worker.terminate();
@@ -170,6 +186,13 @@ export function OpticalCapture({
         </p>
       )}
       {locked && <p className="subtle">{locked.length ? `Camera ${locked.join(", ")} locked for the stream.` : "This camera does not allow locking focus or exposure; hold steady."}</p>}
+      {lastUpdate?.measurement && (
+        <p className="subtle" data-testid="fast-profile">
+          {fastCaptureReady(Math.round((lastUpdate.measurement.pixelsPerCell || 0) * 32), lastUpdate.measurement.captureFps)
+            ? "Fast optical profile is eligible on this camera."
+            : "Fast optical profile stays off until the measured code is large enough and the camera is at least 24 fps."}
+        </p>
+      )}
     </div>
   );
 }

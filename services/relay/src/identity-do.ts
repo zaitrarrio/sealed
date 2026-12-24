@@ -285,6 +285,15 @@ export class IdentityDO extends DurableObject<Env> {
     return s ? activeDevices(s).map(deviceId) : null;
   }
 
+  /** Nudges online devices that a mailbox item arrived. Hybrid wraps live in D1, not this mailbox table. */
+  async nudgeMailbox(transferId: string): Promise<void> {
+    const s = this.load();
+    if (!s) return;
+    const devices = activeDevices(s).map(deviceId);
+    for (const dev of devices) this.sendTo(dev, { type: "mailbox" });
+    this.ctx.waitUntil(this.notifyPush(devices, transferId));
+  }
+
   // ------------------------------------------------------------------ prekeys
 
   async uploadPrekeys(device: string, prekeys: SignedPrekey[]): Promise<Result<{ count: number }>> {

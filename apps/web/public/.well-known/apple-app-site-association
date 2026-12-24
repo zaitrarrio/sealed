@@ -7,7 +7,9 @@
           { "/": "/c/*", "comment": "claim codes" },
           { "/": "/p", "comment": "pairing codes" },
           { "/": "/d", "comment": "new-device codes" },
-          { "/": "/k", "comment": "offline key codes" }
+          { "/": "/k", "comment": "offline key codes" },
+          { "/": "/i/*", "comment": "invitation links" },
+          { "/": "/h", "comment": "hybrid device offer frames" }
         ]
       }
     ]

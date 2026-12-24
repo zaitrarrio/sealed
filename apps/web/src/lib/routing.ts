@@ -11,6 +11,8 @@ export const CODE_PATHS = {
   pair: "/p",
   addDevice: "/d",
   reverseKey: "/k",
+  invite: (id: string) => `/i/${id}`,
+  hybridOffer: "/h",
 } as const;
 
 export interface RoutedCode {
@@ -45,6 +47,10 @@ export function describeKind(kind: ParsedCode["kind"]): string {
       return "new-device code";
     case "reverse-key":
       return "offline key code";
+    case "invite":
+      return "invitation";
+    case "hybrid-offer":
+      return "hybrid offer";
   }
 }
 

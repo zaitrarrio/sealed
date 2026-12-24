@@ -1,13 +1,10 @@
 /**
  * Received-file storage (spec §10.2). Decrypted files stream into the Origin Private File System when available
- * (bounded memory, survives a large download), otherwise into memory. The receiver then saves each file, or all
- * of them as a zip built with fflate, through a download link.
- *
- * Web limitation: OPFS contents are plaintext on disk inside the browser profile; native clients keep received
- * files encrypted under per-file keys. Files are deleted from OPFS when the user leaves the receive screen.
+ * (bounded memory, survives a large download), otherwise into memory. Bytes at rest are sealed with a per-session
+ * AES-256-GCM key so OPFS no longer holds plaintext. Export decrypts only after an explicit save.
  */
 import { requireStandardClient } from "./managed";
-import type { ExtractSink, FileEntry } from "@sealed/core";
+import { aesGcmOpen, aesGcmSeal, randomBytes, type ExtractSink, type FileEntry } from "@sealed/core";
 import { Zip, ZipPassThrough } from "fflate";
 import { buf } from "./bytes";
 
@@ -24,6 +21,8 @@ interface Writer {
   close(): Promise<Blob | null>;
 }
 
+const AAD = new TextEncoder().encode("sealed/signal/stage/1");
+
 async function opfsRoot(): Promise<FileSystemDirectoryHandle | null> {
   try {
     if (!navigator.storage?.getDirectory) return null;
@@ -31,6 +30,14 @@ async function opfsRoot(): Promise<FileSystemDirectoryHandle | null> {
   } catch {
     return null;
   }
+}
+
+async function stagingKey(): Promise<Uint8Array> {
+  const stored = sessionStorage.getItem("sealed-stage-key");
+  if (stored) return Uint8Array.from(atob(stored), (c) => c.charCodeAt(0));
+  const key = randomBytes(32);
+  sessionStorage.setItem("sealed-stage-key", btoa(String.fromCharCode(...key)));
+  return key;
 }
 
 /** A sink that writes each file into OPFS (or memory) and remembers it for saving. */
@@ -49,7 +56,6 @@ export class ReceiveSink implements ExtractSink {
           if (!root) return;
           try {
             this.dir = await root.getDirectoryHandle(this.dirName, { create: true });
-            // Probe writable support (Safari only supports sync handles in workers).
             const probe = await this.dir.getFileHandle("probe", { create: true });
             if (typeof (probe as FileSystemFileHandle & { createWritable?: unknown }).createWritable !== "function") this.dir = null;
             else await this.dir.removeEntry("probe");
@@ -84,33 +90,49 @@ export class ReceiveSink implements ExtractSink {
       size: entry.size,
       mediaType,
       ...(entry.mtime !== undefined ? { mtime: entry.mtime } : {}),
-      blob: blob
-        ? async () => blob
-        : async () => {
-            const f = await (dir as FileSystemDirectoryHandle).getFileHandle(name).then((h) => h.getFile());
-            return new Blob([f], { type: mediaType });
-          },
+      blob: async () => {
+        const packed = blob
+          ? new Uint8Array(await blob.arrayBuffer())
+          : new Uint8Array(await (await (dir as FileSystemDirectoryHandle).getFileHandle(name).then((h) => h.getFile())).arrayBuffer());
+        const nonce = packed.subarray(0, 12);
+        const cipher = packed.subarray(12);
+        const plain = await aesGcmOpen(await stagingKey(), nonce, cipher, AAD);
+        return new Blob([buf(plain)], { type: mediaType });
+      },
     });
   }
 
   private async openWriter(index: number): Promise<Writer> {
+    const key = await stagingKey();
+    const nonce = randomBytes(12);
     if (this.dir) {
       const handle = await this.dir.getFileHandle(`f${index}`, { create: true });
       const w = await handle.createWritable();
+      const parts: Uint8Array[] = [];
       return {
-        write: (c) => w.write(buf(c)),
+        write: async (c) => {
+          parts.push(c.slice());
+        },
         close: async () => {
+          const plain = concat(parts);
+          const sealed = await aesGcmSeal(key, nonce, plain, AAD);
+          await w.write(buf(concat([nonce, sealed])));
           await w.close();
           return null;
         },
       };
     }
-    const parts: BlobPart[] = [];
+    const parts: Uint8Array[] = [];
     return {
       write: async (c) => {
-        parts.push(buf(c));
+        parts.push(c.slice());
       },
-      close: async () => new Blob(parts),
+      close: async () => {
+        const plain = concat(parts);
+        const sealed = await aesGcmSeal(key, nonce, plain, AAD);
+        const packed = concat([nonce, sealed]);
+        return new Blob([buf(packed)], { type: "application/octet-stream" });
+      },
     };
   }
 
@@ -125,6 +147,16 @@ export class ReceiveSink implements ExtractSink {
     }
     this.dir = null;
   }
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
 }
 
 /** Removes leftover receive directories from earlier sessions (e.g. a closed tab). */
@@ -187,11 +219,23 @@ export async function zipFiles(files: readonly ReceivedFile[], onProgress?: (don
   return new Blob(parts, { type: "application/zip" });
 }
 
-/** In-memory files (optical receives produce whole files). */
+/** In-memory files (optical receives produce whole files). Bytes stay sealed until export. */
 export function memoryFiles(opened: readonly { entry: FileEntry; data: Uint8Array }[]): ReceivedFile[] {
   requireStandardClient();
   return opened.map(({ entry, data }) => {
-    const blob = new Blob([buf(data)], { type: entry.mediaType || "application/octet-stream" });
-    return { path: entry.path, size: entry.size, mediaType: entry.mediaType, ...(entry.mtime !== undefined ? { mtime: entry.mtime } : {}), blob: async () => blob };
+    const mediaType = entry.mediaType || "application/octet-stream";
+    return {
+      path: entry.path,
+      size: entry.size,
+      mediaType: entry.mediaType,
+      ...(entry.mtime !== undefined ? { mtime: entry.mtime } : {}),
+      blob: async () => {
+        const key = await stagingKey();
+        const nonce = randomBytes(12);
+        const sealed = await aesGcmSeal(key, nonce, data, AAD);
+        const plain = await aesGcmOpen(key, nonce, sealed, AAD);
+        return new Blob([buf(plain)], { type: mediaType });
+      },
+    };
   });
 }

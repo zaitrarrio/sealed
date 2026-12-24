@@ -7,6 +7,8 @@
  *   /p#<cbor>                            pairing code (§6.3.2)
  *   /d#<cbor>                            add-device code (§6.3.4)
  *   /k#<cbor>                            Air-gap reverse key code (§6.5)
+ *   /i/<invitation_id>#<secret>          Signal invitation (pairing request only)
+ *   /h#<frame>                           hybrid device offer frame (Air-gap multi-frame)
  */
 import { fromB64url, toB64url } from "../bytes";
 import { asMap, decodeCbor, encodeCbor, getBytes, getOptUint, getText, getUint } from "../cbor";
@@ -15,6 +17,8 @@ import type { KeyProtection } from "../crypto/keys";
 
 export type ParsedCode =
   | { kind: "claim"; origin: string; transferId: Uint8Array; claimSecret: Uint8Array }
+  | { kind: "invite"; origin: string; invitationId: string; secret: Uint8Array }
+  | { kind: "hybrid-offer"; origin: string; frame: { version: 1; stream: string; index: number; total: number; digest: string; payload: string } }
   | { kind: "pair"; origin: string; fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string }
   | { kind: "add-device"; origin: string; agreementPublicKey: Uint8Array; signingPublicKey: Uint8Array; nonce: Uint8Array; label: string; protection: KeyProtection; cosig: Uint8Array }
   | {
@@ -80,6 +84,10 @@ export function addDeviceCode(origin: string, p: { agreementPublicKey: Uint8Arra
   return `${trimOrigin(origin)}/d#${toB64url(body)}`;
 }
 
+export function invitationCode(origin: string, invitationId: string, secret: Uint8Array): string {
+  return `${trimOrigin(origin)}/i/${invitationId}#${toB64url(secret)}`;
+}
+
 export function reverseKeyCode(origin: string, p: { receiverPublicKey: Uint8Array; nonce: Uint8Array; tier: number; label: string; apriltag?: boolean; fecLevel?: number; paletteMask?: number }): string {
   // Field 5 (AprilTag v3 advertisement) is omitted when false; fields 6/7 (codec-v4 FEC level /
   // palette mask) are omitted when not advertised, so codes from older receivers are byte-identical
@@ -130,6 +138,24 @@ function parseAnyOrigin(text: string): ParsedCode {
       const claimSecret = fromB64url(frag);
       if (transferId.length !== 16 || claimSecret.length !== 16) throw new CodeError("malformed claim code");
       return { kind: "claim", origin, transferId, claimSecret };
+    }
+    const invite = url.pathname.match(/^\/i\/([A-Za-z0-9_-]+)\/?$/);
+    if (invite) {
+      const secret = fromB64url(frag);
+      if (secret.length !== 16) throw new CodeError("malformed invitation code");
+      return { kind: "invite", origin, invitationId: invite[1]!, secret };
+    }
+    if (url.pathname.replace(/\/+$/, "") === "/h") {
+      const frame = JSON.parse(new TextDecoder().decode(fromB64url(frag))) as {
+        version: 1;
+        stream: string;
+        index: number;
+        total: number;
+        digest: string;
+        payload: string;
+      };
+      if (frame?.version !== 1 || typeof frame.stream !== "string") throw new CodeError("malformed hybrid offer");
+      return { kind: "hybrid-offer", origin, frame };
     }
     const m = asMap(decodeCbor(fromB64url(frag)), "code");
     switch (url.pathname.replace(/\/$/, "")) {

@@ -1,4 +1,4 @@
-import { addDeviceCode, claimCode, pairingCode, randomBytes, reverseKeyCode, SoftwareAgreementKey, toB64url } from "@sealed/core";
+import { addDeviceCode, claimCode, invitationCode, pairingCode, randomBytes, reverseKeyCode, SoftwareAgreementKey, toB64url } from "@sealed/core";
 import { describe, expect, it, vi } from "vitest";
 import { codeFromLocation, describeKind, expectCode, friendlyCodeError, routeCode } from "../src/lib/routing";
 
@@ -25,6 +25,9 @@ describe("code routing", () => {
     const routed = routeCode(rk, ACCEPTED);
     expect(routed.parsed.kind).toBe("reverse-key");
     expect(routed.path.startsWith("/k#")).toBe(true);
+    const invite = invitationCode(ORIGIN, toB64url(randomBytes(16)), randomBytes(16));
+    expect(routeCode(invite, ACCEPTED).parsed.kind).toBe("invite");
+    expect(routeCode(invite, ACCEPTED).path.startsWith("/i/")).toBe(true);
   });
 
   it("accepts localhost codes over http for development", () => {

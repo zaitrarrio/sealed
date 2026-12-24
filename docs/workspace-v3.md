@@ -11,7 +11,7 @@ Use synthetic files in a fresh browser profile. The preview has its own origin a
 
 ## Local workspace
 
-Open **Vaults** or **Review**. Create a unique local passphrase of at least 12 characters. Losing the passphrase or site data loses the corresponding key. Unlock is separate from [optional connected sign-in](../deploy/preview/identity.md). Switch to **Devices** and exchange signed public cards. Use independent people and browser profiles.
+Open **Vaults** or **Review** in the standard shell, or the isolated enterprise workspace. Create a unique local passphrase of at least 12 characters for the enterprise workspace. Losing the passphrase or site data loses the corresponding key. Unlock is separate from [optional connected sign-in](../deploy/preview/identity.md). Switch to **Devices** and exchange signed public cards. Use independent people and browser profiles.
 
 - The connected preview offers a short-lived QR link as an alternative to exchanging card files. Only the signed public device card is stored. Anyone with the link can read it until its signed 15-minute window ends. Compare the full fingerprints separately before accepting. Do not paste these links into issue reports. The managed build omits the link service and camera.
 - Use **Transfer** to exchange signed private packets. Verify the recipient, compare codes and try declining before opening a new packet. A new recipient requires a new delivery. The standard preview permits clear exports. The default isolated evaluation discards verified bytes.

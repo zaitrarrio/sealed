@@ -27,7 +27,11 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TransferDO", "IdentityDO"] }],
 
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "sealed-transfers" }],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "sealed-transfers" },
+    { "binding": "BUCKET_B", "bucket_name": "sealed-transfers-b" },
+    { "binding": "BUCKET_D", "bucket_name": "sealed-transfers-device" }
+  ],
 
   "d1_databases": [
     {
@@ -79,7 +83,11 @@
           { "name": "IDENTITY", "class_name": "IdentityDO" }
         ]
       },
-      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "sealed-transfers-dev" }],
+      "r2_buckets": [
+        { "binding": "BUCKET", "bucket_name": "sealed-transfers-dev" },
+        { "binding": "BUCKET_B", "bucket_name": "sealed-transfers-dev-b" },
+        { "binding": "BUCKET_D", "bucket_name": "sealed-transfers-dev-device" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
@@ -114,7 +122,11 @@
           { "name": "IDENTITY", "class_name": "IdentityDO" }
         ]
       },
-      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "sealed-transfers-preview" }],
+      "r2_buckets": [
+        { "binding": "BUCKET", "bucket_name": "sealed-transfers-preview" },
+        { "binding": "BUCKET_B", "bucket_name": "sealed-transfers-preview-b" },
+        { "binding": "BUCKET_D", "bucket_name": "sealed-transfers-preview-device" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
