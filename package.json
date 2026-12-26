@@ -16,8 +16,7 @@
     "test": "turbo test",
     "bench": "pnpm --filter @sealed/core bench",
     "bench:sweep": "pnpm --filter @sealed/core bench:sweep",
-    "build": "turbo build",
-    "eas-build-post-install": "pnpm --filter @sealed/mobile run eas-build-post-install"
+    "build": "turbo build"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

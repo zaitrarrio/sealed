@@ -37,19 +37,25 @@ export class Directory {
 class Handle {
   private offset = 0;
   constructor(private readonly uri: string) {}
-  readBytes(n: number): Uint8Array {
+  readBytesSync(n: number): Uint8Array {
     const data = files.get(this.uri) ?? new Uint8Array(0);
     const out = data.slice(this.offset, this.offset + n);
     this.offset += out.length;
     return out;
   }
-  writeBytes(b: Uint8Array): void {
+  async readBytes(n: number): Promise<Uint8Array> {
+    return this.readBytesSync(n);
+  }
+  writeBytesSync(b: Uint8Array): void {
     const data = files.get(this.uri) ?? new Uint8Array(0);
     const next = new Uint8Array(Math.max(data.length, this.offset + b.length));
     next.set(data);
     next.set(b, this.offset);
     files.set(this.uri, next);
     this.offset += b.length;
+  }
+  async writeBytes(b: Uint8Array): Promise<void> {
+    this.writeBytesSync(b);
   }
   close(): void {}
 }
@@ -82,8 +88,11 @@ export class File {
   async bytes(): Promise<Uint8Array> {
     return (files.get(this.uri) ?? new Uint8Array(0)).slice();
   }
-  write(b: Uint8Array): void {
+  writeSync(b: Uint8Array): void {
     files.set(this.uri, b.slice());
+  }
+  async write(b: Uint8Array): Promise<void> {
+    this.writeSync(b);
   }
   move(target: File): void {
     const data = files.get(this.uri);

@@ -1,6 +1,6 @@
 # Sealed mobile (iOS and Android)
 
-Expo SDK 57 / React Native 0.86, expo-router, TypeScript. Every mode from the spec:
+Expo SDK 58 / React Native 0.88, expo-router, TypeScript. Every mode from the spec:
 
 | Mode | Screens |
 | --- | --- |
@@ -78,4 +78,4 @@ and decoder the app uses.
 - Facet decoding runs in JavaScript on the JS thread (~0.5–0.8 s per frame in Node, slower on Hermes), so a
   phone receives optical streams far below the spec's target rates. The app reports T1 until it has measured
   itself, then picks the tier from the measurement. A native decoder is the planned fix (ADR-0016).
-- Expo pins TypeScript ~6.0 for SDK 57; the monorepo stays on 5.9.3 (`expo.install.exclude`).
+- Expo pins a newer TypeScript for SDK 58; the monorepo stays on 5.9.3 (`expo.install.exclude`).

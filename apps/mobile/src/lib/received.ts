@@ -83,7 +83,7 @@ class EncryptingWriter {
 
   private async flushChunk(chunk: Uint8Array, last: boolean): Promise<void> {
     const ct = await aesGcmSeal(this.key, segmentNonce(this.index, last), chunk, AAD);
-    this.handle.writeBytes(ct);
+    await this.handle.writeBytes(ct);
     this.index++;
   }
 
@@ -237,9 +237,9 @@ export async function decryptToCache(rec: ReceivedFile, deviceKey: AgreementKey)
     for (let i = 0; i < rec.chunks; i++) {
       const last = i === rec.chunks - 1;
       const plainLen = last ? rec.size - i * CHUNK : CHUNK;
-      const ct = r.readBytes(plainLen + TAG);
+      const ct = await r.readBytes(plainLen + TAG);
       if (ct.length !== plainLen + TAG) throw new Error("stored file is truncated");
-      w.writeBytes(await aesGcmOpen(key, segmentNonce(i, last), ct, AAD));
+      await w.writeBytes(await aesGcmOpen(key, segmentNonce(i, last), ct, AAD));
     }
   } catch (e) {
     w.close();
