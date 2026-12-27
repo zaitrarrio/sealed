@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node e2e/run.mjs",
+    "e2e:built": "node e2e/run.mjs --built",
     "e2e:devices": "node e2e/run.mjs --devices"
   },
   "dependencies": {
