@@ -4,9 +4,9 @@
  * device of an identity.
  */
 import { activityHistory } from "./activity";
-import { incomingDeliveries, RelayError, type MailboxItem } from "@sealed/core";
+import { hybridInboxItem, incomingDeliveries, RelayError, type MailboxItem } from "@sealed/core";
 import { liveDeliveryId, retryHybridAcknowledgements, releaseNativeSink } from "@sealed/core/signal/receive-commit";
-import { listHandledPackages } from "./hybrid-store";
+import { ensurePublishedDevice, listHandledPackages, publishHybridIdentity } from "./hybrid-store";
 import { useSyncExternalStore } from "react";
 import { recordReceived } from "./activity";
 import { getContact, listContacts } from "./contacts-store";
@@ -79,7 +79,7 @@ async function loadMailbox(): Promise<void> {
       s.client.hybridMailbox().catch((error: unknown) => {
         if (error instanceof RelayError && error.status === 404) return { items: [] };
         throw error;
-      }) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
+      }),
     ]);
     if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
     const handled = hybrid.items.length ? await listHandledPackages() : [];
@@ -88,15 +88,8 @@ async function loadMailbox(): Promise<void> {
     const previous = new Map(state.items.map(item => [item.transfer_id, item.created_at]));
     const deliveries = [
       ...classical.filter(item => !committed.has(item.transfer_id)),
-      ...hybrid.items.filter(item => !committed.has(item.transfer_id)).map((h) => ({
-        transfer_id: h.transfer_id,
-        sender_fp: h.sender_fp,
-        sender_device: h.device,
-        prekey_id: h.prekey_id,
-        wrap: h.wrap,
-        created_at: previous.get(h.transfer_id) ?? Math.floor(Date.now() / 1000),
-        expires_at: h.expires_at,
-      })),
+      ...hybrid.items.filter(item => !committed.has(item.transfer_id)).map(h =>
+        hybridInboxItem(h, previous.get(h.transfer_id) ?? Math.floor(Date.now() / 1000))),
     ];
     // Prefer the authenticated hybrid entry when both readers report a transfer.
     const history = await activityHistory(s.profile.fingerprint ?? "local").catch(() => []);
@@ -163,7 +156,15 @@ export function attachInbox(suspended = false): void {
   attachedTo = s.presence;
   const presence = s.presence;
   const onReconnect = presence.onStatus(status => {
-    if (status === "open") void refreshInbox();
+    if (status === "open") {
+      const fp = s.profile.fingerprint;
+      if (!fp) return;
+      void ensurePublishedDevice(s.client, fp).then(() => {
+        if (attachedTo !== presence) return;
+        void publishHybridIdentity(s.client, fp).catch(() => undefined);
+        void refreshInbox();
+      }, () => { if (attachedTo === presence) void refreshInbox(); });
+    }
   });
   const off = presence.on((frame) => {
     if (frame.type === "mailbox") void refreshInbox();

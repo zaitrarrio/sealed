@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newDevice, type Device } from "../../src/enterprise/crypto";
-import { requestVault, voteVault } from "../../src/enterprise/vault";
+import { applyLibraryChange, requestVault, verifyLibraryRevision, verifyRequest, voteVault } from "../../src/enterprise/vault";
 import { createPersonalLibrary, createSharedLibrary } from "../../src/signal/vault-library";
 import {
   VaultRepository, browseVault, findVault, vaultRows, type VaultBackend, type SealedIndex,
@@ -319,3 +319,107 @@ it("S09 denial, withdrawal, stale events and holds cannot authorize access", asy
   expect(current.vault.revision).toBe(3);
   expect(vaultStatus(current)).toBe("Waiting");
 }, 60000);
+
+describe("S08 protected changes", () => {
+  async function provision(n: number) {
+    const net = network(n);
+    const { x, repo, backing } = net.clients[0]!;
+    const draft = await repo.draft((await repo.read()).generation, "Protected", "data", net.roster, n);
+    const id = await repo.protect((await repo.read()).generation, draft, [file("before.txt")]);
+    const peer = net.clients[1]!.x;
+    const approve = async () => {
+      await x.decide(await x.sync(), id, true);
+      await peer.decide(await peer.sync(), id, true);
+      await peer.sync();
+      return x.sync();
+    };
+    return { ...net, id, repo, x, backing, approve, peer };
+  }
+
+  it("uses the old threshold and owner, carries proof to continuing custodians and rejects replay", async () => {
+    const { clients, roster, x, repo, approve, peer, id } = await provision(3);
+    const initial = await repo.read();
+    const old = findVault(initial, id).state!.vault;
+    await expect(x.requestPolicy(initial, id, "invalid", roster, 1)).rejects.toThrow();
+    await x.requestPolicy(initial, id, "New custodians", roster.slice(0, 2), 2);
+    const partial = await approve();
+    expect(findVault(partial, id).threshold).toBe(3);
+    await expect(x.complete(partial, id)).rejects.toThrow("Quorum");
+    const third = clients[2]!.x;
+    await third.decide(await third.sync(), id, true);
+    await third.sync();
+    const ready = await x.sync();
+    const { request, votes } = findVault(ready, id).state!;
+    expect(() => verifyRequest(old, request!, old.owner)).toThrow("unexpected request");
+    await x.complete(ready, id);
+    const changed = findVault(await x.sync(), id);
+    expect(changed.holders).toEqual(roster.slice(0, 2));
+    expect(changed.threshold).toBe(2);
+    expect(changed.state!.vault.epoch).not.toBe(old.epoch);
+    expect(() => verifyLibraryRevision(old, changed.state!.vault, request!, votes.slice(0, 2))).toThrow();
+    expect(() => verifyLibraryRevision(old, changed.state!.vault, request!, [votes[0]!, votes[1]!, votes[1]!])).toThrow();
+    expect(findVault(await peer.sync(), id).state!.vault).toEqual(changed.state!.vault);
+    await expect(x.complete(ready, id)).rejects.toThrow("changed");
+    await x.request(await repo.read(), id, "read");
+    const opened = await x.complete(await approve(), id);
+    expect(opened?.files).toEqual([file("before.txt")]);
+  }, 120000);
+
+  it("binds the staged bytes, preserves prior ciphertext on failure and applies add and remove after restart", async () => {
+    const { x, repo, clients, backing, approve, id } = await provision(2);
+    const before = await repo.read();
+    await expect(x.requestFiles(before, id, "Unsafe", [file("../bad")], [])).rejects.toThrow("path");
+    await expect(x.requestRetirement(before, id, "Early")).rejects.toThrow("Remove all files");
+    const addition = file("private/after.txt");
+    await x.requestFiles(before, id, "Replace document", [addition], ["before.txt"]);
+    const ready = await approve();
+    const state = findVault(ready, id).state!;
+    expect(JSON.stringify(state.request)).not.toContain(addition.path);
+    expect(JSON.stringify(backing.saved)).not.toContain(addition.path);
+    expect(state.vault).toEqual(findVault(before, id).state!.vault);
+    await expect(applyLibraryChange(state.vault, state.request!, repo.device, state.votes, [],
+      { ...state.staged!, remove: [] })).rejects.toThrow("staged files changed");
+    backing.fail = true;
+    await expect(x.complete(ready, id)).rejects.toThrow("interrupted");
+    backing.fail = false;
+    expect((await repo.read()).generation).toBe(ready.generation);
+    await clients[0]!.restart().complete(await repo.read(), id);
+    const updated = await x.sync();
+    const entry = findVault(updated, id);
+    expect(entry.history.some(s => s.staged)).toBe(false);
+    expect(entry.history[0]!.vault).toEqual(state.vault);
+    await x.request(updated, id, "Review replacement");
+    expect((await x.complete(await approve(), id))?.files).toEqual([addition]);
+  }, 120000);
+
+  it("requires proven emptiness, expired access, no hold and separate owner-confirmed retirement", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { x, repo, backing, peer, approve, id } = await provision(2);
+    await x.request(await repo.read(), id, "Read", "open", 5);
+    await x.complete(await approve(), id);
+    vi.setSystemTime(Date.now() + 10);
+    await x.requestFiles(await repo.read(), id, "Empty it", [], ["before.txt"]);
+    await x.complete(await approve(), id);
+    const empty = await x.sync();
+    expect(findVault(empty, id).state!.vault.empty).toBe(true);
+    await expect(x.requestRetirement(empty, id, "Early")).rejects.toThrow("grants");
+    vi.setSystemTime(Date.now() + 5 * 60000);
+    await x.hold(empty, id, true);
+    await expect(x.requestRetirement(await repo.read(), id, "Held")).rejects.toThrow("hold");
+    await x.hold(await repo.read(), id, false);
+    await expect(x.requestRetirement(await repo.read(), id, "Queued")).rejects.toThrow("Deliver queued");
+    await x.requestRetirement(await x.sync(), id, "End project");
+    const ready = await approve();
+    backing.cancelled = true;
+    await expect(x.complete(ready, id)).rejects.toThrow("cancelled");
+    backing.cancelled = false;
+    await x.complete(ready, id);
+    const final = await x.sync();
+    expect(vaultStatus(findVault(final, id).state!)).toBe("Retired");
+    expect(vaultStatus(findVault(await peer.sync(), id).state!)).toBe("Retired");
+    expect(findVault(final, id).history.some(s => s.request?.change?.kind === "retire")).toBe(true);
+    await expect(x.request(final, id, "Reopen")).rejects.toThrow();
+    await expect(x.hold(final, id, true)).rejects.toThrow();
+    await expect(repo.discard(final.generation, id)).rejects.toThrow();
+  }, 120000);
+});

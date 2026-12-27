@@ -12,6 +12,7 @@ export * from "./envelope/envelope";
 export * from "./identity/sigchain";
 export * from "./protocol/api";
 export * from "./protocol/signal-api";
+export * from "./protocol/hybrid-association";
 export * from "./protocol/auth";
 export * from "./protocol/codes";
 export * from "./protocol/client";

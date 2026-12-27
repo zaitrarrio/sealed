@@ -83,6 +83,12 @@ and decoder the app uses.
   itself, then picks the tier from the measurement. A native decoder is the planned fix (ADR-0016).
 - Expo pins a newer TypeScript for SDK 58; the monorepo stays on 5.9.3 (`expo.install.exclude`).
 
+### Linked devices and protected vaults
+
+Use the [relay upgrade sequence](../../docs/signal-release.md#upgrade-sequence-and-rollback) through 0007 before testing. After linking, open each installation online and verify contacts on that installation. Leave two receiving devices offline, send once by Inbox, acknowledge on one, then open the other. Check that each download matches the original. Repeat after revoking the second device. Live targets a single answering device. Sender copies appear as **You, from another device**.
+
+In Vault settings, try a policy change and a file change separately. Completing either needs the current quorum including the owner. Use **Retire vault** only after a separately approved empty revision. Check that the history survives a restart. The [vault guide](../../docs/signal-vaults.md) lists packet limits, retention and recovery behavior.
+
 ## Signal device lab
 
 The app targets iOS 16.4+ and Android API 31+. Use an installed Expo SDK 58 native build with the keystore, WebRTC and prepared Facet libraries described above. Expo Go cannot attest these keys. Use two disposable enrolled lab devices with a screen credential, Maestro, Android SDK and JDK or Xcode, Chromium and a fresh synthetic profile. Do not install a production app with the same URL scheme alongside the test build. The runner resets application data only for `to.sealed.signaltest`. On iOS use a fresh simulator or remove obsolete credentials from the lab keychain separately. A real prompt may need an operator.

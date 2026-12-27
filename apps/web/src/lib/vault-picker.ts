@@ -53,7 +53,7 @@ export async function vaultPeer(id: string) {
   const contact = peers[0]!;
   const { chain } = await refreshContact(contact);
   const devices = activeDevices(chain).map(d => toB64url(compress(d.signingPublicKey)));
-  const key = await lookupContactHybrid(client, contact.id);
+  const key = await lookupContactHybrid(client, chain, id);
   validatePublic(key);
   if (key.id !== id || !devices.length) throw new Error("Custodian device changed. Verify it again.");
   return { fp: contact.id, public: key, activeDevices: devices };
@@ -84,6 +84,6 @@ export async function listVaultTasks() {
     if (incoming && (status !== "Waiting" || s.votes.some(v => v.voter === index.owner))) return [];
     if (!incoming && !["Waiting", "Ready", "Denied"].includes(status)) return [];
     return [{ id: item.id, title: (incoming ? "Review " : "") + item.name, incoming,
-      detail: [s.request.action, status, s.votes.filter(v => v.approved).length + " of " + s.vault.threshold + " approvals"].join(" · ") }];
+      detail: [s.request.change?.kind ?? s.request.action, status, s.votes.filter(v => v.approved).length + " of " + s.vault.threshold + " approvals"].join(" · ") }];
   });
 }

@@ -7,9 +7,9 @@
  * The receiver acknowledges every verified segment; the sender treats 15 s without an acknowledgement (or an
  * ICE failure) as a stall and the caller falls back to stored delivery.
  *
- * Key choice: the live wrap is HPKE Auth from the sender's device agreement key to the receiving device's
- * agreement key (prekey id 0). The ciphertext never leaves the DTLS session and is never stored, so one-time
- * prekeys are kept for stored deliveries, where they provide forward secrecy for data at rest.
+ * The Live hybrid wrap goes to the active chain device that signed the answer.
+ * One-time prekeys are reserved for stored deliveries. Classical Live wraps
+ * remain readable from older clients.
  */
 import {
   DEVICE_KEY_PREKEY_ID,
@@ -41,6 +41,8 @@ import {
   type RelayClient,
   type SignalMessage,
 } from "@sealed/core";
+import { commitLiveDownload } from "@sealed/core/signal/receive-commit";
+import { checkHybridMembership, hybridForSigner, lookupHybridTargets, resolveHybridSender } from "@sealed/core/protocol/hybrid-targets";
 import { buf } from "./bytes";
 import { getContact } from "./contacts-store";
 import type { PresenceSocket } from "./presence";
@@ -55,9 +57,10 @@ const LIVE_TTL_SECONDS = 3600;
 /** The last segment might already have arrived. Retrying here would create a second delivery. */
 export class LiveUnconfirmed extends Error {}
 
-async function checkHybridPin(fp: string, id: string) {
+async function contactPin(fp: string) {
   const contact = await getContact(fp);
-  if (!contact || contact.blocked || (contact.hybridDeviceId && contact.hybridDeviceId !== id)) throw new Error("Contact key changed. Verify the contact.");
+  if (!contact || contact.blocked) throw new Error("Contact changed. Verify the contact.");
+  return contact.hybridDeviceId;
 }
 
 export class LiveStall extends Error {
@@ -143,7 +146,7 @@ export interface LiveSendOptions {
   client: RelayClient;
   presence: PresenceSocket;
   keys: DeviceKeys;
-  self: { fingerprint: Uint8Array; label: string };
+  self: { fingerprint: Uint8Array; label: string; chain: ChainState };
   recipient: ChainState;
   files: readonly EnvelopeInput[];
   source?: string;
@@ -237,9 +240,16 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     const segments: Uint8Array[] = [];
     for await (const seg of builder.build(o.files)) segments.push(seg.bytes);
     const hybridStore = await import("./hybrid-store");
-    const hybridSender = await hybridStore.loadOrCreateHybridDevice();
-    const hybridRecipient = await hybridStore.lookupContactHybrid(o.client, toFp);
-    await checkHybridPin(toFp, hybridRecipient.id);
+    const hybridSender = await hybridStore.ensurePublishedDevice(o.client, toB64url(o.self.fingerprint));
+    const [recipients, self] = await Promise.all([
+      lookupHybridTargets(o.client, o.recipient, await contactPin(toFp)),
+      lookupHybridTargets(o.client, o.self.chain),
+    ]);
+    if (hybridForSigner(self, o.keys.signing.publicKey).id !== hybridSender.public.id) throw new Error("Sender device key changed.");
+    // A sibling device might be online while the original pairing device is
+    // offline. Only the device that signed the answer can open this wrap.
+    const hybridRecipient = hybridForSigner(recipients, device.signingPublicKey);
+    await Promise.all([checkHybridMembership(o.client, o.recipient), checkHybridMembership(o.client, o.self.chain)]);
     await o.checkRelease?.();
     if (outer?.aborted || stall.signal.aborted) throw new LiveStall("Live send cancelled.");
     const { wrapHybridCek, encodeHybridWrap } = await import("@sealed/core");
@@ -325,7 +335,15 @@ export interface LiveReceiverOptions {
 
 /** Answers live offers from pinned contacts and receives their Envelopes. Returns a stop function. */
 export function startLiveReceiver(o: LiveReceiverOptions): () => void {
-  const sessions = new Map<string, { pc: RTCPeerConnection }>();
+  const sessions = new Map<string, { pc: RTCPeerConnection; timer: ReturnType<typeof setTimeout> }>();
+  let stopped = false;
+  function retire(key: string) {
+    const candidate = sessions.get(key);
+    if (!candidate) return;
+    sessions.delete(key);
+    clearTimeout(candidate.timer);
+    candidate.pc.close();
+  }
   /** Sinks of transfers still in flight; a transfer that ends without completing keeps nothing. */
   const pending = new Map<string, { discard?: () => unknown }>();
   const abandon = (key: string) => {
@@ -346,8 +364,7 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
     const msg = decodeSignal(fromB64url(frame.payload), dev.signingPublicKey);
     const key = toB64url(msg.session);
     if (msg.kind === "bye") {
-      sessions.get(key)?.pc.close();
-      sessions.delete(key);
+      retire(key);
       return;
     }
     if (msg.kind === "ice") {
@@ -359,35 +376,45 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
     // Paired calls use the same signaling path with call=true (ADR-0013); this receiver is data-only.
     if (msg.call) return;
     if (!dtlsMatches(msg)) return;
-    const pc = new RTCPeerConnection({ iceServers: await iceServers(o.client) });
-    sessions.set(key, { pc });
+    const servers = await iceServers(o.client);
+    if (stopped || sessions.has(key)) return;
+    const pc = new RTCPeerConnection({ iceServers: servers });
+    // The signed offer can reach several siblings. Only the selected answer
+    // gets a data channel. Retire unused offers without phantom Inbox rows.
+    const timer = setTimeout(() => retire(key), LIVE_STALL_MS + ICE_GATHER_MS);
+    sessions.set(key, { pc, timer });
     const state: IncomingLive = { id: key, fromFp: frame.from_fp, fromDevice: frame.from_device, senderLabel: sender.displayName, manifest: null, bytesDone: 0, totalBytes: 0, status: "connecting" };
     const update = (patch: Partial<IncomingLive>) => {
       Object.assign(state, patch);
       o.onUpdate({ ...state });
     };
-    update({});
-    pc.addEventListener("datachannel", (ev) => receiveChannel(ev.channel, dev, frame.from_fp, update, key));
+    pc.addEventListener("datachannel", (ev) => {
+      if (stopped || sessions.get(key)?.pc !== pc || pending.has(key)) { ev.channel.close(); return; }
+      clearTimeout(timer);
+      update({});
+      receiveChannel(ev.channel, dev, sender.chain, frame.from_fp, update, key);
+    }, { once: true });
     pc.addEventListener("connectionstatechange", () => {
-      if ((pc.connectionState === "failed" || pc.connectionState === "closed") && state.status !== "done") {
+      if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
+      if (pending.has(key) && state.status !== "done") {
         update({ status: "failed", error: "connection lost" });
         abandon(key);
       }
+      if (sessions.get(key)?.pc === pc) retire(key);
     });
     await pc.setRemoteDescription({ type: "offer", sdp: msg.body });
     await pc.setLocalDescription(await pc.createAnswer());
     await gathered(pc);
     const sdp = pc.localDescription?.sdp ?? "";
     const fp = sdpFingerprint(sdp);
-    if (!fp) {
-      pc.close();
-      sessions.delete(key);
+    if (!fp || stopped || sessions.get(key)?.pc !== pc) {
+      if (sessions.get(key)?.pc === pc) retire(key);
       return;
     }
     await sendSignal(o.presence, o.keys, frame.from_fp, frame.from_device, { kind: "answer", session: msg.session, ts: Math.floor(Date.now() / 1000), body: sdp, dtlsFingerprint: fp });
   }
 
-  function receiveChannel(dc: RTCDataChannel, senderDevice: DeviceRecord, fromFp: string, update: (p: Partial<IncomingLive>) => void, key: string): void {
+  function receiveChannel(dc: RTCDataChannel, senderDevice: DeviceRecord, senderChain: ChainState, fromFp: string, update: (p: Partial<IncomingLive>) => void, key: string): void {
     dc.binaryType = "arraybuffer";
     const sink = o.makeSink(key);
     pending.set(key, sink);
@@ -410,6 +437,10 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
       dc.close();
       abandon(key);
     };
+    dc.addEventListener("close", () => {
+      if (!stopped && !finished && pending.get(key) === sink) fail("Live channel closed.");
+      retire(key);
+    }, { once: true });
     dc.addEventListener("message", (ev: MessageEvent) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
       const bytes = new Uint8Array(ev.data);
@@ -431,13 +462,16 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
             if (hello.wrap.length > 1024) {
               const hybridStore = await import("./hybrid-store");
               const recipient = await hybridStore.loadOrCreateHybridDevice();
-              const sender = await hybridStore.lookupContactHybrid(o.client, fromFp);
-              await checkHybridPin(fromFp, sender.id);
+              await Promise.all([checkHybridMembership(o.client, senderChain), session.refreshOwnChain()]);
               const { decodeHybridWrap, openHybridCek, refuseHandledPackage, refuseInactiveDevice } = await import("@sealed/core");
               refuseInactiveDevice(session.getSnapshot().active);
               refuseHandledPackage(await hybridStore.listHandledPackages(), hello.transferId);
               const hybrid = decodeHybridWrap(hello.wrap);
-              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId, expires: hybrid.expires });
+              const sender = await resolveHybridSender(o.client, senderChain, hybrid.packet.sender, await contactPin(fromFp));
+              if (sender.signingPublicKey && !ctEqual(sender.signingPublicKey, senderDevice.signingPublicKey)) {
+                throw new Error("Live wrap and offer were signed by different devices.");
+              }
+              cek = openHybridCek(recipient, sender.device, hybrid, { mode: "paired", transferId, expires: hybrid.expires });
             } else {
               cek = await unwrapKey(hello.wrap, o.keys.agreement, { kind: "paired", transferId, prekeyId: hello.prekeyId }, senderDevice.agreementPublicKey);
             }
@@ -460,11 +494,13 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
               const total = m.files.reduce((a, x) => a + x.size, 0);
               update({ bytesDone: Math.min(total, Math.round((segmentsDone / m.segmentCount) * total)) });
               if (last) {
-                if (hello && hello.wrap.length > 1024) {
-                  const store = await import("./hybrid-store");
-                  await store.markPackageHandled(hello.transferId);
-                }
-                if (!pending.delete(key)) return;
+                const committed = await commitLiveDownload(pending, key, sink, async () => {
+                  if (hello && hello.wrap.length > 1024) {
+                    const store = await import("./hybrid-store");
+                    await store.markPackageHandled(hello.transferId);
+                  }
+                });
+                if (!committed) return;
                 finished = true;
                 update({ status: "done" });
               }
@@ -480,9 +516,9 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
   }
 
   return () => {
+    stopped = true;
     unsubscribe();
-    for (const s of sessions.values()) s.pc.close();
-    sessions.clear();
+    for (const key of sessions.keys()) retire(key);
     for (const key of [...pending.keys()]) abandon(key);
   };
 }

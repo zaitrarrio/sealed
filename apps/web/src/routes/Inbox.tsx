@@ -74,6 +74,7 @@ export function InboxPage() {
   const [placement, setPlacement] = useState<string | null>(null);
   const [contacts, setContacts] = useState<Record<string, string>>({});
   const selected = new URLSearchParams(location.search).get("item");
+  const canReply = (peer?: string) => !!peer && peer !== s.profile.fingerprint && !!contacts[peer];
   useEffect(() => {
     void refreshInbox();
     void Promise.all([listContacts(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")])
@@ -204,7 +205,8 @@ export function InboxPage() {
   for (const entry of history) {
     if (folder !== (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox")) continue;
     if (folder === "inbox" && rows.some(r => r.key === "stored:" + entry.id || r.key === "live:" + entry.id)) continue;
-    const peer = entry.peer ? contacts[entry.peer] ?? "Former contact" : "One-time transfer";
+    const peer = !entry.peer ? "One-time transfer" : entry.peer === s.profile.fingerprint
+      ? "You, from another device" : contacts[entry.peer] ?? "Former contact";
     displayed.push({ key: "history:" + entry.id, title: peer, context: timestamp(entry.at / 1000),
       status: entry.status, at: entry.at, tone: entry.status === "failed" ? "blocked" : "quiet",
       kind: "history", entry, needsAction: entry.status === "unread", testId: "delivery-history" });
@@ -247,12 +249,12 @@ export function InboxPage() {
     </>}
     detail={(row, follow) => {
       if (row.kind === "task") return <Link className="btn primary" to={row.url}>{row.title}</Link>;
-      if (row.kind === "history") return <HistoryDetail entry={row.entry} reply={!!row.entry.peer && !!contacts[row.entry.peer]} />;
+      if (row.kind === "history") return <HistoryDetail entry={row.entry} reply={canReply(row.entry.peer)} />;
       if (row.kind === "live") return <>
         <LiveDetail live={row.live} files={inbox.liveFiles[row.live.id]}/>
         {row.live.status === "done" && <div className="iq-actions">
           <button className="btn" onClick={() => void recordReceived(row.live.id, row.live.fromFp).catch(e => setMessage(errorMessage(e)))}>Mark read</button>
-          {contacts[row.live.fromFp] && <Link className="btn" to={"/send?contact=" + row.live.fromFp}>Reply</Link>}
+          {canReply(row.live.fromFp) && <Link className="btn" to={"/send?contact=" + row.live.fromFp}>Reply</Link>}
           <button className="btn" onClick={() => archive(row.live.id)}>Archive delivery</button>
         </div>}
       </>;
@@ -265,7 +267,7 @@ export function InboxPage() {
         ]}/>
         {result?.files ? <><ReceivedFiles files={result.files}/>
           <div className="iq-actions">
-            {contacts[item.sender_fp] && <Link className="btn" to={"/send?contact=" + item.sender_fp}>Reply</Link>}
+            {canReply(item.sender_fp) && <Link className="btn" to={"/send?contact=" + item.sender_fp}>Reply</Link>}
             <button className="btn" disabled={!history.some(r => r.direction === "received" && r.id === item.transfer_id)}
               onClick={() => archive(item.transfer_id)}>Archive delivery</button>
           </div></> :

@@ -1,12 +1,12 @@
 /** Shared navigation, commands and reader lifecycle for the standard web and Expo clients. */
 import type { VaultRequest } from "../enterprise/vault";
 import { hash } from "../enterprise/crypto";
-import { type VaultExchange, vaultStatus } from "./vault-exchange";
+import { type VaultExchange, vaultStatus, retirementBlock } from "./vault-exchange";
 import { browseVault, findVault, vaultName, vaultRows, type VaultIndex, type VaultItem, type VaultRow } from "./vault-index";
 import { type VaultFile } from "./vault-library";
 
 export type VaultScreen = "Choose vault" | "Manage vaults" | "Vault settings" | "Create vault" | "Edit draft" | "Delete vault" |
-  "Replace custodians" | "Rename vault" | "Add Folder" | "Delete items" | "Review deletion" | "Preview" |
+  "Replace custodians" | "Change files" | "Retire vault" | "Rename vault" | "Add Folder" | "Delete items" | "Review deletion" | "Preview" |
   "Search" | "Sort" | "Filter" | "Request access" | "History";
 export const vaultSorts = ["A–Z", "Z–A", "Type"];
 export const vaultFilters = ["Folder", "Document", "Image", "Other"];
@@ -42,6 +42,9 @@ export class VaultBrowser {
   holders: string[] = [];
   checked: string[] = [];
   purpose = "";
+  removeText = "";
+  destination = "";
+  additions: VaultFile[] = [];
   minutes: 5 | 15 | 30 = 30;
   action: VaultRequest["action"] = "open";
   reader: Reader = null;
@@ -63,9 +66,37 @@ export class VaultBrowser {
   get readable() { return this.personal || Boolean(this.reader && this.reader.expiresAt > Date.now()); }
   get status() { return this.state ? vaultStatus(this.state) : "Draft"; }
   get pending() { return this.status === "Waiting" || this.status === "Ready"; }
+  get retired() { return this.state?.vault.retired === true; }
+  get canManage() {
+    const vault = this.state?.vault;
+    return !!(vault && this.owner && !this.reader && !this.pending && !this.retired && !vault.hold &&
+      (!vault.leaseUntil || vault.leaseUntil > Date.now()));
+  }
+  get retirementReason() {
+    return this.index && this.item ? retirementBlock(this.index, this.item) : "Personal is permanent.";
+  }
+  get removalPaths() { return this.removeText.split(/\r?\n/).filter(p => p.length > 0); }
+  get changeDescription() {
+    const change = this.state?.request?.change;
+    if (change?.kind === "policy") return "Change policy to " + change.threshold + " of " + this.state!.request!.rotation!.holders.length + " approvals";
+    if (change?.kind === "files") return "File changes · " + change.additions + (change.additions === 1 ? " addition" : " additions") +
+      " · " + change.removals + (change.removals === 1 ? " removal" : " removals");
+    if (change?.kind === "retire") return "Permanently retire this empty vault and retain its history";
+    return "";
+  }
+  get completeLabel() {
+    const request = this.state?.request;
+    if (request?.change?.kind === "policy") return "Apply policy";
+    if (request?.change?.kind === "files") return "Apply file changes";
+    if (request?.change?.kind === "retire") return "Confirm retirement";
+    return request?.action === "renew" ? "Renew lease" : request?.action === "rotate" ? "Apply replacement" : "Open read-only";
+  }
   get minimum() { return this.kind === "data" ? 2 : 3; }
+  get unavailableHolders() {
+    return this.holders.filter(id => !this.contacts.some(c => c.id === id));
+  }
   get validPolicy() {
-    return this.name.trim() && this.holders.length + 1 >= this.threshold && this.threshold >= this.minimum &&
+    return this.name.trim() && !this.unavailableHolders.length && this.holders.length + 1 >= this.threshold && this.threshold >= this.minimum &&
       this.threshold <= 30 && this.holders.length <= 29 && Number.isInteger(this.threshold);
   }
   get canVote() {
@@ -78,7 +109,7 @@ export class VaultBrowser {
   }
   get list() { return browseVault(this.rows, this.folder, this.query, this.filter, this.sort); }
   get libraryNames() {
-    return [{ id: "", name: "Personal vault", detail: "Only you" }, ...(this.index?.items ?? []).map(i => ({
+    return [{ id: "", name: "Personal vault", detail: "Only you" }, ...(this.index?.items ?? []).filter(i => !i.state?.vault.retired || this.screen === "Manage vaults").map(i => ({
       id: i.id, name: i.name, detail: i.kind === "circle" ? "Circle · " + (i.state ? vaultStatus(i.state) : "Draft")
         : "Data · " + (i.state ? vaultStatus(i.state) : "Draft"),
     }))];
@@ -97,7 +128,13 @@ export class VaultBrowser {
     this.reader = null;
     this.epoch++;
   }
-  dispose() { this.alive = false; this.clearReader(); }
+  private clearChanges() {
+    for (const file of this.additions) file.bytes.fill(0);
+    this.additions = [];
+    this.destination = "";
+    this.removeText = "";
+  }
+  dispose() { this.alive = false; this.clearReader(); this.clearChanges(); }
   resume() { this.alive = true; }
   endReader() {
     this.clearReader();
@@ -117,6 +154,10 @@ export class VaultBrowser {
     this.enter("");
   }
   show(screen: VaultScreen) {
+    if (screen === "Change files" || screen === "Retire vault" || screen === "Replace custodians") {
+      if (!this.canManage) return;
+      this.purpose = "";
+    }
     this.stack.push(screen);
     this.error = "";
     this.message = "";
@@ -132,6 +173,7 @@ export class VaultBrowser {
     this.notify();
   }
   close(back = false) {
+    this.clearChanges();
     this.clearPreview();
     if (back) this.stack.pop(); else this.stack = [];
     this.error = "";
@@ -203,16 +245,41 @@ export class VaultBrowser {
     }
   }
   save() {
-    const edit = this.screen === "Edit draft" ? this.selected : undefined;
+    const { screen, selected, purpose, name, kind, threshold, epoch } = this;
+    const edit = screen === "Edit draft" ? selected : undefined;
+    const ids = [...this.holders];
     return this.run(async (exchange, index) => {
       const { repo } = exchange;
       const holders = [repo.device.public];
-      for (const id of this.holders) holders.push((await exchange.transport.resolve(id)).public);
-      if (this.screen === "Replace custodians") {
-        await exchange.request(index, this.selected, this.purpose, "rotate", 30, holders);
+      for (const id of ids) holders.push((await exchange.transport.resolve(id)).public);
+      if (this.epoch !== epoch || screen !== this.screen || !this.alive) return;
+      if (screen === "Replace custodians") {
+        if (!this.canManage) throw new Error("Vault changed. Review the current policy.");
+        await exchange.requestPolicy(index, selected, purpose, holders, threshold);
         return;
       }
-      this.choose(await repo.draft(index.generation, this.name.trim(), this.kind, holders, this.threshold, edit));
+      this.choose(await repo.draft(index.generation, name.trim(), kind, holders, threshold, edit));
+    });
+  }
+  stage(pick: () => Promise<VaultFile[]>) {
+    const epoch = this.epoch;
+    return this.run(async () => {
+      const files = await pick();
+      if (epoch !== this.epoch || !this.alive || this.screen !== "Change files") files.forEach(f => f.bytes.fill(0));
+      else this.additions.push(...files);
+    }, false);
+  }
+  removeAddition(i: number) {
+    this.additions.splice(i, 1)[0]?.bytes.fill(0);
+    this.notify();
+  }
+  proposeChange() {
+    const { selected, purpose, destination, screen, removalPaths } = this;
+    const files = this.additions.map(f => ({ ...f, path: [destination, f.path].filter(Boolean).join("/") }));
+    return this.run(async (exchange, index) => {
+      if (!this.canManage || this.screen !== screen) throw new Error("Vault changed. Review the current policy.");
+      if (screen === "Change files") await exchange.requestFiles(index, selected, purpose, files, removalPaths);
+      else if (screen === "Retire vault") await exchange.requestRetirement(index, selected, purpose);
     });
   }
   rename() {
@@ -221,7 +288,7 @@ export class VaultBrowser {
     return this.run(async ({ repo }, index) => {
       await repo.update(index.generation, draft => {
         const item = findVault(draft, id);
-        if (!item.state || item.state.vault.owner.id !== draft.owner) throw new Error("Owner required");
+        if (!item.state || item.state.vault.retired || item.state.vault.owner.id !== draft.owner) throw new Error("Owner required");
         item.name = vaultName(name);
         draft.log.push({ id, at: Date.now(), action: "Renamed locally" });
       }, hash(["rename", id, name]));

@@ -1,5 +1,7 @@
 /** Typed client for the Sealed relay (spec §9.2), usable from browsers, React Native and Workers. */
-import { VaultFeed, type VaultDelivery } from "./signal-api";
+import type { PublicDevice } from "../enterprise/crypto";
+import { signHybridAssociation } from "./hybrid-association";
+import { HybridDeviceList, HybridMailboxResponse, VaultFeed, type VaultDelivery } from "./signal-api";
 import type { z } from "zod";
 import { fromB64url, toB64url, utf8 } from "../bytes";
 import { compress } from "../crypto/keyid";
@@ -362,7 +364,7 @@ export class RelayClient {
   }
 
   hybridMailbox() {
-    return this.request("GET", SignalPaths.myHybridMailbox(), { kind: "device" });
+    return this.json(HybridMailboxResponse, "GET", SignalPaths.myHybridMailbox(), { kind: "device" });
   }
 
   ackHybridMailbox(transferId: string) {
@@ -387,8 +389,15 @@ export class RelayClient {
     );
   }
 
-  publishHybridDevice(fp: string, hybridDevice: unknown) {
-    return this.request("PUT", SignalPaths.identityDevice(fp), { kind: "device" }, { hybrid_device: hybridDevice });
+  async publishHybridDevice(fp: string, hybridDevice: PublicDevice) {
+    const { fingerprint, signing } = this.requireIdentity();
+    if (toB64url(fingerprint) !== fp) throw new Error("Wrong identity for hybrid device");
+    const association = await signHybridAssociation(fp, signing, hybridDevice);
+    return this.request("PUT", SignalPaths.identityDevice(fp), { kind: "device" }, association);
+  }
+
+  lookupHybridDevices(fp: string) {
+    return this.json(HybridDeviceList, "GET", SignalPaths.identityDevices(fp), { kind: "device" });
   }
 
   lookupHybridDevice(fp: string) {
@@ -399,8 +408,8 @@ export class RelayClient {
     return this.request("POST", SignalPaths.hybridPrekeys(fp), { kind: "device" }, { device, prekeys });
   }
 
-  claimHybridPrekeys(fp: string) {
-    return this.request("POST", SignalPaths.hybridClaimPrekeys(fp), { kind: "device" });
+  claimHybridPrekeys(fp: string, device?: string) {
+    return this.request("POST", SignalPaths.hybridClaimPrekeys(fp), { kind: "device" }, device === undefined ? undefined : { device });
   }
 
   bindClaimHybrid(transferId: string, claimId: string, claimToken: string, hybridDevice: unknown) {

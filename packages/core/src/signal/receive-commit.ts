@@ -36,6 +36,23 @@ export function retryHybridAcknowledgements(
   return skipped;
 }
 
+/** After final payload verification the commit owns the sink. Remove it from
+ * disconnect cleanup before awaiting storage. A lost data channel may lose
+ * the final ACK, but must never delete a replay-protected download. */
+export async function commitLiveDownload<S extends { discard?: () => unknown }>(
+  pending: Map<string, S>, key: string, sink: S, record: () => Promise<void>,
+): Promise<boolean> {
+  if (pending.get(key) !== sink) return false;
+  pending.delete(key);
+  try {
+    await record();
+    return true;
+  } catch (error) {
+    await Promise.resolve(sink.discard?.()).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** Transport session IDs are ephemeral. A completed Live delivery uses the
  * verified manifest ID in history, active cards, archive and file storage. */
 export function liveDeliveryId(transfer: {

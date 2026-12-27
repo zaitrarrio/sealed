@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import {
-  commitHybridDownload, liveDeliveryId, releaseNativeSink, retryHybridAcknowledgements, stagedReceive,
+  commitHybridDownload, commitLiveDownload, liveDeliveryId, releaseNativeSink, retryHybridAcknowledgements, stagedReceive,
 } from "../../src/signal/receive-commit";
 
 it("never acknowledges a hybrid delivery before durable replay protection succeeds", async () => {
@@ -68,4 +68,31 @@ it("uses the verified transfer ID for completed Live history across transport se
   const done = { ...live, status: "done" };
   expect(liveDeliveryId(done)).toBe("AAAAAAAAAAAAAAAAAAAAAA");
   expect(liveDeliveryId({ ...done, id: "another-rtc" })).toBe(liveDeliveryId(done));
+});
+
+it("keeps a verified Live sink through disconnect while the replay write is in flight", async () => {
+  const sink = { discard: vi.fn(async () => undefined) };
+  const pending = new Map([["rtc", sink]]);
+  let release!: () => void;
+  const replay = new Promise<void>(resolve => { release = resolve; });
+  const commit = commitLiveDownload(pending, "rtc", sink, () => replay);
+  // Disconnect occurs while persistence is blocked.
+  await pending.get("rtc")?.discard();
+  pending.delete("rtc");
+  release();
+  await expect(commit).resolves.toBe(true);
+  expect(sink.discard).not.toHaveBeenCalled();
+  const duplicate = vi.fn(async () => undefined);
+  await expect(commitLiveDownload(pending, "rtc", sink, duplicate)).resolves.toBe(false);
+  expect(duplicate).not.toHaveBeenCalled();
+});
+
+it("cleans up a Live sink if replay persistence fails before ACK", async () => {
+  const sink = { discard: vi.fn(async () => undefined) };
+  const pending = new Map([["rtc", sink]]);
+  await expect(commitLiveDownload(pending, "rtc", sink, async () => {
+    throw new Error("quota");
+  })).rejects.toThrow("quota");
+  expect(pending.size).toBe(0);
+  expect(sink.discard).toHaveBeenCalledTimes(1);
 });

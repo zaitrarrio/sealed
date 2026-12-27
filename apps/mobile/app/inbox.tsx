@@ -51,7 +51,9 @@ export default function Inbox() {
   const [reopened, setReopened] = useState<Record<string, ReceivedFile[]>>({});
   const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
   const report = (e: unknown) => setFailure(errorMessage(e));
-  const reply = (peer?: string) => peer && peers[peer] ?
+  const peerName = (peer?: string) => !peer ? "One-time transfer" : peer === s.profile.fingerprint
+    ? "You, from another device" : peers[peer] ?? "Former contact";
+  const reply = (peer?: string) => peer && peer !== s.profile.fingerprint && peers[peer] ?
     <Button title="Reply" onPress={() => router.push({ pathname: "/send", params: { contact: peer } })} /> : null;
   const archive = (id: string, archived: boolean) =>
     <Button title={archived ? "Move to Inbox" : "Archive delivery"} onPress={() => {
@@ -153,11 +155,11 @@ export default function Inbox() {
       {folder === "inbox" && tasks.items.filter(task => matches(task.title + task.detail)).map(task =>
         <Card key={task.id}><P>{task.detail}</P><Button title={task.title} onPress={() => router.push(task.url as never)} /></Card>)}
       {history.filter(entry => folder === (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox"))
-        .filter(entry => matches([entry.id, entry.status, peers[entry.peer ?? ""]].join(" ")))
+        .filter(entry => matches([entry.id, entry.status, peerName(entry.peer)].join(" ")))
         .filter(entry => folder !== "inbox" || (!opened[entry.id] && !inbox.live.some(l => l.id === entry.id)))
         .sort((a,b) => Number(b.id === selected) - Number(a.id === selected))
         .map(entry => <Card key={entry.id}>
-          <B>{entry.peer ? peers[entry.peer] ?? "Former contact" : "One-time transfer"}</B>
+          <B>{peerName(entry.peer)}</B>
           <P>{entry.status} · {new Date(entry.at).toLocaleString()}</P>
           {entry.direction === "received" && <>
             {reopened[entry.id] ? <ReceivedFiles files={reopened[entry.id]!}/> :

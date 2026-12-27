@@ -36,6 +36,7 @@ export interface InitTransfer {
   transferId: string;
   mode: TransferMode;
   senderFp: string;
+  senderDevice: string;
   claimHash: string | null;
   uploadTokenHash: string;
   sizeBucket: number;
@@ -131,7 +132,7 @@ export class TransferDO extends DurableObject<Env> {
     this.hasSchema = true;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS transfer (
-        k INTEGER PRIMARY KEY CHECK (k = 1), id TEXT NOT NULL, mode TEXT NOT NULL, sender_fp TEXT NOT NULL, claim_hash TEXT,
+        k INTEGER PRIMARY KEY CHECK (k = 1), id TEXT NOT NULL, mode TEXT NOT NULL, sender_fp TEXT NOT NULL, sender_device TEXT NOT NULL, claim_hash TEXT,
         upload_hash TEXT NOT NULL, size_bucket INTEGER NOT NULL, max_segments INTEGER NOT NULL, max_padding INTEGER NOT NULL,
         max_total INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0,
         claim_state TEXT NOT NULL DEFAULT 'open', room_window_end INTEGER, room_cap INTEGER, room_approval TEXT,
@@ -174,11 +175,12 @@ export class TransferDO extends DurableObject<Env> {
     this.ensureSchema();
     const now = nowSeconds();
     this.sql.exec(
-      `INSERT INTO transfer (k, id, mode, sender_fp, claim_hash, upload_hash, size_bucket, max_segments, max_padding, max_total, created_at, expires_at, room_window_end, room_cap, room_approval)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO transfer (k, id, mode, sender_fp, sender_device, claim_hash, upload_hash, size_bucket, max_segments, max_padding, max_total, created_at, expires_at, room_window_end, room_cap, room_approval)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       p.transferId,
       p.mode,
       p.senderFp,
+      p.senderDevice,
       p.claimHash,
       p.uploadTokenHash,
       p.sizeBucket,
@@ -549,11 +551,13 @@ export class TransferDO extends DurableObject<Env> {
   // ------------------------------------------------------------------ paired delivery
 
   /** Grants device-signed download access to recipient devices (spec §6.4.2). */
-  async grant(senderFp: string, recipientFp: string, devices: string[]): Promise<Result<{ expiresAt: number }>> {
+  async grant(senderFp: string, recipientFp: string, devices: string[], senderDevice: string): Promise<Result<{ expiresAt: number }>> {
     const r = this.live();
     if (!r.ok) return r;
     const t = r.value;
     if (t.sender_fp !== senderFp) return fail(403, "forbidden", "not the sender of this transfer");
+    // Transfers created by the previous Worker have no sender_device column.
+    if (t["sender_device"] && t["sender_device"] !== senderDevice) return fail(403, "forbidden", "not the originating device");
     if (t.mode !== "paired") return fail(400, "bad_request", "only paired transfers are delivered to mailboxes");
     for (const d of devices) this.sql.exec("INSERT OR IGNORE INTO grants (fp, device) VALUES (?, ?)", recipientFp, d);
     return ok({ expiresAt: t.expires_at });

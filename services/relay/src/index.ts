@@ -284,6 +284,7 @@ app.post(Paths.transfers(), async (c) => {
       transferId,
       mode: req.mode,
       senderFp: auth.fp,
+      senderDevice: auth.deviceId,
       claimHash: req.claim_hash ?? null,
       uploadTokenHash: hashSecret(uploadToken),
       sizeBucket: req.size_bucket,
@@ -477,11 +478,11 @@ app.post(Paths.mailbox(":fp"), async (c) => {
   if (!isB64Id(req.transfer_id, TRANSFER_ID_BYTES)) throw Errors.badRequest("transfer_id must be 16 bytes");
   const t = transfer(c.env, req.transfer_id);
   // Validates sender ownership and mode, and yields the transfer expiry used as the mailbox TTL.
-  const { expiresAt } = unwrap(await t.grant(auth.fp, recipientFp, []));
+  const { expiresAt } = unwrap(await t.grant(auth.fp, recipientFp, [], auth.deviceId));
   const { devices } = unwrap(
     await identity(c.env, recipientFp).deliver({ transferId: req.transfer_id, senderFp: auth.fp, senderDevice: auth.deviceId, expiresAt, wraps: req.wraps }),
   );
-  unwrap(await t.grant(auth.fp, recipientFp, devices));
+  unwrap(await t.grant(auth.fp, recipientFp, devices, auth.deviceId));
   log({ event: "mailbox_delivered", transfer_id: req.transfer_id, count: devices.length });
   return c.json(OK);
 });
@@ -614,6 +615,13 @@ export async function sweep(env: Env, now = nowSeconds()): Promise<{ expired: nu
   const del = await env.DB.prepare("DELETE FROM transfers WHERE status IN ('expired', 'cancelled') AND expires_at <= ?").bind(now - ROW_RETENTION_SECONDS).run();
   const rows = del.meta.changes ?? 0;
   await env.DB.prepare("DELETE FROM invitations WHERE expires_at <= ?").bind(now - 30 * 86400).run();
+  await env.DB.prepare("DELETE FROM hybrid_mailbox WHERE expires_at <= ?").bind(now).run();
+  // An old mailbox entry may still need the prekey-to-owner mapping after the claim window closes.
+  await env.DB.prepare(
+    `DELETE FROM hybrid_prekeys WHERE expires_at <= ? AND NOT EXISTS (
+      SELECT 1 FROM hybrid_mailbox m WHERE m.recipient_device IS NULL AND m.acknowledged = 0
+      AND m.recipient_fp = hybrid_prekeys.fp AND m.prekey_id = hybrid_prekeys.prekey_id)`,
+  ).bind(now).run();
   await env.DB.prepare("DELETE FROM signal_vault_events WHERE expires <= ?").bind(now * 1000).run();
   const shards = await sweepShards(env, now);
   if (expired + orphans + rows + shards > 0) log({ event: "sweep", count: expired + orphans + rows + shards });

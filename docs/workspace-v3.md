@@ -10,6 +10,8 @@ The identity menu keeps the advanced transfer workspace at `/transfers`. For pri
 
 Standard Vaults opens Personal and the indexed shared catalog. See [Signal procedures](signal-parity.md) for setup, phone and desktop controls, supported requests and verification. Earlier workspace screenshots showing the transport chooser as Home document the advanced tools only.
 
+The first Signal merge requires relay migrations through 0006. For linked-device Inbox and the updated vault manager follow the [0007 upgrade sequence](signal-release.md#upgrade-sequence-and-rollback). Version checks use **Identity and devices** in the standard app. The enterprise entry displays its own build in the footer. Staging an uploaded Worker version leaves the active deployment unchanged until traffic is assigned.
+
 ## Isolated workspace
 
 Open the isolated enterprise workspace at `/enterprise`. Create a unique local passphrase of at least 12 characters for the enterprise workspace. Losing the passphrase or site data loses the corresponding key. Unlock is separate from [optional connected sign-in](../deploy/preview/identity.md). Switch to **Devices** and exchange signed public cards. Use independent people and browser profiles.

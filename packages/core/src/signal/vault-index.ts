@@ -1,9 +1,11 @@
 /** Local Signal vault catalog. A single CAS publishes a complete, sealed revision. */
 import { concat, fromUtf8, utf8 } from "../bytes";
 import { decode, encode, hash, open, random, seal, validatePublic, type Device, type Packet, type PublicDevice } from "../enterprise/crypto";
-import { verifyVault, type Vault, type VaultRequest, type VaultVote, type VaultWithdrawal } from "../enterprise/vault";
+import { verifyVault, type Vault, type LibraryRequest as VaultRequest, type VaultVote, type VaultWithdrawal } from "../enterprise/vault";
 import { createPersonalLibrary, createSharedLibrary, openPersonalFile, updatePersonalLibrary, verifyPersonalLibrary,
   type PersonalLibrary, type VaultFile } from "./vault-library";
+import type { LibraryPatch } from "../enterprise/vault-content";
+import type { AccessGrant } from "./contracts";
 import { LIBRARY_FILE_MAX, LIBRARY_MAX_FILES } from "./limits";
 import { VAULT_EVENT_LIMIT } from "../protocol/signal-api";
 import { refuseInactiveDevice } from "./replay";
@@ -17,6 +19,9 @@ export interface SharedState {
   votes: VaultVote[];
   withdrawals?: VaultWithdrawal[];
   consumed?: boolean;
+  /** Only present in the proposing device's encrypted snapshot until resolution. */
+  staged?: LibraryPatch;
+  grants?: AccessGrant[];
   /** Active signing device that delivered each remote decision. */
   votedBy?: Record<string, string>;
 }
@@ -37,7 +42,7 @@ export interface VaultIndex {
   folders: string[];
   items: VaultItem[];
   log: { at: number; id: string; action: string }[];
-  outbox: { id: string; to: string; packet: Packet; expiresAt: number }[];
+  outbox: { id: string; vaultId?: string; to: string; packet: Packet; expiresAt: number }[];
   seen: string[];
 }
 export interface SealedIndex { version: 2; generation: number; nonce: string; chunks: Packet[] }
@@ -142,6 +147,11 @@ function validate(index: VaultIndex, self: PublicDevice) {
     checkPolicy(v?.owner ?? self, item);
     if (v) {
       verifyVault(v, v.owner);
+      const staged = item.state?.staged;
+      const change = item.state?.request?.change;
+      if (staged && (change?.kind !== "files" || hash(staged) !== change.commitment || v.owner.id !== self.id)) {
+        throw new Error("Invalid staged change");
+      }
       if (v.id !== item.id || item.threshold !== v.threshold || hash(item.holders) !== hash(v.holders) ||
           v.circle !== (item.kind === "circle") || !v.holders.some(h => h.id === self.id)) throw new Error("Invalid vault policy");
     }

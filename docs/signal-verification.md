@@ -2,7 +2,43 @@
 
 This local review build has open release gates. See the [control register](signal-parity.md), [commands and rollback](signal-release.md) and [device lab](../apps/mobile/README.md#signal-device-lab).
 
-## Baseline
+## Linked delivery and protected management
+
+The [first merge](https://github.com/zaitrarrio/sealed/commit/0b5b0846f0c2f75aeb9764798078105609ed3b1b) passed [all seven jobs](https://github.com/zaitrarrio/sealed/actions/runs/52110208819). Opening those optimized preview assets locally exposed a blank page. The session instantiated its relay client before the shared chunk finished loading. [3c1416f](https://github.com/zaitrarrio/sealed/commit/3c1416fd9547b1847724ba60b87fff5d3c375238) defers that construction and adds an [offline Chromium startup gate](../apps/web/e2e/built-web.mjs). The rebuilt app reached onboarding and displayed the expected revision. The preview asset check also matched the full SHA and preview relay in the JavaScript. [Release CI](https://github.com/zaitrarrio/sealed/actions/runs/52112379442) passed all seven jobs on that release revision.
+
+The changes below extend that release on `feat/signal-followup`. Tests use disposable local accounts, browser authenticators and relay databases. They do not exercise hosted sign-in, physical devices, OS message delivery or hardware-backed keys.
+
+| Check | Evidence |
+| --- | --- |
+| Multi-device Inbox | [Four profiles](../apps/web/e2e/multi-device.e2e.ts) link one device on each side. The sender preserves the original pairing pin across a later device addition. Both receiving devices verify identical bytes, with the second coming online only after the first acknowledges. A sender sibling opens its copy without a Reply action. Revoking the added recipient blocks it on reload while the original recipient opens a second file. |
+| Vault management | The [five-profile workflow](../apps/web/e2e/vault-policy.e2e.ts) keeps a proposed two-of-four policy blocked at two approvals, applies it after the third, then reopens the original file under the new policy with two fresh approvals. The [two-profile workflow](../apps/web/e2e/vaults.e2e.ts) blocks retirement while nonempty, requires independent approvals to remove the last file, then requires another signed request, quorum and owner confirmation to retire it. Both profiles retain history after reload. [Core checks](../packages/core/test/signal/vault-index.test.ts) cover changing a three-person policy under the old threshold, adding files, patch mismatches, interrupted commits, expiring access and retirement blockers. |
+| TypeScript and local suites | All five workspaces typechecked. The Signal, identity and enterprise vault selection passed 59 tests. The complete web and mobile suites passed 97 and 65. JavaScript tools passed 41 tests across migrations, enterprise and preview identity. |
+| Relay and self-host | All 69 relay tests passed. The [self-hosted HTTP smoke test](../services/relay/test-selfhost/direct.e2e.ts) transferred a synthetic 3 MB file on an isolated loopback Worker with all seven migrations. Upgrade tests retain earlier mail, ciphertext and keys and reject hybrid key aliasing. |
+| Web and Expo | The Expo export produced both iOS and Android bundles. Separately built managed verify, hardware and export profiles passed. Two verify manifests compared byte-for-byte. Hardware policy refusal is a software check. |
+| Browser | **All 33 Chromium journeys passed in one development run in 9.6 minutes with three workers and no skips or retries.** That run includes the corrected optical receiver and the new policy test. An earlier single-worker run passed all 32 then-discovered tests in 14.5 minutes. The five-profile test independently passed against optimized assets. The first optimized run passed 31 of 32 in 14.1 minutes. One optical test tried to load the development server’s `/@fs` route, which is absent in production. The [independent receiver](../apps/web/e2e/optical-receiver.ts) now runs from a test-only module. A focused rerun on the same optimized assets verified the original bytes, name and check code. There was no second all-in-one optimized run. |
+| Release boundary | The release preview Workers were staged for 3c1416f. The connected preview still needed migrations 0005 and 0006 before activation. The per-device migration 0007 was exercised locally only. No production deployment, hosted test accounts or real messages were involved. |
+
+### Follow-up commands
+
+Use the prerequisites in the [release guide](signal-release.md). The two Chromium commands now discover 33 tests in nine files and provision separate databases. E2E output and synthetic screenshots were written outside the checkout. The local Worker logged intermittent socket disconnects, including an interrupted identity PUT during the parallel run. The independent reads, acknowledgments and revocation checks passed. No reliability claim is made for unreliable networks. Do not share traces or raw relay logs.
+
+```sh
+pnpm -r --workspace-concurrency=1 typecheck
+pnpm --filter @sealed/core exec vitest run test/signal test/identity test/enterprise/vault.test.ts --maxWorkers=1 --testTimeout=180000
+pnpm --filter @sealed/web exec vitest run --maxWorkers=1 --testTimeout=180000
+pnpm --filter @sealed/mobile exec vitest run --maxWorkers=1 --testTimeout=240000
+pnpm --filter @sealed/relay exec vitest run --maxWorkers=1 --testTimeout=180000
+node --test tools/signal/*.test.mjs tools/enterprise/*.test.mjs deploy/preview/identity.test.mjs
+pnpm --filter @sealed/mobile export --max-workers 1
+pnpm --filter @sealed/web e2e --trace=off --timeout=420000 --workers=3
+pnpm --filter @sealed/web e2e:built --trace=off --timeout=420000
+bash deploy/preview/build.sh
+pnpm --filter @sealed/web exec node e2e/built-web.mjs
+```
+
+The earlier baseline and run notes below document development history. The follow-up table supersedes their limits on device count, policy changes, retirement and browser coverage.
+
+## Original review baseline
 
 The workspace had no assigned checkout. The local branch `feat/signal-workspace` starts at `68672e91b957e2a1fbf63009dad9c04e2a7db39f`, PR 8 and the latest main observed at checkout. The initial tree was clean with no applicable repository AGENTS instructions. The design branch at `2d927dd` supplied the archived handoff. Its demo code, roles and sample data stay out of the clients.
 
@@ -19,14 +55,16 @@ See [browser tests](../apps/web/e2e) and [relay integration](../services/relay/t
 | S03 | In-person pairing and revoked links. Relay tests exercise competing acceptances, cancellation, decline, replacement, expiry and replay. | Full mismatch and interruption matrix on phones |
 | S04 | [QR](../apps/web/e2e/send.e2e.ts) selects local and Personal files, checks digits, prevents early release and compares downloads through a synthetic camera. | Camera focus, app interruptions, iCloud and Android file providers |
 | S05 | Same suite switches method without changing session, uses manual pickup, refuses a claim, checks reuse and cancels. | Share sheet dismissal and long real-time expiry on each client |
-| S06–07 | [Independent profiles](../apps/web/e2e/sealed.e2e.ts) exercise offline mailbox, Live, fallback and history. Compare multiple files, reopen encrypted bytes, save to Personal, archive, search, restore, and reply with a verified byte-for-byte return transfer. | Simultaneous push and vault reviews on actual devices |
-| S08 | [Vault browser](../apps/web/e2e/vaults.e2e.ts) creates folders, uploads, reloads, searches, previews, compares bytes, sorts, filters, edits a bulk selection and deletes. [Core](../packages/core/test/signal/vault-index.test.ts) exercises interrupted upgrades, concurrency, invalid selections, drafts and restricted deletion. | Imports from real phones, near-quota devices and larger rosters |
-| S09 | Core uses separate devices with a three-of-five policy, owner checks, revocation, retry, single use, denial, withdrawal, stale events and holds. See execution results for the smaller two-person browser flow. | Five independent UI clients, renewal, hold and expiry after backgrounding and restart |
-| S10 | Private Send stays separate on reload. Public and private optical, self-host, preview identity and isolated profiles have separate checks. | Deployment-specific provisioning and mixed-version fleet rehearsal |
+| S06–07 | [Independent profiles](../apps/web/e2e/sealed.e2e.ts) exercise offline mailbox, Live, fallback and history. Compare multiple files, reopen encrypted bytes, save to Personal, archive, search, restore, and reply with a verified byte-for-byte return transfer. [Four profiles](../apps/web/e2e/multi-device.e2e.ts) cover independent acknowledgment, a sender copy, reload, revocation and another delivery. | Simultaneous push and vault reviews on actual devices |
+| S08 | [Vault browser](../apps/web/e2e/vaults.e2e.ts) creates folders, uploads, reloads, searches, previews, compares bytes, sorts, filters, edits a bulk selection and deletes. [Core](../packages/core/test/signal/vault-index.test.ts) exercises interrupted upgrades, concurrency, invalid selections, drafts, rotation, old-quorum enforcement, staged edits and retirement blockers. The protected browser journey uses separate approvals for removal and retirement and checks retained history on both installations. | Imports from real phones, near-quota devices and larger rosters |
+| S09 | Core uses separate devices with a three-of-five policy, owner checks, revocation, retry, single use, denial, withdrawal, stale events and holds. [Five independent browser profiles](../apps/web/e2e/vault-policy.e2e.ts) change a three-of-five policy and vote from Inbox. A separate two-profile workflow uses signed read-only approvals. | Renewal, hold and expiry after backgrounding and restart on phones |
+| S10 | Private Send stays separate on reload. Public and private optical, self-host, preview identity and isolated profiles have separate checks. | Preview traffic activation, physical app links and mixed-version fleet rehearsal |
 
 ## Visual evidence
 
-The separate `Signal-review.zip` contains a local HTML comparison viewer with 48 paired screen sizes, nine additional browser frames and original-size PNGs. Open `Signal-review/index.html` after extraction. The reference uses the offline, script-enabled prototype without its scenario controls. All six scenarios were exercised, including both people, the requester, the custodian and the one-time recipient. The offline walkthrough was rerun with a longer click wait. Thirty reference frames were captured from the prototype and eighteen came from its walkthroughs at matching dimensions.
+The separate `Signal-followup-review.zip` includes 28 development browser captures of file selection, recipient choice, send review, Personal, deletion, creation and protected file changes. It also includes sanitized test summaries and the list of files changed since 3c1416f. Open `Signal-followup-review/index.html` after extraction.
+
+The earlier `Signal-review.zip` contains a local HTML comparison viewer with 48 paired screen sizes, nine additional browser frames and original-size PNGs. Open `Signal-review/index.html` after extraction. The reference uses the offline, script-enabled prototype without its scenario controls. All six scenarios were exercised, including both people, the requester, the custodian and the one-time recipient. The offline walkthrough was rerun with a longer click wait. Thirty reference frames were captured from the prototype and eighteen came from its walkthroughs at matching dimensions.
 
 The paired sizes are 1360 × 930, 393 × 852, 320 × 615 and 820 × 1040. Signal uses sparse local data, so the number of contacts, requests and files differs. It exposes explicit security prompts, an optional address, limited capabilities and the advanced transports. The empty Personal view and a 320 × 350 reduced-motion form with a focused long name add edge cases. That reduced viewport approximates a keyboard. The tests check page widths and selected drawer bounds. Visual review and those assertions do not establish pixel parity, every focus and hit target, OS keyboard avoidance, assistive technology support or native rendering.
 
@@ -44,7 +82,7 @@ The paired sizes are 1360 × 930, 393 × 852, 320 × 615 and 820 × 1040. Signal
 
 The [web styles](../apps/web/src/styles/signal.css) give the identity buttons and carousel controls 44 × 44 CSS pixels, main buttons a minimum height of 48 and [vault toolbar controls](../apps/web/src/styles/vaults.css) 50. [Expo carousel](../apps/mobile/src/ui/Carousel.tsx) targets have a 44-point minimum. Calculating sRGB relative luminance from the [shared tokens](../packages/tokens/src/index.ts) gives 17.76 to 1 for primary text on the background, 16.29 to 1 on the panel, 9.31 to 1 for muted text on the panel and 12.96 to 1 for mint on the panel. These checks cover solid token pairs. Gradients, disabled states, native font scaling and actual hit areas still require inspection.
 
-## Execution ledger
+## Execution ledger before the first merge
 
 | Check | Result |
 | --- | --- |
@@ -60,7 +98,7 @@ The [web styles](../apps/web/src/styles/signal.css) give the identity buttons an
 
 A filtered pass is evidence for the named cases only. The counts above overlap with focused reruns and should not be summed.
 
-## Follow-up runs
+## Follow-up checks on the original branch
 
 - Recursive TypeScript checks passed in all five workspace packages. Updated suites passed 96 web tests, 64 mobile tests, and all 42 tests under `packages/core/test/signal`. A separate run of the original wrong-FEC assertion passed in 119.75 seconds under its unchanged 180-second cap. Every failure from the combined core run was subsequently exercised successfully. The entire combined command was not run again from start to finish.
 - The initial relay suite passed 62 of 63. A paired self-copy assertion exceeded 60 seconds. That case passed separately, as did the additional commit-failure check inside hybrid delivery. The full rerun passed 63 of 63 with a 180-second test budget.
@@ -77,15 +115,15 @@ pnpm --filter @sealed/web e2e optical.e2e.ts -g 'filming a test stream|QR versio
 pnpm --filter @sealed/web e2e sealed.e2e.ts pairing.e2e.ts vaults.e2e.ts -g 'Sealed web client against|S02 |S03 |S09 ' --trace=off
 ```
 
-## Device revocation follow-up
+## Device revocation before the first merge
 
 With other builds stopped, a second full run passed 29 of 30. In the remaining case the original device received a conflicting link at sequence 3 when revoking the just-enrolled browser. The new browser can publish a signed medium-term prekey while an approval prompt is open.
 
 The [device operation](../packages/core/src/protocol/pairing.ts) now retries once after a verified prekey-only extension. A full snapshot must contain the previously verified head. Membership, recovery and inconsistent history changes prevent automatic retry. Two deterministic [relay tests](../services/relay/test/paired.test.ts) exercise both outcomes, and the [identity tests](../packages/core/test/identity/sigchain.test.ts) exercise an old snapshot after revocation.
 
-After this change all three consecutive runs of the previously failing browser test passed, including the reload and denial of access on the revoked browser. There was no further all-in-one browser run. The managed and preview checks described above preceded this last device change.
+After this change all three consecutive runs of the previously failing browser test passed, including the reload and denial of access on the revoked browser. The initial branch did not receive another full browser run before that merge. The managed and preview checks described above preceded this last device change.
 
-On the final code, recursive typechecking passed, all 45 Signal and identity tests passed, all 65 relay tests passed including the two new regressions, and both complete package suites passed with 96 web and 64 mobile tests. Vite rebuilt the standard entry with localhost origins. Expo exported both Android and iOS bundles. The build logged existing warnings about modules imported both dynamically and statically. No physical device, simulator or installed app was exercised.
+On the initial branch, recursive typechecking passed, all 45 Signal and identity tests passed, all 65 relay tests passed including the two new regressions, and both complete package suites passed with 96 web and 64 mobile tests. Vite rebuilt the standard entry with localhost origins. Expo exported both Android and iOS bundles. The build logged existing warnings about modules imported both dynamically and statically. No physical device, simulator or installed app was exercised.
 
 ```sh
 pnpm --filter @sealed/web e2e --trace=off --timeout=420000
@@ -110,7 +148,7 @@ The [association preflight](../apps/mobile/scripts/check-links.mjs) rejected the
 
 ## Product decisions and open limits
 
-- The desktop and mobile primary routes use private Send. Public optical remains explicit. A one-time recipient and a new contact have different proofs. In-person legacy contacts can require re-pairing before hybrid transfer. The relay currently advertises a single hybrid device per identity. Another device publication can invalidate a prior pin.
+- The desktop and mobile primary routes use private Send. Public optical remains explicit. A one-time recipient and a new contact have different proofs. In-person legacy contacts can require re-pairing before hybrid transfer. The [device-aware relay](../services/relay/src/hybrid-delivery.ts) requires each active device to republish a signed association. Original pins stay in force. A revoked pin needs fresh verification. Contacts and local vaults do not synchronize at enrollment. Live serves one device. Stored sends use a separate best-effort batch for sender siblings.
 - The browser retains encrypted deliveries up to 8 MiB and 99 files. Larger transfers require saving while available. Local activity metadata is visible to the same origin. Journal status reflects observed events and cannot imply a remote open. The optional workspace lock on supported devices is a screen privacy control. Software-only keys cannot satisfy a hardware requirement.
-- Standard requests are owner-initiated and cover one read of an entire signed revision. Review packets are limited to 480 KiB. Protected content and threshold are fixed. Configure the draft first. Only an empty local draft can be deleted. There is no signed retirement for a protected vault and no claim of erasing remote copies. See [ADR 0026](adr/0026-signal-vault-catalog.md).
+- Standard requests are owner-initiated and cover one read of an entire signed revision. Review packets are limited to 480 KiB. Changes to protected files, roster or threshold need the owner and original quorum. The owner supplies exact paths for removals. An empty draft can be deleted locally. A protected vault can be retired only after a separately signed empty revision. History and previous copies survive. See [ADR 0026](adr/0026-signal-vault-catalog.md).
 - A successful reconciliation checks the latest received decisions. It cannot provide global ordering against a delayed event arriving later. A complete rollback of a device backup or missing signed revisions needs separate recovery. Keep original migration slots and the current index. Follow [release and rollback](signal-release.md) before any rollout.

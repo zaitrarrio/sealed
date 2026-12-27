@@ -17,6 +17,7 @@ import { RelayError, type RelayClient } from "./client";
 import { downloadTransfer } from "./direct";
 import type { Device, PublicDevice } from "../enterprise/crypto";
 import { decodeHybridWrap, encodeHybridWrap, refuseHandledPackage, refuseInactiveDevice, wrapHybridCek } from "../signal/index";
+import { checkHybridMembership, hybridForSigner, lookupHybridTargets, type HybridTarget } from "./hybrid-targets";
 import { recipientFromPrekey } from "../signal/hybrid-device";
 import { commitHybridDownload } from "../signal/receive-commit";
 import type { HybridPrekeyPublic } from "../signal/contracts";
@@ -113,7 +114,9 @@ export interface PairedSendOptions {
   ttlSeconds?: number;
   source?: string;
   onProgress?: (bytes: number, total: number) => void;
-  hybrid?: { sender: Device; recipient: PublicDevice; self?: PublicDevice };
+  /** Signed per-device roster. The key verified in the pairing ceremony must
+   * still be present even when additional devices have joined the chain. */
+  hybrid?: { sender: Device; recipientPin?: string };
 }
 
 export interface PairedSendResult {
@@ -124,11 +127,59 @@ export interface PairedSendResult {
   recipients: number;
 }
 
+async function pairedTargets(o: PairedSendOptions, hybrid: NonNullable<PairedSendOptions["hybrid"]>) {
+  const signer = o.sender.keys.signing.publicKey;
+  if (!ctEqual(o.self.fingerprint, o.sender.fingerprint)) throw new Error("Sender identity changed.");
+  const [contact, own] = await Promise.all([
+    lookupHybridTargets(o.client, o.recipient, hybrid.recipientPin),
+    lookupHybridTargets(o.client, o.self),
+  ]);
+  if (!contact.length || contact.length !== activeDevices(o.recipient).length) {
+    throw new Error("A contact device is missing its signed delivery key. Ask them to open the updated app on each active device.");
+  }
+  if (hybridForSigner(own, signer).id !== hybrid.sender.public.id) throw new Error("Sender device key changed.");
+  const sameIdentity = ctEqual(o.self.fingerprint, o.recipient.fingerprint);
+  if (!sameIdentity && own.some(t => contact.some(c => c.device.id === t.device.id))) {
+    throw new Error("A hybrid key cannot represent two different identities.");
+  }
+  const siblings = sameIdentity ? [] : own.filter(t => !ctEqual(t.signingPublicKey, signer));
+  return { contact, siblings, missingSibling: !sameIdentity && own.length < activeDevices(o.self).length };
+}
+
+/** Each prekey belongs to one long-term hybrid device. The mailbox routes by
+ * that durable device ID even when the wrap addresses an ephemeral prekey. */
+async function hybridBatch(
+  client: RelayClient, chain: ChainState, targets: readonly HybridTarget[], sender: Device,
+  cek: Uint8Array, transferId: Uint8Array, expires: number, checkCancelled: () => void,
+) {
+  const fp = toB64url(chain.fingerprint);
+  const wraps = [];
+  for (const { device } of targets) {
+    checkCancelled();
+    let key = device;
+    let prekeyId: string | null = null;
+    try {
+      const claimed = await client.claimHybridPrekeys(fp, device.id) as { device: string; prekey: HybridPrekeyPublic };
+      if (claimed.device !== device.id) throw new Error("Prekey belongs to another device.");
+      key = recipientFromPrekey(device, claimed.prekey);
+      prekeyId = claimed.prekey.id;
+    } catch (error) {
+      // Only an empty device pool permits fallback to its long-term hybrid key.
+      if (!(error instanceof RelayError && error.status === 404)) throw error;
+    }
+    const wrap = wrapHybridCek(sender, key, cek, { mode: "paired", transferId, prekeyId, expires });
+    wraps.push({ device: device.id, prekey_id: prekeyId, wrap: toB64url(encodeHybridWrap(wrap)) });
+  }
+  return wraps;
+}
+
 /** Uploads an Envelope to the relay and delivers per-device wraps to the contact's (and own) mailboxes. */
 export async function sendToContact(o: PairedSendOptions): Promise<PairedSendResult> {
   const checkCancelled = () => {
     if (o.signal?.aborted) throw new Error("Send cancelled.");
   };
+  checkCancelled();
+  const targets = o.hybrid ? await pairedTargets(o, o.hybrid) : null;
   checkCancelled();
   const cek = randomBytes(32);
   const total = o.files.reduce((a, f) => a + f.size, 0);
@@ -163,43 +214,32 @@ export async function sendToContact(o: PairedSendOptions): Promise<PairedSendRes
 
     checkCancelled();
     let recipients = 0;
-    if (o.hybrid) {
+    if (o.hybrid && targets) {
       const expires = Date.now() + ttl * 1000;
-      const deliveries: { fp: Uint8Array; device: PublicDevice }[] = [{ fp: o.recipient.fingerprint, device: o.hybrid.recipient }];
-      if (o.hybrid.self && !ctEqual(o.self.fingerprint, o.recipient.fingerprint)) {
-        deliveries.push({ fp: o.self.fingerprint, device: o.hybrid.self });
-      }
-      for (const target of deliveries) {
+      const sender = o.hybrid.sender;
+      const deliver = async (chain: ChainState, devices: HybridTarget[]) => {
+        const wraps = await hybridBatch(o.client, chain, devices, sender, cek, transferIdBytes, expires, checkCancelled);
+        checkCancelled();
+        await Promise.all([checkHybridMembership(o.client, chain),
+          ...(chain === o.self ? [] : [checkHybridMembership(o.client, o.self)])]);
+        await o.checkRelease?.();
+        checkCancelled();
+        deliveryStarted = true;
+        await o.client.deliverHybrid(toB64url(chain.fingerprint), created.transfer_id, wraps);
+        recipients += wraps.length;
+      };
+      // The relay commits all of a contact's wraps in a single transaction.
+      await deliver(o.recipient, targets.contact);
+      let incomplete = targets.missingSibling;
+      if (targets.siblings.length) {
         try {
-          let recipient = target.device;
-          let prekeyId: string | null = null;
-          try {
-            const claimed = (await o.client.claimHybridPrekeys(toB64url(target.fp))) as { prekey: HybridPrekeyPublic };
-            recipient = recipientFromPrekey(target.device, claimed.prekey);
-            prekeyId = claimed.prekey.id;
-          } catch (error) {
-            // Only an empty pool permits fallback to the long-term hybrid key.
-            if (!(error instanceof RelayError && error.status === 404)) throw error;
-          }
-          const wrap = wrapHybridCek(o.hybrid.sender, recipient, cek, {
-            mode: "paired",
-            transferId: transferIdBytes,
-            prekeyId,
-            expires,
-          });
-          await o.checkRelease?.();
-          checkCancelled();
-          deliveryStarted = true;
-          await o.client.deliverHybrid(toB64url(target.fp), created.transfer_id, [
-            { device: recipient.id, prekey_id: prekeyId, wrap: toB64url(encodeHybridWrap(wrap)) },
-          ]);
-          recipients++;
-        } catch (error) {
-          if (!recipients) throw error;
-          // The contact already has a copy. Retrying the whole send would duplicate it.
-          o.onSelfCopyFailure?.();
+          await deliver(o.self, targets.siblings);
+        } catch {
+          // Retrying the entire upload would duplicate an accepted delivery.
+          incomplete = true;
         }
       }
+      if (incomplete) o.onSelfCopyFailure?.();
       return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
     }
     for (const target of [o.recipient, o.self]) {
@@ -274,11 +314,27 @@ export async function receivePaired(o: ReceivePairedOptions): Promise<Manifest> 
 
 export interface HybridMailboxItem {
   transfer_id: string;
+  /** Authenticated chain signer. Pre-association mailbox rows lack this field. */
+  sender_device?: string | null;
+  created_at?: number;
   device: string;
   sender_fp: string;
   prekey_id: string | null;
   wrap: string;
   expires_at: number;
+}
+
+/** Keep the authenticated sender and target separate while presenting both
+ * classical and hybrid items through the existing Inbox list. */
+export type PairedMailboxItem = MailboxItem & { hybridTarget?: string };
+export function hybridInboxItem(h: HybridMailboxItem, fallbackCreated: number): PairedMailboxItem {
+  return {
+    transfer_id: h.transfer_id, sender_fp: h.sender_fp,
+    sender_device: h.sender_device ?? h.device,
+    ...(h.sender_device ? { hybridTarget: h.device } : {}),
+    prekey_id: h.prekey_id, wrap: h.wrap,
+    created_at: h.created_at ?? fallbackCreated, expires_at: h.expires_at,
+  };
 }
 
 /** Opens a hybrid mailbox delivery. Prekey secrets are supplied by the client store. */
@@ -299,6 +355,10 @@ export async function receiveHybridPaired(o: {
 }): Promise<Manifest> {
   refuseInactiveDevice(o.deviceActive ?? true);
   refuseHandledPackage(o.handled ?? [], o.item.transfer_id);
+  if (o.item.sender_device && o.item.device !== o.recipient.public.id) throw new Error("wrong-recipient");
+  if (o.item.sender_device && (!o.requireSigner || o.item.sender_device !== toB64url(o.requireSigner))) {
+    throw new Error("Envelope signer does not match the mailbox sender.");
+  }
   const wrap = decodeHybridWrap(fromB64url(o.item.wrap));
   const opener = o.prekeyOpener ?? o.recipient;
   const { openHybridCek } = await import("../signal/hybrid-wrap");

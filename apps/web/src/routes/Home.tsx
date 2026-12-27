@@ -45,7 +45,7 @@ function Dashboard() {
     void vaultRepository().then(repo => repo.read()).then(index => {
       if (current) setVaults([
         { id: "", title: "Personal", detail: (index.personal?.library.entries.length ?? 0) + " files" },
-        ...index.items.map(item => ({ id: item.id, title: item.name, detail: item.state ? item.kind + " · " + item.threshold + " approvals" : "Draft" })),
+        ...index.items.filter(item => !item.state?.vault.retired).map(item => ({ id: item.id, title: item.name, detail: item.state ? item.kind + " · " + item.threshold + " approvals" : "Draft" })),
       ]);
     }).catch(() => { if (current) setContactError("Open Vaults to check the library index."); });
     void listContacts().then(list => { if (current) setPeople(list); }, () => { if (current) setContactError("Could not load contacts."); });
@@ -109,7 +109,8 @@ function Dashboard() {
         {recent.map((row, n) => {
           const isNew = n < unread.length;
           return <Link key={row.id} className={"signal-row" + (!isNew || n >= 2 ? " wide-only" : "")} to={"/inbox?item=" + encodeURIComponent(row.id)}>
-            <span className="file-icon">▤</span><span><strong>{people?.find(c => c.id === row.peer)?.displayName ?? (row.peer ? "Paired delivery" : "One-time transfer")}</strong>
+            <span className="file-icon">▤</span><span><strong>{row.peer && row.peer === profile.fingerprint
+              ? "You, from another device" : people?.find(c => c.id === row.peer)?.displayName ?? (row.peer ? "Paired delivery" : "One-time transfer")}</strong>
             <small>{isNew ? "Unread" : "Opened"}</small></span><time>{new Date(row.at).toLocaleDateString()}</time></Link>;
         })}
       </section>

@@ -76,7 +76,8 @@ function Returning() {
     }))} />
     <Row between><H2>Unread files</H2><Button title="View all" small tone="ghost" onPress={() => router.push("/inbox")} /></Row>
     {unread.slice(0, 2).map(item => <Tile key={item.id}
-      title={people.find(c => c.id === item.peer)?.displayName ?? "New delivery"}
+      title={item.peer && item.peer === profile.fingerprint
+        ? "You, from another device" : people.find(c => c.id === item.peer)?.displayName ?? "New delivery"}
       desc={new Date(item.at).toLocaleString()} onPress={() => router.push({ pathname: "/inbox", params: { item: item.id } })} />)}
     {!unread.length && <P>No unread files</P>}
   </Screen>;

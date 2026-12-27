@@ -37,8 +37,8 @@ export default function SendToContact() {
   const online = s.presence?.online.get(fp) ?? 0;
 
   const detail = delivery === "inbox"
-    ? "Queue encrypted files in Inbox for up to 30 days."
-    : online > 0 ? "Try a direct connection. Use Inbox if interrupted or over 64 MiB."
+    ? "Queue encrypted files on each active device for up to 30 days."
+    : online > 0 ? "Connect to one device. Use Inbox if interrupted or over 64 MiB."
     : "Offline. Live will use Inbox unless a device connects.";
   return (
     <Screen>

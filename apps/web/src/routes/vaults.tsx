@@ -97,19 +97,21 @@ function Policy({ b }: { b: VaultBrowser }) {
         "Data requires at least two approvals. Policy changes also require the owner."}</p>
       <fieldset className="v-choices"><legend>Custodians</legend>
         <p>✓ This device · Owner</p>
+        {b.unavailableHolders.map(id => <button className="btn" key={id} type="button"
+          onClick={() => b.change(() => b.holders = toggleVaultChoice(b.holders, id))}>Remove unavailable custodian {b.label(id)}</button>)}
         {b.contacts.map(c => <label key={c.id}><input type="checkbox" checked={b.holders.includes(c.id)}
           onChange={() => b.change(() => b.holders = toggleVaultChoice(b.holders, c.id))}/>{c.name}</label>)}
       </fieldset>
       {!b.contacts.length && <Notice><Link to="/pair">Pair a contact</Link> to verify their custodian device. Earlier contacts may need to pair again.</Notice>}
-      <label className="field">Approvals required<select value={b.threshold} disabled={rotate}
+      <label className="field">Approvals required<select value={b.threshold} disabled={b.busy}
         onChange={e => b.change(() => b.threshold = Number(e.target.value))}>
         {Array.from({ length: Math.max(b.minimum, b.threshold, Math.min(30, b.holders.length + 1)) - b.minimum + 1 },
           (_, i) => <option key={i} value={i + b.minimum}>{i + b.minimum} approvals</option>)}
       </select></label>
-      {rotate ? <><Notice>Current custodians must approve before the new roster takes effect. The signed threshold stays fixed.</Notice>
+      {rotate ? <><Notice>The current approval count and owner vote still apply. Changes take effect after approval and fresh verification.</Notice>
         <Purpose b={b}/></> : <p>Creates an empty draft. Protection starts when you add the first set of files.</p>}
     </>}
-    <button className="btn primary" disabled={b.busy || (rename ? !b.name.trim() : !b.validPolicy)}>{rotate ? "Request replacement" : b.screen === "Create vault" ? "Create vault" : "Save changes"}</button>
+    <button className="btn primary" disabled={b.busy || (rename ? !b.name.trim() : !b.validPolicy) || (rotate && !b.purpose.trim())}>{rotate ? "Request policy change" : b.screen === "Create vault" ? "Create vault" : "Save changes"}</button>
     <button type="button" className="btn ghost" onClick={() => b.close(true)}>Cancel</button>
   </form>;
 }
@@ -144,18 +146,21 @@ function VaultDrawer({ b }: { b: VaultBrowser }) {
           <button className="btn" onClick={() => b.show("Edit draft")}>Edit draft</button>
           <button className="btn v-danger" onClick={() => b.show("Delete vault")}>Delete vault</button>
         </> : <>
-          {b.owner && <>
+          {b.owner && !b.retired && <>
             <button className="btn" onClick={() => b.show("Rename vault")}>Rename vault</button>
-            <button className="btn" disabled={b.pending || b.state.vault.hold}
-              onClick={() => { b.purpose = ""; b.show("Replace custodians"); }}>Replace custodians</button>
+            <button className="btn" disabled={!b.canManage} onClick={() => b.show("Replace custodians")}>Edit approval policy and custodians</button>
+            <button className="btn" disabled={!b.canManage} onClick={() => b.show("Change files")}>Change files</button>
             <button className="btn" disabled={b.busy || b.pending}
               onClick={() => void b.run((x, i) => x.hold(i, b.selected, !b.state!.vault.hold))}>{b.state.vault.hold ? "Release hold" : "Place hold"}</button>
+            <button className="btn v-danger" disabled={!b.canManage || !!b.retirementReason}
+              onClick={() => b.show("Retire vault")}>Retire vault</button>
+            <p>{b.retirementReason || "The vault is empty. Retirement needs a separate vote."}</p>
           </>}
-          <p>Protected vaults contain signed revisions. Resolve active requests before changing policy or holds. Only empty local drafts can be deleted.</p>
+          {b.retired && <p>Retired. History remains available. This vault cannot be reopened.</p>}
         </>}
       </> : <p>Personal belongs to this device. It cannot be deleted.</p>}
       <button className="btn" onClick={() => b.show("History")}>History</button>
-      <button className="btn primary" onClick={() => b.close()}>Open vault</button>
+      {!b.retired && <button className="btn primary" onClick={() => b.close()}>Open vault</button>}
     </>}
     {screen === "History" && <>
       {(b.index?.log ?? []).filter(entry => entry.id === b.selected).reverse().map((entry, i) =>
@@ -169,6 +174,35 @@ function VaultDrawer({ b }: { b: VaultBrowser }) {
       <button className="btn" onClick={() => b.close(true)}>Cancel</button>
     </>}
     {["Create vault", "Edit draft", "Replace custodians", "Rename vault"].includes(screen) && <Policy b={b}/>}
+    {(screen === "Change files" || screen === "Retire vault") && <form className="stack-lg" onSubmit={event => {
+      event.preventDefault();
+      if (!b.busy) void b.proposeChange();
+    }}>
+      <p>{b.title} · revision {b.state?.vault.revision} · {selected?.threshold} approvals including the owner</p>
+      {screen === "Retire vault" ? <Notice tone="danger">Permanently retire this empty vault? Signed history and prior encrypted revisions remain.
+        Previously delivered copies cannot be erased.</Notice> : <>
+        <p>Choose additions or list exact paths to remove. To replace a file, include its path in both.
+          The current version stays protected until the owner and current quorum approve.</p>
+        <label className="field">Add files<input type="file" multiple disabled={b.busy} onChange={e => {
+          const files = Array.from(e.target.files ?? []).map(blob => ({ blob, path: blob.name, mediaType: blob.type || "application/octet-stream" }));
+          e.target.value = "";
+          void b.stage(() => readFiles(files));
+        }}/></label>
+        {!!b.additions.length && <label className="field">Destination folder (optional)<input value={b.destination}
+          onChange={e => b.change(() => b.destination = e.target.value)} placeholder="Research/Field"/></label>}
+        {b.additions.map((file, i) => <button key={i} className="btn" type="button" disabled={b.busy}
+          onClick={() => b.removeAddition(i)}>Remove addition · {file.path} · {file.bytes.length} bytes</button>)}
+        <label className="field">Remove paths, one per line<textarea value={b.removeText} placeholder="Research/Field/Report.txt"
+          onChange={e => b.change(() => b.removeText = e.target.value)}/></label>
+        <p>Review {b.additions.length} {b.additions.length === 1 ? "addition" : "additions"} and {b.removalPaths.length} {b.removalPaths.length === 1 ? "removal" : "removals"}. Custodians see counts and a signed commitment.
+          Their review does not open any files.</p>
+      </>}
+      <Purpose b={b}/>
+      <button className={"btn " + (screen === "Retire vault" ? "danger" : "primary")}
+        disabled={b.busy || !b.canManage || !b.purpose.trim() || (screen === "Change files" ? !b.additions.length && !b.removalPaths.length : !!b.retirementReason)}>
+        {screen === "Change files" ? "Request file changes" : "Request retirement"}</button>
+      <button type="button" className="btn" onClick={() => b.close(true)}>Cancel</button>
+    </form>}
     {screen === "Request access" && <form className="stack-lg" onSubmit={e => {
       e.preventDefault();
       void b.run((x, i) => x.request(i, b.selected, b.purpose, b.action, b.minutes));
@@ -233,7 +267,7 @@ function Custody({ b }: { b: VaultBrowser }) {
       {(vault.circle || (request && request.action !== "open")) && " · Owner required"}</p>
     {vault.leaseUntil && <p>Lease ends {new Date(vault.leaseUntil).toLocaleString()}</p>}
     {request && <>
-      <p>{b.label(request.requester.id)} requested {request.action === "open" ? "read-only access to all files" : request.action}. {request.purpose}</p>
+      <p>{b.label(request.requester.id)} requested {b.changeDescription || (request.action === "open" ? "read-only access to all files" : request.action)}. {request.purpose}</p>
       <p>Deadline {new Date(request.expiresAt).toLocaleString()} · revision {vault.revision}</p>
       {request.rotation && <p>Replacement roster · {request.rotation.holders.map(h => b.label(h.id)).join(", ")}</p>}
       {votes.map(v => <p key={v.voter}>{b.label(v.voter)} · {v.approved ? "Approved" : "Denied"}</p>)}
@@ -242,14 +276,14 @@ function Custody({ b }: { b: VaultBrowser }) {
         <button className="btn" disabled={b.busy} onClick={() => void b.run((x, i) => x.decide(i, b.selected, false))}>Deny</button>
       </div>}
     </>}
-    {b.owner && !vault.hold && <>
+    {b.owner && !b.retired && !vault.hold && <>
       {!b.pending ? <div className="row">
         <button className="btn primary" onClick={() => b.request("open")}>Request access</button>
         {vault.circle && <button className="btn" onClick={() => b.request("renew")}>Request renewal</button>}
         {vault.emergency && <button className="btn" onClick={() => b.request("recover")}>Emergency read</button>}
       </div> : <div className="row">
         {b.status === "Ready" && <button className="btn primary" disabled={b.busy} onClick={() => void b.complete()}>
-          {request?.action === "renew" ? "Renew lease" : request?.action === "rotate" ? "Apply replacement" : "Open read-only"}</button>}
+          {b.completeLabel}</button>}
         <button className="btn" disabled={b.busy} onClick={() => void b.run((x, i) => x.withdraw(i, b.selected))}>Withdraw</button>
       </div>}
     </>}
@@ -308,7 +342,7 @@ export function VaultsPage() {
         <button className="btn v-danger" disabled={b.busy || !matches.some(r => r.empty)} onClick={() => b.show("Delete items")}><Icon name="Delete"/>Delete</button>
       </div>}
       {!b.personal && !b.state && <div className="stack">
-        <Notice>Empty local draft. Add files together to protect this vault. Shared contents are read only after creation. The encrypted review packet must fit within 480 KiB including the roster.</Notice>
+        <Notice>Empty local draft. Add files together to protect this vault. Future changes need the owner and current quorum. The encrypted review packet must fit within 480 KiB including the roster.</Notice>
         {upload}
         <button className="btn" onClick={() => b.show("Vault settings")}>Vault settings</button>
       </div>}

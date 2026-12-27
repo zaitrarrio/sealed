@@ -8,6 +8,7 @@
  * approval. A quorum with the original keys or an authorized plaintext recipient
  * can retain copies. This module intentionally offers no destructive operation.
  */
+import { changeLibraryBytes, type LibraryChange, type LibraryPatch } from "./vault-content";
 import { combine, split } from "shamir-secret-sharing";
 import { aesGcmSealSync, aesGcmOpenSync } from "../crypto/primitives";
 import {
@@ -44,6 +45,10 @@ export interface Vault {
   nonce: string;
   ciphertext: string;
   shares: Packet[];
+  /** Signed Signal metadata. No earlier revisions are erased on retirement. */
+  transition?: string;
+  empty?: true;
+  retired?: true;
   signature: string;
 }
 
@@ -51,8 +56,11 @@ interface Roster {
   holders: PublicDevice[];
   emergency: PublicDevice | null;
 }
-export interface VaultRequest {
-  type: "sealed-request";
+/** Offline packet readers only import the original request discriminant. */
+export type VaultRequest = LibraryRequest & { type: "sealed-request"; change?: never };
+export interface LibraryRequest {
+  type: "sealed-request" | "sealed-library-change-v1";
+  change?: LibraryChange;
   id: string;
   vaultId: string;
   manifest: string;
@@ -136,6 +144,7 @@ function issue(owner: Device, body: Omit<Vault, "signature">): Vault {
 async function encryptRevision(
   owner: Device, group: Roster, threshold: number, bytes: Uint8Array,
   circle: boolean, previous?: Vault, renew = false,
+  change?: { transition: string; empty: boolean; retired: boolean },
 ): Promise<Vault> {
   roster(owner.public, group, threshold, circle);
   const { holders, emergency } = copyRoster(group);
@@ -173,6 +182,9 @@ async function encryptRevision(
       owner: owner.public, holders, threshold, circle,
       leaseUntil: circle ? (previous && !renew ? previous.leaseUntil : now + LEASE_MS) : null,
       hold: previous?.hold ?? false, createdAt: previous?.createdAt ?? now, updatedAt: now,
+      ...(change ? { transition: change.transition } : {}),
+      ...((change?.empty ?? previous?.empty) ? { empty: true } : {}),
+      ...(change?.retired ? { retired: true } : {}),
       emergency, nonce: encode(nonce), ciphertext, shares,
     });
   } finally {
@@ -206,6 +218,9 @@ export function verifyVault(v: Vault, owner: PublicDevice, previous?: Vault, las
       v.leaseUntil <= v.updatedAt + LEASE_MS : v.leaseUntil === null), "invalid policy");
   requireRule(typeof v.ciphertext === "string" && v.ciphertext.length <= Math.ceil((MAX_BYTES + 32) * 4 / 3) + 2 &&
     decode(v.nonce).length === 12 && decode(v.id).length === 24 && decode(v.epoch).length === 24, "invalid packet");
+  requireRule((v.transition === undefined || decode(v.transition).length === 48) &&
+    (v.empty === undefined || v.empty === true) &&
+    (v.retired === undefined || (v.retired === true && v.empty && v.transition && !v.hold)), "invalid retirement");
   roster(v.owner, v, v.threshold, v.circle);
   requireRule(Array.isArray(v.shares) && v.shares.length === v.holders.length && v.shares.every((s, i) =>
     s.sender === owner.id && s.recipient === v.holders[i]!.id), "incorrect share assignment");
@@ -214,16 +229,19 @@ export function verifyVault(v: Vault, owner: PublicDevice, previous?: Vault, las
   if (previous) {
     const before = hash(previous);
     requireRule(v.id === previous.id && v.owner.id === previous.owner.id &&
-      (hash(v) === before || (v.parent === before && v.revision === previous.revision + 1 &&
+      (hash(v) === before || (!previous.retired && !v.transition && !v.retired && v.empty === previous.empty && v.parent === before && v.revision === previous.revision + 1 &&
         v.updatedAt >= previous.updatedAt && v.createdAt === previous.createdAt &&
         v.circle === previous.circle && v.threshold === previous.threshold)), "stale or forked revision");
   }
 }
 
-function validateIntent(v: Vault, r: Omit<VaultRequest, "signature">, requester: PublicDevice, now: number): void {
+function validateIntent(v: Vault, r: Omit<LibraryRequest, "signature">, requester: PublicDevice, now: number, library = false): void {
   validatePublic(requester);
   validatePublic(r.requester);
-  requireRule(r.type === "sealed-request" && r.vaultId === v.id && r.manifest === hash(v) &&
+  const change = r.type === "sealed-library-change-v1";
+  requireRule(!v.retired && (change ? library && !v.hold && r.change && r.action === "rotate" :
+    r.type === "sealed-request" && r.change === undefined), "unexpected request type or retired vault");
+  requireRule(r.vaultId === v.id && r.manifest === hash(v) &&
     requester.id === r.requester.id && decode(r.id).length === 24, "requester or revision mismatch");
   requireRule(typeof r.purpose === "string" && r.purpose.trim().length > 0 &&
     r.purpose.length <= 160 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(r.purpose),
@@ -237,9 +255,16 @@ function validateIntent(v: Vault, r: Omit<VaultRequest, "signature">, requester:
   if (r.action !== "open") requireRule(requester.id === v.owner.id, "owner request required");
   if (r.action === "renew") requireRule(v.circle, "only a Circle Vault has a lease");
   if (r.action === "recover") requireRule(v.emergency !== null, "no emergency officer");
-  if (r.action === "rotate") {
+  if (change && r.change?.kind !== "policy") {
+    requireRule(r.rotation === null, "unexpected roster");
+    const patch = r.change;
+    requireRule(patch && (patch.kind === "retire" ? v.empty === true :
+      patch.kind === "files" && Number.isInteger(patch.additions) && Number.isInteger(patch.removals) &&
+      patch.additions >= 0 && patch.additions <= 256 && patch.removals >= 0 && patch.removals <= 256 &&
+      patch.removals + patch.additions > 0 && decode(patch.commitment).length === 48), "invalid library change");
+  } else if (r.action === "rotate") {
     requireRule(r.rotation, "specify the replacement group");
-    roster(v.owner, r.rotation, v.threshold, v.circle);
+    roster(v.owner, r.rotation, r.change?.kind === "policy" ? r.change.threshold : v.threshold, v.circle);
   } else requireRule(r.rotation === null, "unexpected replacement group");
   if (r.action === "open" || r.action === "rotate") {
     requireRule(v.leaseUntil === null || now < v.leaseUntil, "lease expired");
@@ -260,15 +285,28 @@ export function requestVault(
   return { ...body, signature: sign(requester, REQUEST, body) };
 }
 
-export function verifyRequest(v: Vault, r: VaultRequest, requester: PublicDevice): void {
+/** Distinct request type. Unaware clients reject it instead of displaying it as an ordinary rotation. */
+export function requestLibraryChange(v: Vault, owner: Device, purpose: string, change: LibraryChange, rotation?: Roster): LibraryRequest {
+  verifyVault(v, owner.public);
+  const createdAt = time();
+  const body: Omit<LibraryRequest, "signature"> = {
+    type: "sealed-library-change-v1", id: encode(random(24)), vaultId: v.id, manifest: hash(v),
+    requester: owner.public, purpose: purpose.trim(), action: "rotate", change: { ...change },
+    rotation: rotation ? copyRoster(rotation) : null, createdAt, expiresAt: createdAt + REQUEST_MS,
+  };
+  validateIntent(v, body, owner.public, createdAt, true);
+  return { ...body, signature: sign(owner, REQUEST, body) };
+}
+
+export function verifyRequest(v: Vault, r: LibraryRequest, requester: PublicDevice, library = false): void {
   verifyVault(v, v.owner);
   const { signature, ...body } = r;
-  validateIntent(v, body, requester, time());
+  validateIntent(v, body, requester, time(), library);
   requireRule(verify(requester, REQUEST, body, signature), "invalid request signature");
 }
 
-export function voteVault(v: Vault, r: VaultRequest, requester: PublicDevice, holder: Device, approve: boolean): VaultVote {
-  verifyRequest(v, r, requester);
+export function voteVault(v: Vault, r: LibraryRequest, requester: PublicDevice, holder: Device, approve: boolean, library = false): VaultVote {
+  verifyRequest(v, r, requester, library);
   const index = v.holders.findIndex((device) => device.id === holder.public.id);
   requireRule(index !== -1 && typeof approve === "boolean", "invalid custodian or decision");
   const intent = hash(r);
@@ -288,7 +326,7 @@ export function voteVault(v: Vault, r: VaultRequest, requester: PublicDevice, ho
   return { ...body, signature: sign(holder, VOTE, body) };
 }
 
-function checkedVoter(v: Vault, r: VaultRequest, vote: VaultVote, now: number): PublicDevice {
+function checkedVoter(v: Vault, r: LibraryRequest, vote: VaultVote, now: number): PublicDevice {
   const { signature, ...body } = vote;
   const holder = v.holders.find(d => d.id === vote.voter);
   requireRule(holder && vote.type === "sealed-vote" && vote.requestId === r.id && vote.vaultId === v.id &&
@@ -301,13 +339,13 @@ function checkedVoter(v: Vault, r: VaultRequest, vote: VaultVote, now: number): 
   return holder;
 }
 
-export function verifyVote(v: Vault, r: VaultRequest, vote: VaultVote): void {
-  verifyRequest(v, r, r.requester);
+export function verifyVote(v: Vault, r: LibraryRequest, vote: VaultVote, library = false): void {
+  verifyRequest(v, r, r.requester, library);
   checkedVoter(v, r, vote, time());
 }
 
-export function withdrawVault(v: Vault, r: VaultRequest, requester: Device): VaultWithdrawal {
-  verifyRequest(v, r, requester.public);
+export function withdrawVault(v: Vault, r: LibraryRequest, requester: Device, library = false): VaultWithdrawal {
+  verifyRequest(v, r, requester.public, library);
   const body: Omit<VaultWithdrawal, "signature"> = {
     type: "sealed-withdrawal", requestId: r.id, vaultId: v.id, requester: requester.public.id,
     intent: hash(r), at: time(),
@@ -315,8 +353,8 @@ export function withdrawVault(v: Vault, r: VaultRequest, requester: Device): Vau
   return { ...body, signature: sign(requester, WITHDRAW, body) };
 }
 
-export function verifyWithdrawal(v: Vault, r: VaultRequest, withdrawal: VaultWithdrawal): void {
-  verifyRequest(v, r, r.requester);
+export function verifyWithdrawal(v: Vault, r: LibraryRequest, withdrawal: VaultWithdrawal, library = false): void {
+  verifyRequest(v, r, r.requester, library);
   const { signature, ...body } = withdrawal;
   requireRule(body.type === "sealed-withdrawal" && body.requestId === r.id && body.vaultId === v.id &&
     body.requester === r.requester.id && body.intent === hash(r) && Number.isSafeInteger(body.at) &&
@@ -324,9 +362,9 @@ export function verifyWithdrawal(v: Vault, r: VaultRequest, withdrawal: VaultWit
 }
 
 async function releaseBytes(
-  v: Vault, r: VaultRequest, requester: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[],
+  v: Vault, r: LibraryRequest, requester: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[], library = false,
 ): Promise<Uint8Array> {
-  verifyRequest(v, r, requester.public);
+  verifyRequest(v, r, requester.public, library);
   requireRule(Array.isArray(withdrawals) && withdrawals.length === 0, "request withdrawn");
   requireRule(Array.isArray(votes) && votes.length >= v.threshold && votes.length <= v.holders.length, "quorum required");
   const now = time();
@@ -380,14 +418,14 @@ async function releaseBytes(
 
 /** An emergency recovery is a separate five-minute, owner-only read. It cannot extend the lease. */
 export async function openVault(
-  v: Vault, r: VaultRequest, requester: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[] = [],
+  v: Vault, r: LibraryRequest, requester: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[] = [],
 ): Promise<Uint8Array> {
   requireRule(r.action === "open" || r.action === "recover", "not an access request");
   return releaseBytes(v, r, requester, votes, withdrawals);
 }
 
 export async function renewVault(
-  v: Vault, r: VaultRequest, owner: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[] = [],
+  v: Vault, r: LibraryRequest, owner: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[] = [],
 ): Promise<Vault> {
   requireRule(r.action === "renew", "renewal request required");
   const roster = copyRoster(v);
@@ -398,7 +436,7 @@ export async function renewVault(
 
 /** Incoming device keys and emergency role are signed in the request before anyone votes. */
 export async function rotateVault(
-  v: Vault, r: VaultRequest, owner: Device, votes: VaultVote[], holders: PublicDevice[],
+  v: Vault, r: LibraryRequest, owner: Device, votes: VaultVote[], holders: PublicDevice[],
   withdrawals: VaultWithdrawal[] = [],
 ): Promise<Vault> {
   requireRule(r.action === "rotate" && r.rotation && hash(r.rotation.holders) === hash(holders), "replacement group mismatch");
@@ -411,7 +449,56 @@ export async function rotateVault(
 /** A hold changes no key. Preserve old ciphertext and revisions in the records system. */
 export function setVaultHold(v: Vault, owner: Device, hold: boolean): Vault {
   verifyVault(v, owner.public);
-  requireRule(typeof hold === "boolean" && hold !== v.hold, "hold is already in this state");
-  const { signature: _old, ...body } = v;
+  requireRule(!v.retired && typeof hold === "boolean" && hold !== v.hold, "hold is already in this state");
+  const { signature: _old, transition: _prior, ...body } = v;
   return issue(owner, { ...body, revision: v.revision + 1, updatedAt: time(), hold, parent: hash(v) });
+}
+
+/** Verify the old quorum at the signed revision time without ever exposing its shares. */
+export function verifyLibraryRevision(previous: Vault, next: Vault, request: LibraryRequest, votes: VaultVote[]) {
+  verifyVault(previous, previous.owner);
+  verifyVault(next, previous.owner);
+  const { signature, ...body } = request;
+  const change = request.change;
+  requireRule(change && request.type === "sealed-library-change-v1" &&
+    verify(previous.owner, REQUEST, body, signature), "invalid change signature");
+  validateIntent(previous, body, previous.owner, next.updatedAt, true);
+  const target = request.rotation ?? previous;
+  requireRule(next.id === previous.id && next.revision === previous.revision + 1 && next.parent === hash(previous) &&
+    next.transition === hash(request) && next.createdAt === previous.createdAt && next.epoch !== previous.epoch &&
+    next.leaseUntil === previous.leaseUntil && next.circle === previous.circle && !next.hold &&
+    next.threshold === (change.kind === "policy" ? change.threshold : previous.threshold) &&
+    hash(next.holders) === hash(target.holders) && hash(next.emergency) === hash(target.emergency) &&
+    Boolean(next.retired) === (change.kind === "retire") &&
+    (change.kind === "files" || next.empty === previous.empty), "revision differs from the approved change");
+  requireRule(Array.isArray(votes) && votes.length >= previous.threshold && votes.length <= previous.holders.length,
+    "original quorum required");
+  const seen = new Set<string>();
+  for (const vote of votes) {
+    const voter = checkedVoter(previous, request, vote, next.updatedAt);
+    requireRule(vote.approved && !seen.has(voter.id), "denied or duplicate decision");
+    seen.add(voter.id);
+  }
+  requireRule(seen.has(previous.owner.id), "owner vote required");
+}
+
+/** The Signal editor is a constrained transformation. No plaintext is returned to the caller. */
+export async function applyLibraryChange(
+  v: Vault, r: LibraryRequest, owner: Device, votes: VaultVote[], withdrawals: VaultWithdrawal[] = [], patch?: LibraryPatch,
+): Promise<Vault> {
+  requireRule(r.type === "sealed-library-change-v1" && r.change, "signed library change required");
+  const change = { ...r.change };
+  const transition = hash(r);
+  const group = copyRoster(r.rotation ?? v);
+  const bytes = await releaseBytes(v, r, owner, votes, withdrawals, true);
+  try {
+    const result = changeLibraryBytes(bytes, change, patch);
+    try {
+      const next = await encryptRevision(owner, group, change.kind === "policy" ? change.threshold : v.threshold,
+        result.bytes, v.circle, v, false, { transition, empty: result.empty, retired: change.kind === "retire" });
+      verifyLibraryRevision(v, next, r, votes);
+      requireRule(!withdrawals.length && time() < r.expiresAt && (v.leaseUntil === null || time() < v.leaseUntil), "change expired");
+      return next;
+    } finally { result.bytes.fill(0); }
+  } finally { bytes.fill(0); }
 }
