@@ -187,7 +187,7 @@ jobs:
       - name: Open the optimized client and verify the build revision offline
         run: pnpm --filter @sealed/web exec node e2e/built-web.mjs
       - run: pnpm --filter @sealed/web exec playwright test -c e2e/playwright.config.ts --list
-      - run: pnpm --filter @sealed/web e2e sealed.e2e.ts workspace.e2e.ts pairing.e2e.ts send.e2e.ts multi-device.e2e.ts vaults.e2e.ts
+      - run: pnpm --filter @sealed/web e2e sealed.e2e.ts workspace.e2e.ts pairing.e2e.ts send.e2e.ts multi-device.e2e.ts vaults.e2e.ts vault-policy.e2e.ts
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
