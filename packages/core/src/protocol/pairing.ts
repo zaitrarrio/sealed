@@ -11,7 +11,8 @@ import type { KeyProtection, SigningKey } from "../crypto/keys";
 import { SoftwareSigningKey } from "../crypto/keys";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { deviceSas, pairingSas } from "../crypto/sas";
-import { cosignAddDevice, extendChain, makeLink, verifyChain, type ChainState, type Statement } from "../identity/sigchain";
+import { signObject, verifyObject } from "../crypto/sig";
+import { activeDevices, cosignAddDevice, extendChain, makeLink, verifyChain, type ChainState, type Statement } from "../identity/sigchain";
 import type { RelayClient } from "./client";
 import { addDeviceCode, pairingCode, type ParsedCode } from "./codes";
 
@@ -25,12 +26,25 @@ export function createPairingOffer(origin: string, me: ChainState, label: string
   return { nonce, code: pairingCode(origin, { fingerprint: me.fingerprint, headHash: me.headHash, headSeq: me.seq, nonce, label }) };
 }
 
+/** Bind the optional hybrid pin to the same identity and nonce as the pairing check. */
+function binding(code: { fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string; hybridDeviceId?: string }) {
+  return ["sealed/signal/pair/device/1", code.fingerprint, code.headHash, code.headSeq, code.nonce, code.label, code.hybridDeviceId ?? null];
+}
+
+export async function createBoundPairingOffer(origin: string, me: ChainState, label: string, hybridDeviceId: string, signing: SigningKey): Promise<PairingOffer> {
+  const nonce = randomBytes(16);
+  const value = { fingerprint: me.fingerprint, headHash: me.headHash, headSeq: me.seq, label: label.slice(0, 40), nonce, hybridDeviceId };
+  const hybridProof = await signObject(signing, "contact", binding(value));
+  return { nonce, code: pairingCode(origin, { ...value, hybridProof }) };
+}
+
 export interface ScannedPeer {
   chain: ChainState;
   /** The links `chain` was verified from; cache exactly these with the contact. */
   links: Uint8Array[];
   nonce: Uint8Array;
   label: string;
+  hybridDeviceId?: string;
 }
 
 /** Fetches and verifies the scanned identity's chain; it must contain the scanned head at the scanned seq. */
@@ -39,7 +53,11 @@ export async function verifyScannedPairingCode(client: RelayClient, code: Extrac
   const chain = verifyChain(links, code.fingerprint);
   const atSeq = chain.hashes[code.headSeq];
   if (!atSeq || !ctEqual(atSeq, code.headHash)) throw new Error("the relay's copy of this identity does not match the scanned code");
-  return { chain, links: [...links], nonce: code.nonce, label: code.label };
+  const proof = code.hybridProof;
+  if (code.hybridDeviceId && (!proof || !activeDevices(chain).some((d) => verifyObject(d.signingPublicKey, "contact", binding(code), proof)))) {
+    throw new Error("The hybrid device was not signed by this contact.");
+  }
+  return { chain, links: [...links], nonce: code.nonce, label: code.label, hybridDeviceId: code.hybridDeviceId };
 }
 
 export function pairingCheckCode(myNonce: Uint8Array, me: ChainState, peer: ScannedPeer): string {

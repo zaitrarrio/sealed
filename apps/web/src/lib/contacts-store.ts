@@ -13,6 +13,8 @@ import { allRecords, deleteRecord, getRecord, putRecord } from "./idb";
 export interface ContactRecord {
   id: string; // base64url fingerprint
   displayName: string;
+  /** Hybrid device id verified during pairing. Absent on legacy pins. */
+  hybridDeviceId?: string;
   pinnedSeq: number;
   pinnedHead: Uint8Array;
   pairedAt: number;

@@ -2,7 +2,8 @@
  * Durable invitations. A link or QR grants the right to request pairing or pickup;
  * it never grants vault access. Secrets live in the URL fragment.
  */
-import { concat, utf8 } from "../bytes";
+import { parseCode } from "../protocol/codes";
+import { concat, ctEqual, utf8 } from "../bytes";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { decode, encode, sign, validatePublic, verify, type Device, type PublicDevice } from "../enterprise/crypto";
 import type { InvitationRecord, InvitationState } from "./contracts";
@@ -56,7 +57,12 @@ export function createInvitation(
 export function verifyInvitation(record: InvitationRecord, from: PublicDevice, now = Date.now()): void {
   validatePublic(from);
   if (record.version !== SIGNAL_CONTRACT_VERSION || record.from !== from.id) throw new Error("invitation sender mismatch");
-  if (record.expiresAt <= now && record.state === "pending") throw new Error("expired");
+  if (record.state !== "pending" || decode(record.id).length !== 16 || decode(record.linkSecretHash).length !== 32 ||
+      !Number.isSafeInteger(record.createdAt) || !Number.isSafeInteger(record.expiresAt) ||
+      record.expiresAt <= record.createdAt || record.expiresAt - record.createdAt > INVITATION_TTL_MS ||
+      record.createdAt > now + 60_000 || cleanNote(record.note) !== record.note ||
+      (record.toAddress !== null && normalizeAddress(record.toAddress) !== record.toAddress)) throw new Error("invalid invitation");
+  if (record.expiresAt <= now) throw new Error("expired");
   const { signature, ...body } = record;
   if (!verify(from, INVITE, body, signature)) throw new Error("invitation signature");
 }
@@ -65,18 +71,15 @@ export function invitationLink(origin: string, id: string, secret: string): stri
   return `${origin.replace(/\/+$/, "")}/i/${id}#${secret}`;
 }
 
-export function parseInvitationLink(text: string): { origin: string; id: string; secret: string } {
-  const url = new URL(text.trim());
-  const m = url.pathname.match(/^\/i\/([A-Za-z0-9_-]+)\/?$/);
-  if (!m) throw new Error("not an invitation");
-  const secret = url.hash.replace(/^#/, "");
-  if (!secret) throw new Error("invitation is missing its secret");
-  return { origin: url.origin, id: m[1]!, secret };
+export function parseInvitationLink(text: string, origins?: readonly string[]): { origin: string; id: string; secret: string } {
+  const parsed = parseCode(text, origins);
+  if (parsed.kind !== "invite") throw new Error("not an invitation");
+  return { origin: parsed.origin, id: parsed.invitationId, secret: encode(parsed.secret) };
 }
 
 export function invitationSecretMatches(record: InvitationRecord, secret: string): boolean {
   try {
-    return hashSecret(decode(secret)) === record.linkSecretHash;
+    return decode(secret).length === 16 && ctEqual(sha256(decode(secret)), decode(record.linkSecretHash));
   } catch {
     return false;
   }

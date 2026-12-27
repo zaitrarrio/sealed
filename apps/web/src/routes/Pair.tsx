@@ -6,7 +6,7 @@
  * A phone camera that scans a pairing code opens /p#<code>; that code is pre-loaded as "scanned" and this
  * device's own code is shown for the other side to scan.
  */
-import { contactFromPeer, createPairingOffer, ctEqual, pairingCheckCode, verifyScannedPairingCode, type PairingOffer, type ScannedPeer } from "@sealed/core";
+import { contactFromPeer, createBoundPairingOffer, ctEqual, pairingCheckCode, verifyScannedPairingCode, type PairingOffer, type ScannedPeer } from "@sealed/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { QrCode } from "../components/QrCode";
@@ -14,6 +14,7 @@ import { Scanner } from "../components/Scanner";
 import { CheckCode, Notice, PageTitle, Spinner, errorMessage } from "../components/ui";
 import { acceptedOrigins, codeOrigin } from "../lib/config";
 import { getContact, recordFromContact, saveContact } from "../lib/contacts-store";
+import { loadOrCreateHybridDevice } from "../lib/hybrid-store";
 import { watchContacts } from "../lib/inbox";
 import { codeFromLocation, expectCode, friendlyCodeError } from "../lib/routing";
 import { session, useSession } from "../lib/session";
@@ -34,17 +35,19 @@ export function PairPage() {
   // ceremony: the nonce must not change between showing the code and computing the check code.
   const creatingOffer = useRef(false);
   useEffect(() => {
-    if (!s.chain || offer || creatingOffer.current) return;
+    if (!s.chain || !s.keys || offer || creatingOffer.current) return;
+    const signing = s.keys.signing;
     creatingOffer.current = true;
     const fallback = s.chain;
     void session
       .refreshOwnChain()
       .catch(() => fallback)
-      .then((chain) => setOffer(createPairingOffer(codeOrigin(), chain, s.profile.label)))
+      .then(async (chain) => setOffer(await createBoundPairingOffer(codeOrigin(), chain, s.profile.label, (await loadOrCreateHybridDevice()).public.id, signing)))
+      .catch((e) => setError(errorMessage(e)))
       .finally(() => {
         creatingOffer.current = false;
       });
-  }, [s.chain, s.profile.label, offer]);
+  }, [s.chain, s.keys, s.profile.label, offer]);
 
   const accept = async (text: string): Promise<string | null> => {
     let code;
@@ -156,7 +159,7 @@ export function PairPage() {
                       // Cache exactly the links that were verified against the scanned code, not a second fetch.
                       const links = peer.links;
                       const existing = await getContact(recordFromContact(contact, links).id);
-                      await saveContact({ ...recordFromContact(contact, links), ...(existing ? { pairedAt: existing.pairedAt } : {}) });
+                      await saveContact({ ...recordFromContact(contact, links), hybridDeviceId: peer.hybridDeviceId, ...(existing ? { pairedAt: existing.pairedAt } : {}) });
                       await watchContacts();
                       navigate("/contacts", { replace: true, state: { paired: name.trim() } });
                     } catch (e) {

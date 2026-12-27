@@ -5,17 +5,19 @@
  *
  * Reached from Contacts, or from a phone camera that scanned a pairing code (the code arrives via `?ref=`).
  */
-import { contactFromPeer, createPairingOffer, ctEqual, pairingCheckCode, verifyScannedPairingCode, type PairingOffer, type ScannedPeer } from "@sealed/core";
-import { Redirect, router, useLocalSearchParams } from "expo-router";
+import { contactFromPeer, createBoundPairingOffer, ctEqual, pairingCheckCode, verifyScannedPairingCode, type PairingOffer, type ScannedPeer } from "@sealed/core";
+import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { PairingCode } from "../src/components/pairing-code";
 import { Scanner } from "../src/components/Scanner";
-import { takeCode } from "../src/lib/code-stash";
+import { peekCode, takeCode } from "../src/lib/code-stash";
 import { acceptedOrigins, codeOrigin } from "../src/lib/config";
 import { getContact, recordFromContact, saveContact } from "../src/lib/contacts-store";
+import { loadOrCreateHybridDevice } from "../src/lib/hybrid-store";
 import { watchContacts } from "../src/lib/inbox";
 import { expectCode, friendlyCodeError } from "../src/lib/routing";
+import { kvDelete, kvGet, kvSet } from "../src/lib/storage";
 import { session, useSession } from "../src/lib/session";
 import { B, Button, Card, CheckCode, Disclosure, Field, Notice, P, Row, Screen, Segmented, Spinner, Title, errorMessage } from "../src/ui/kit";
 
@@ -29,22 +31,38 @@ export default function Pair() {
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [view, setView] = useState<"show" | "scan">("show");
-  const landing = useRef<string | null | undefined>(undefined);
-  if (landing.current === undefined) landing.current = takeCode(ref);
+  const consumed = useRef<string | undefined>(undefined);
+  const pendingKey = "pending-pairing-code";
+
+  useEffect(() => {
+    if (s.profile.fingerprint) return;
+    let disposed = false;
+    void (async () => {
+      const landing = peekCode(ref);
+      if (landing && ref) {
+        await kvSet(pendingKey, { code: landing, ref, expiresAt: Date.now() + 600_000 });
+        takeCode(ref);
+      }
+      if (!disposed) router.replace({ pathname: "/welcome", params: { afterSetup: "/p", pairRef: ref } });
+    })().catch((e) => setError(errorMessage(e)));
+    return () => { disposed = true; };
+  }, [s.profile.fingerprint, ref]);
 
   const creatingOffer = useRef(false);
   useEffect(() => {
-    if (!s.chain || offer || creatingOffer.current) return;
+    if (!s.chain || !s.keys || offer || creatingOffer.current) return;
+    const signing = s.keys.signing;
     creatingOffer.current = true;
     const fallback = s.chain;
     void session
       .refreshOwnChain()
       .catch(() => fallback)
-      .then((chain) => setOffer(createPairingOffer(codeOrigin(), chain, s.profile.label)))
+      .then(async (chain) => setOffer(await createBoundPairingOffer(codeOrigin(), chain, s.profile.label, (await loadOrCreateHybridDevice()).public.id, signing)))
+      .catch((e) => setError(errorMessage(e)))
       .finally(() => {
         creatingOffer.current = false;
       });
-  }, [s.chain, s.profile.label, offer]);
+  }, [s.chain, s.keys, s.profile.label, offer]);
 
   const accept = async (text: string): Promise<string | null> => {
     let code;
@@ -68,19 +86,22 @@ export default function Pair() {
   };
 
   useEffect(() => {
-    const code = landing.current;
-    if (!code || !s.chain || peer) return;
-    landing.current = null;
-    void accept(code).then((err) => err && setError(err));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.chain]);
+    if (!s.chain || peer || !ref || consumed.current === ref) return;
+    let disposed = false;
+    void (async () => {
+      const pending = await kvGet<{ ref: string; code: string; expiresAt: number }>(pendingKey);
+      if (disposed) return;
+      consumed.current = ref;
+      const code = takeCode(ref) ?? (pending?.ref === ref && pending.expiresAt > Date.now() ? pending.code : null);
+      if (pending && (pending.ref === ref || !(pending.expiresAt > Date.now()))) await kvDelete(pendingKey);
+      if (!code) throw new Error("This pairing code expired. Scan their screen again.");
+      const issue = await accept(code);
+      if (issue && !disposed) setError(issue);
+    })().catch((e) => { if (!disposed) setError(errorMessage(e)); });
+    return () => { disposed = true; };
+  }, [s.chain, ref, peer]);
 
-  if (!s.profile.fingerprint) {
-    if (landing.current) {
-      void import("../src/lib/storage").then(({ kvSet }) => kvSet("pending-pairing-code", landing.current));
-    }
-    return <Redirect href="/welcome" />;
-  }
+  if (!s.profile.fingerprint) return <Screen>{error ? <Notice tone="danger">{error}</Notice> : <Spinner label="Continuing to setup…" />}</Screen>;
   if (!s.chain) {
     return (
       <Screen>
@@ -94,7 +115,7 @@ export default function Pair() {
   return (
     <Screen>
       <Title eyebrow="Pair">Pair with someone in person</Title>
-      <P>Show each other your codes and scan them. After pairing you can send files to each other from anywhere. Pairing only works face to face: that is what makes it trustworthy.</P>
+      <P>Show each other your codes and scan them. After pairing you can send files to each other from anywhere. For remote pairing, share an invitation instead.</P>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {!peer ? (
         <View style={{ gap: 12 }}>
@@ -152,7 +173,7 @@ export default function Pair() {
                     // Cache exactly the links that were verified against the scanned code, not a second fetch.
                     const links = peer.links;
                     const existing = await getContact(recordFromContact(contact, links).id);
-                    await saveContact({ ...recordFromContact(contact, links), ...(existing ? { pairedAt: existing.pairedAt } : {}) });
+                    await saveContact({ ...recordFromContact(contact, links), hybridDeviceId: peer.hybridDeviceId, ...(existing ? { pairedAt: existing.pairedAt } : {}) });
                     await watchContacts();
                     router.replace({ pathname: "/contacts", params: { paired: name.trim() } });
                   } catch (e) {
