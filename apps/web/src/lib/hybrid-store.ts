@@ -2,9 +2,12 @@
 import {
   bindHybridDevice,
   createHybridDevice,
+  type RelayClient,
+  type ChainState,
   type HybridPrekeyPublic,
   type HybridPrekeySecret,
 } from "@sealed/core";
+import { lookupHybridTargets } from "@sealed/core/protocol/hybrid-targets";
 import type { Device } from "@sealed/core/enterprise/crypto";
 import { rememberHandledPackage } from "@sealed/core";
 import { mayHavePendingDelivery, replenishHybridPrekeys, type LocalPrekey } from "@sealed/core/signal/prekey-pool";
@@ -41,16 +44,34 @@ export async function savePersonalFiles(files: { path: string; mediaType: string
   return (await vaultRepository()).addFiles(files);
 }
 
-export async function publishHybridIdentity(client: { publishHybridDevice: (fp: string, hybridDevice: unknown) => Promise<unknown>; uploadHybridPrekeys: (fp: string, device: string, prekeys: unknown[]) => Promise<unknown> }, fingerprint: string) {
-  const device = await loadOrCreateHybridDevice();
-  await client.publishHybridDevice(fingerprint, device.public);
+// Enrollment, presence reconnects and an immediate first send can overlap.
+// Await publication of the signed binding before using this device as sender.
+const publishing = new WeakMap<RelayClient, Promise<Device>>();
+export function ensurePublishedDevice(client: RelayClient, fingerprint: string) {
+  const existing = publishing.get(client);
+  if (existing) return existing;
+  const publication = loadOrCreateHybridDevice().then(async device => {
+    await client.publishHybridDevice(fingerprint, device.public);
+    return device;
+  });
+  publishing.set(client, publication);
+  void publication.catch(() => publishing.delete(client));
+  return publication;
+}
+
+export async function publishHybridIdentity(client: RelayClient, fingerprint: string) {
+  const device = await ensurePublishedDevice(client, fingerprint);
   const prekeys = await ensureHybridPrekeys();
   await client.uploadHybridPrekeys(fingerprint, device.public.id, prekeys);
 }
 
-export async function lookupContactHybrid(client: { lookupHybridDevice: (fp: string) => Promise<unknown> }, fp: string) {
-  const r = (await client.lookupHybridDevice(fp)) as { hybrid_device: Device["public"] };
-  return r.hybrid_device;
+/** Vault authorization remains pinned to an individual custodian, even if
+ * the custodian's identity also has additional signed devices. */
+export async function lookupContactHybrid(client: RelayClient, chain: ChainState, pin: string) {
+  const targets = await lookupHybridTargets(client, chain, pin);
+  const target = targets.find(t => t.device.id === pin);
+  if (!target) throw new Error("The pinned device is no longer available.");
+  return target.device;
 }
 
 export async function hybridPrekeyOpener(prekeyId: string | null): Promise<Device | undefined> {

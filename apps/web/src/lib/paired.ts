@@ -2,12 +2,14 @@
  * Paired mode orchestration (spec §6.3–6.4): contact refresh with fork blocking, send (live when the contact has
  * a device online, else stored; live falls back to stored automatically), and the inbox.
  */
+import { resolveHybridSender } from "@sealed/core/protocol/hybrid-targets";
 import { recordSent } from "./activity";
 import { requireStandardClient } from "./managed";
 import {
   ChainError,
   activeDevices,
   fromB64url,
+  decodeHybridWrap,
   receivePaired,
   receiveHybridPaired,
   refreshContactChain,
@@ -16,6 +18,7 @@ import {
   type ChainState,
   type EnvelopeInput,
   type MailboxItem,
+  type PairedMailboxItem,
   type Manifest,
 } from "@sealed/core";
 import { cachedChain, getContact, replaceContact, toContact, type ContactRecord } from "./contacts-store";
@@ -94,7 +97,8 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
     if (!current.active || current.client !== s.client) throw new Error("This device is no longer active.");
     if (opts.signal?.aborted) throw new Error("Send cancelled.");
     const contact = await getContact(fp);
-    if (!contact || contact.blocked || contact.hybridDeviceId !== record.hybridDeviceId) {
+    if (!contact || contact.blocked || contact.hybridDeviceId !== record.hybridDeviceId ||
+        contact.pairedAt !== record.pairedAt || toB64url(contact.pinnedHead) !== toB64url(record.pinnedHead)) {
       throw new ContactBlocked("Contact changed. Check their identity and try again.");
     }
     await opts.checkRelease?.();
@@ -118,7 +122,7 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
         presence: s.presence,
         checkRelease,
         keys: s.keys,
-        self: { fingerprint, label: s.profile.label },
+        self: { fingerprint, label: s.profile.label, chain: self },
         recipient,
         files: files(),
         ...(opts.source ? { source: opts.source } : {}),
@@ -136,20 +140,17 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
   }
   opts.onProgress({ route: "stored", phase: "sending", bytes: 0, total });
   const hybridStore = await import("./hybrid-store");
-  const hybridSender = await hybridStore.loadOrCreateHybridDevice();
-  const hybridRecipient = await hybridStore.lookupContactHybrid(s.client, fp);
-  if (record.hybridDeviceId && record.hybridDeviceId !== hybridRecipient.id) throw new ContactBlocked("Contact key changed. Pair again before sending.");
+  const hybridSender = await hybridStore.ensurePublishedDevice(s.client, s.profile.fingerprint);
   await checkRelease();
-  const hybridSelf = hybridSender.public;
   const r = await sendToContact({
     signal: opts.signal, checkRelease,
-    onSelfCopyFailure: () => opts.onProgress({ route: "stored", phase: "done", bytes: total, total, note: "Queued for your contact. Could not deliver your own copy." }),
+    onSelfCopyFailure: () => opts.onProgress({ route: "stored", phase: "done", bytes: total, total, note: "Queued for your contact. Some of your other devices could not receive a copy." }),
     client: s.client,
     recipient,
     self,
     files: files(),
     sender: { keys: s.keys, label: s.profile.label, fingerprint },
-    hybrid: { sender: hybridSender, recipient: hybridRecipient, self: hybridSelf },
+    hybrid: { sender: hybridSender, recipientPin: record.hybridDeviceId },
     ...(opts.source ? { source: opts.source } : {}),
     onProgress: (b, t) => opts.onProgress({ route: "stored", phase: "sending", bytes: b, total: t }),
   });
@@ -172,29 +173,33 @@ export async function senderChainFor(item: MailboxItem): Promise<{ chain: ChainS
 }
 
 /** Downloads one inbox item into `sink`, then replenishes prekeys. */
-export async function openInboxItem(item: MailboxItem, sink: ReceiveSink, onProgress: (done: number, total: number) => void, onManifest?: (m: Manifest) => void): Promise<Manifest> {
+export async function openInboxItem(item: PairedMailboxItem, sink: ReceiveSink, onProgress: (done: number, total: number) => void, onManifest?: (m: Manifest) => void): Promise<Manifest> {
   requireStandardClient();
   const s = session.getSnapshot();
   if (!s.keys || !session.prekeys) throw new Error("device keys are not loaded");
   if (!s.active) throw new Error("revoked-device");
   const { chain } = await senderChainFor(item);
   const wrapBytes = fromB64url(item.wrap);
-  if (wrapBytes.length > 1024) {
+  if (item.hybridTarget || wrapBytes.length > 1024) {
     const hybridStore = await import("./hybrid-store");
     const recipient = await hybridStore.loadOrCreateHybridDevice();
-    const sender = await hybridStore.lookupContactHybrid(s.client, item.sender_fp);
+    let pin: string | undefined;
     if (s.profile.fingerprint !== item.sender_fp) {
+      await session.refreshOwnChain();
       const contact = await getContact(item.sender_fp);
-      if (!contact || contact.blocked || (contact.hybridDeviceId && contact.hybridDeviceId !== sender.id)) {
-        throw new ContactBlocked("Sender key changed. Verify the contact before opening.");
-      }
+      if (!contact || contact.blocked) throw new ContactBlocked("Verify the contact before opening.");
+      pin = contact.hybridDeviceId;
     }
+    if (!session.getSnapshot().active || session.getSnapshot().client !== s.client) throw new Error("revoked-device");
+    const signer = item.hybridTarget ? item.sender_device : undefined;
+    const sender = await resolveHybridSender(s.client, chain, decodeHybridWrap(wrapBytes).packet.sender, pin, signer);
     const prekeyOpener = await hybridStore.hybridPrekeyOpener(item.prekey_id);
     const hybridManifest = await receiveHybridPaired({
       client: s.client,
-      item: { transfer_id: item.transfer_id, device: item.sender_device, sender_fp: item.sender_fp, prekey_id: item.prekey_id, wrap: item.wrap, expires_at: item.expires_at },
+      item: { ...item, device: item.hybridTarget ?? item.sender_device, sender_device: signer },
       recipient,
-      sender,
+      sender: sender.device,
+      requireSigner: sender.signingPublicKey,
       ...(prekeyOpener ? { prekeyOpener } : {}),
       device: s.keys,
       sink,

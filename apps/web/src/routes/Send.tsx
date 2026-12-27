@@ -149,9 +149,9 @@ export function SendPage() {
           {contact?.blocked ? <Notice tone="danger">{contact.blocked.reason}</Notice> : contact && <fieldset className="stack" disabled={busy}>
             <legend>Delivery</legend>
             <label className="send-item"><input type="radio" name="delivery" checked={delivery === "inbox"} onChange={() => draft.setDelivery("inbox")} />
-              <span>Inbox<small>Queue encrypted files for up to 30 days.</small></span></label>
+              <span>Inbox<small>Queue encrypted files on each active device for up to 30 days.</small></span></label>
             <label className="send-item"><input type="radio" name="delivery" checked={delivery === "auto"} onChange={() => draft.setDelivery("auto")} />
-              <span>Live<small>Try a direct connection. Use Inbox if offline, interrupted or over 64 MiB.</small></span></label>
+              <span>Live<small>Connect to one device. Use Inbox if offline, interrupted or over 64 MiB.</small></span></label>
           </fieldset>}
           {state.notice && <Notice live>{state.notice}</Notice>}
           {busy && progress && <Progress fraction={progress.total ? progress.bytes / progress.total : 0}

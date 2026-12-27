@@ -109,7 +109,8 @@ function Dashboard() {
         {recent.map((row, n) => {
           const isNew = n < unread.length;
           return <Link key={row.id} className={"signal-row" + (!isNew || n >= 2 ? " wide-only" : "")} to={"/inbox?item=" + encodeURIComponent(row.id)}>
-            <span className="file-icon">▤</span><span><strong>{people?.find(c => c.id === row.peer)?.displayName ?? (row.peer ? "Paired delivery" : "One-time transfer")}</strong>
+            <span className="file-icon">▤</span><span><strong>{row.peer && row.peer === profile.fingerprint
+              ? "You, from another device" : people?.find(c => c.id === row.peer)?.displayName ?? (row.peer ? "Paired delivery" : "One-time transfer")}</strong>
             <small>{isNew ? "Unread" : "Opened"}</small></span><time>{new Date(row.at).toLocaleDateString()}</time></Link>;
         })}
       </section>

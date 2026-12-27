@@ -53,7 +53,7 @@ export async function vaultPeer(id: string) {
   const contact = peers[0]!;
   const { chain } = await refreshContact(contact);
   const devices = activeDevices(chain).map(d => toB64url(compress(d.signingPublicKey)));
-  const key = await lookupContactHybrid(client, contact.id);
+  const key = await lookupContactHybrid(client, chain, id);
   validatePublic(key);
   if (key.id !== id || !devices.length) throw new Error("Custodian device changed. Verify it again.");
   return { fp: contact.id, public: key, activeDevices: devices };

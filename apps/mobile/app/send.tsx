@@ -139,7 +139,7 @@ export default function Send() {
             {contact?.blocked ? <Notice tone="danger">{contact.blocked.reason}</Notice> : contact && <>
               <B>Delivery</B>
               {!busy && <Segmented label="Delivery" options={[["inbox", "Inbox"], ["auto", "Live"]]} value={state.delivery} onChange={draft.setDelivery} />}
-              <P>{state.delivery === "auto" ? "Try a direct connection. Use Inbox if offline, interrupted or over 64 MiB." : "Queue encrypted files for up to 30 days."}</P>
+              <P>{state.delivery === "auto" ? "Connect to one device. Use Inbox if offline, interrupted or over 64 MiB." : "Queue encrypted files on each active device for up to 30 days."}</P>
             </>}
             {state.notice ? <Notice>{state.notice}</Notice> : null}
             {busy && progress && <Progress fraction={progress.total ? progress.bytes / progress.total : 0}
