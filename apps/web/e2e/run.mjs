@@ -87,7 +87,15 @@ try {
   }
   await waitFor(`${relayUrl}/v1/health`);
   await waitFor(appUrl);
-  await run("pnpm", ["exec", "playwright", "test", "-c", "e2e/playwright.config.ts", ...process.argv.slice(2)], {
+  if (process.argv[2] === "--devices") {
+    if (appUrl !== "http://localhost:5173" || relayUrl !== "http://127.0.0.1:8787") {
+      throw new Error("Use the local lab endpoints for device tests.");
+    }
+    const modes = process.argv.slice(3);
+    for (const mode of modes.length ? modes : ["smoke", "web-native", "native-web", "native-native"]) {
+      await run(process.execPath, [resolve(web, "../mobile/e2e/run.mjs"), mode]);
+    }
+  } else await run("pnpm", ["exec", "playwright", "test", "-c", "e2e/playwright.config.ts", ...process.argv.slice(2)], {
     cwd: web,
     env: { ...process.env, SEALED_E2E_RELAY_URL: relayUrl, SEALED_E2E_APP_URL: appUrl },
   });

@@ -42,6 +42,7 @@ import {
   type SignalMessage,
 } from "@sealed/core";
 import { buf } from "./bytes";
+import { getContact } from "./contacts-store";
 import type { PresenceSocket } from "./presence";
 import { session } from "./session";
 
@@ -50,6 +51,14 @@ const ICE_GATHER_MS = 3_000;
 const BUFFER_HIGH = 1024 * 1024;
 const BUFFER_LOW = 256 * 1024;
 const LIVE_TTL_SECONDS = 3600;
+
+/** The last segment might already have arrived. Retrying here would create a second delivery. */
+export class LiveUnconfirmed extends Error {}
+
+async function checkHybridPin(fp: string, id: string) {
+  const contact = await getContact(fp);
+  if (!contact || contact.blocked || (contact.hybridDeviceId && contact.hybridDeviceId !== id)) throw new Error("Contact key changed. Verify the contact.");
+}
 
 export class LiveStall extends Error {
   constructor(message: string) {
@@ -96,6 +105,7 @@ function findDevice(chain: ChainState, compressedSigning: string): DeviceRecord 
 }
 
 function waitOpen(dc: RTCDataChannel, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || dc.readyState === "closed" || dc.readyState === "closing") return Promise.reject(new LiveStall("live connection unavailable"));
   if (dc.readyState === "open") return Promise.resolve();
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(new LiveStall("live connection did not open"));
@@ -105,7 +115,8 @@ function waitOpen(dc: RTCDataChannel, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function drain(dc: RTCDataChannel): Promise<void> {
+async function drain(dc: RTCDataChannel, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || dc.readyState !== "open") throw new LiveStall("Live send interrupted.");
   if (dc.bufferedAmount <= BUFFER_HIGH) return;
   await new Promise<void>((resolve, reject) => {
     dc.bufferedAmountLowThreshold = BUFFER_LOW;
@@ -118,9 +129,11 @@ async function drain(dc: RTCDataChannel): Promise<void> {
       reject(new LiveStall("live channel closed"));
     };
     const cleanup = () => {
+      signal.removeEventListener("abort", onClose);
       dc.removeEventListener("bufferedamountlow", onLow);
       dc.removeEventListener("close", onClose);
     };
+    signal.addEventListener("abort", onClose, { once: true });
     dc.addEventListener("bufferedamountlow", onLow);
     dc.addEventListener("close", onClose);
   });
@@ -136,6 +149,7 @@ export interface LiveSendOptions {
   source?: string;
   onProgress?: (sentBytes: number, totalBytes: number) => void;
   signal?: AbortSignal;
+  checkRelease?: () => Promise<void>;
 }
 
 /**
@@ -159,9 +173,11 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
   const outer = o.signal;
   const onOuterAbort = () => stall.abort();
   outer?.addEventListener("abort", onOuterAbort, { once: true });
+  let lastSent = false;
   let peerDevice: string | null = null;
   let unsubscribe: (() => void) | null = null;
   try {
+    if (outer?.aborted) throw new LiveStall("Live send cancelled.");
     bump();
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
@@ -169,6 +185,7 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     const fp = sdpFingerprint(offerSdp);
     if (!fp) throw new LiveStall("no DTLS fingerprint in the local offer");
 
+    if (stall.signal.aborted) throw new LiveStall("Live send interrupted.");
     const answered = new Promise<{ device: DeviceRecord; deviceId: string; msg: SignalMessage }>((resolve, reject) => {
       stall.signal.addEventListener("abort", () => reject(new LiveStall("no live answer")), { once: true });
       unsubscribe = o.presence.on((frame: PresenceServerFrame) => {
@@ -197,6 +214,7 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
       });
     });
 
+    answered.catch(() => undefined);
     await sendSignal(o.presence, o.keys, toFp, undefined, { kind: "offer", session, ts: Math.floor(Date.now() / 1000), body: offerSdp, dtlsFingerprint: fp });
     const { device, deviceId, msg } = await answered;
     await pc.setRemoteDescription({ type: "answer", sdp: msg.body });
@@ -221,11 +239,15 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     const hybridStore = await import("./hybrid-store");
     const hybridSender = await hybridStore.loadOrCreateHybridDevice();
     const hybridRecipient = await hybridStore.lookupContactHybrid(o.client, toFp);
+    await checkHybridPin(toFp, hybridRecipient.id);
+    await o.checkRelease?.();
+    if (outer?.aborted || stall.signal.aborted) throw new LiveStall("Live send cancelled.");
     const { wrapHybridCek, encodeHybridWrap } = await import("@sealed/core");
     const wrap = encodeHybridWrap(wrapHybridCek(hybridSender, hybridRecipient, cek, { mode: "paired", transferId, expires: Date.now() + LIVE_TTL_SECONDS * 1000 }));
     const totalBytes = segments.reduce((a, s) => a + s.length, 0);
     let acked = -1;
     let ackedBytes = 0;
+    if (stall.signal.aborted) throw new LiveStall("Live send interrupted.");
     const allAcked = new Promise<void>((resolve, reject) => {
       stall.signal.addEventListener("abort", () => reject(new LiveStall("live transfer stalled")), { once: true });
       dc.addEventListener("message", (ev: MessageEvent) => {
@@ -250,17 +272,20 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     allAcked.catch(() => undefined);
     const send = async (bytes: Uint8Array) => {
       if (stall.signal.aborted) throw new LiveStall("live transfer stalled");
-      await drain(dc);
+      await drain(dc, stall.signal);
+      if (stall.signal.aborted || dc.readyState !== "open") throw new LiveStall("Live send interrupted.");
       dc.send(buf(bytes));
     };
     await send(encodeFrame({ t: "hello", transferId: toB64url(transferId), wrap, prekeyId: DEVICE_KEY_PREKEY_ID, segments: segments.length }));
     await send(encodeFrame({ t: "manifest", bytes: builder.manifestPart() }));
     for (let i = 0; i < segments.length; i++) for (const chunk of segmentFrames(i, segments[i] as Uint8Array)) await send(chunk);
+    lastSent = true;
     await send(encodeFrame({ t: "done" }));
     await allAcked;
     return { transferId: toB64url(transferId), manifest: builder.getManifest(), device: deviceId };
   } catch (e) {
     if (peerDevice) await sendSignal(o.presence, o.keys, toFp, peerDevice, { kind: "bye", session, ts: Math.floor(Date.now() / 1000), body: "" }).catch(() => undefined);
+    if (lastSent) throw new LiveUnconfirmed("No final receipt. Check with the recipient before retrying. No Inbox copy was sent.");
     throw e instanceof LiveStall ? e : new LiveStall(e instanceof Error ? e.message : String(e));
   } finally {
     if (stallTimer) clearTimeout(stallTimer);
@@ -372,7 +397,10 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
     let extractor: PayloadExtractor | null = null;
     let chain = Promise.resolve();
     let segmentsDone = 0;
+    let finished = false;
     const fail = (message: string) => {
+      if (finished) return;
+      finished = true;
       update({ status: "failed", error: message });
       try {
         dc.send(buf(encodeFrame({ t: "error", message })));
@@ -388,24 +416,28 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
       // Serialize processing: decrypting a segment is async and must stay in order.
       chain = chain
         .then(async () => {
+          if (finished || !pending.has(key)) return;
           const f = decodeFrame(bytes);
           if (f.t === "hello") {
+            if (hello) throw new Error("duplicate hello");
             hello = f;
             return;
           }
           if (f.t === "manifest") {
             if (!hello) throw new Error("manifest before hello");
+            if (reader) throw new Error("duplicate manifest");
             const transferId = fromB64url(hello.transferId);
             let cek: Uint8Array;
             if (hello.wrap.length > 1024) {
               const hybridStore = await import("./hybrid-store");
               const recipient = await hybridStore.loadOrCreateHybridDevice();
               const sender = await hybridStore.lookupContactHybrid(o.client, fromFp);
+              await checkHybridPin(fromFp, sender.id);
               const { decodeHybridWrap, openHybridCek, refuseHandledPackage, refuseInactiveDevice } = await import("@sealed/core");
               refuseInactiveDevice(session.getSnapshot().active);
               refuseHandledPackage(await hybridStore.listHandledPackages(), hello.transferId);
               const hybrid = decodeHybridWrap(hello.wrap);
-              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId: hybrid.transferId, expires: hybrid.expires });
+              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId, expires: hybrid.expires });
             } else {
               cek = await unwrapKey(hello.wrap, o.keys.agreement, { kind: "paired", transferId, prekeyId: hello.prekeyId }, senderDevice.agreementPublicKey);
             }
@@ -425,17 +457,19 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
               const last = seg.index === m.segmentCount - 1;
               await extractor.push(await reader.decryptSegment(seg.index, seg.bytes), last);
               segmentsDone = seg.index + 1;
-              dc.send(buf(encodeFrame({ t: "ack", index: seg.index })));
               const total = m.files.reduce((a, x) => a + x.size, 0);
               update({ bytesDone: Math.min(total, Math.round((segmentsDone / m.segmentCount) * total)) });
               if (last) {
-                pending.delete(key);
                 if (hello && hello.wrap.length > 1024) {
-                  const handledId = hello.transferId;
-                  void import("./hybrid-store").then((store) => store.markPackageHandled(handledId));
+                  const store = await import("./hybrid-store");
+                  await store.markPackageHandled(hello.transferId);
                 }
+                if (!pending.delete(key)) return;
+                finished = true;
                 update({ status: "done" });
               }
+              // Publish local replay state before confirming the final segment.
+              dc.send(buf(encodeFrame({ t: "ack", index: seg.index })));
             }
             return;
           }

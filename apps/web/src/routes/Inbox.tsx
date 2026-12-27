@@ -1,5 +1,6 @@
 /** Stored contact deliveries and live transfers. Open broadcasts are a separate, explicit listener. */
-import type { MailboxItem, Manifest } from "@sealed/core";
+import type { FileActivity, MailboxItem, Manifest } from "@sealed/core";
+import { stagedReceive } from "@sealed/core/signal/receive-commit";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { DirectReceive } from "../components/direct-receive";
@@ -12,10 +13,14 @@ import { claimArrival, dismissLive, refreshInbox, removeInboxItem, useInbox } fr
 import type { IncomingLive } from "../lib/live";
 import { openInboxItem } from "../lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../lib/received";
-import { useSession } from "../lib/session";
+import { session, useSession } from "../lib/session";
 import { lastPlacementId } from "../lib/place-share";
-import { listInvitations } from "../lib/hybrid-store";
-import { kvGet, kvSet } from "../lib/idb";
+import { kvGet } from "../lib/idb";
+import { listContacts } from "../lib/contacts-store";
+import { useTasks } from "../lib/tasks";
+import { useActivity, archiveDelivery, recordReceived } from "../lib/activity";
+import { persistDelivery } from "../lib/delivery-cache";
+import { HistoryDetail } from "../components/HistoryDetail";
 
 interface Opened {
   item: MailboxItem;
@@ -26,6 +31,8 @@ interface Opened {
   error?: string;
 }
 type Delivery = InboxRow & { needsAction: boolean } & (
+  | { kind: "history"; entry: FileActivity }
+  | { kind: "task"; url: string }
   | { kind: "live"; live: IncomingLive }
   | { kind: "stored"; item: MailboxItem; opened?: Opened; expired: boolean }
 );
@@ -56,24 +63,29 @@ export function InboxPage() {
   const inbox = useInbox();
   const [names, setNames] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
-  const [sinks] = useState(() => new Map<string, ReceiveSink>());
+  const [sinks] = useState(() => new Map<string, ReturnType<typeof stagedReceive>>());
   const [now, setNow] = useState(Date.now);
   const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
-  const [sent, setSent] = useState<string[]>([]);
-  const [archived, setArchived] = useState<string[]>([]);
+  const { history, error } = useActivity();
+  const tasks = useTasks();
+  const [message, setMessage] = useState("");
+  const [query, search] = useState("");
+  const [legacy, setLegacy] = useState<string[]>([]);
+  const [placement, setPlacement] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<Record<string, string>>({});
+  const selected = new URLSearchParams(location.search).get("item");
   useEffect(() => {
     void refreshInbox();
-    void Promise.all([listInvitations(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")]).then(([invites, placement, archive]) => {
-      setSent([
-        ...invites.map((i) => `Invitation ${i.record.toAddress ?? i.id}`),
-        ...(placement ? [`Placed ciphertext ${placement}`] : []),
-      ]);
-      setArchived(archive ?? []);
-    });
+    void Promise.all([listContacts(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")])
+      .then(([peers, last, archive]) => {
+        setContacts(Object.fromEntries(peers.filter(p => !p.blocked).map(p => [p.id, p.displayName])));
+        setPlacement(last ?? null);
+        setLegacy(archive ?? []);
+      }).catch(e => setMessage(errorMessage(e)));
     const timer = window.setInterval(() => setNow(Date.now()), 5000);
     return () => {
       clearInterval(timer);
-      for (const sink of sinks.values()) void sink.discard();
+      for (const job of sinks.values()) job.detach();
       sinks.clear();
     };
   }, [sinks]);
@@ -110,33 +122,47 @@ export function InboxPage() {
     if (sinks.has(id) || !inbox.items.includes(item)) return;
     if (item.expires_at * 1000 <= Date.now()) { setNow(Date.now()); return; }
     const sink = new ReceiveSink();
-    sinks.set(id, sink);
+    const job = stagedReceive(sink);
+    sinks.set(id, job);
+    const sameOwner = () => session.getSnapshot().profile.fingerprint === s.profile.fingerprint &&
+      session.getSnapshot().keys === s.keys && session.getSnapshot().active;
     let manifest: Manifest | null = null;
     function update(done: number, total: number, extra?: Partial<Opened>) {
-      if (sinks.get(id) === sink) setOpened(o => ({ ...o, [id]: { item, manifest, done, total, ...extra } }));
+      if (job.attached) setOpened(o => ({ ...o, [id]: { item, manifest, done, total, ...extra } }));
     }
     update(0, 0);
-    openInboxItem(item, sink, update, m => {
+    function progress(done: number, total: number) {
+      // Until verification completes it is safe to abort, leaving the mailbox intact.
+      job.assertAttached();
+      if (!sameOwner()) throw new Error("Device changed.");
+      update(done, total);
+    }
+    openInboxItem(item, sink, progress, m => {
       manifest = m;
-      update(0, m.files.reduce((a, f) => a + f.size, 0));
-    }).then(m => {
-      if (sinks.get(id) !== sink) { void sink.discard(); return; }
-      update(1, 1, { manifest: m, files: [...sink.files] });
+      progress(0, m.files.reduce((a, f) => a + f.size, 0));
+    }).then(async m => {
+      // The relay may already have deleted its copy. Finish retention even if
+      // navigation occurred while the acknowledgment was in flight.
+      if (!sameOwner()) return;
+      const files = [...sink.files];
+      update(1, 1, { manifest: m, files });
       removeInboxItem(id);
-      void kvGet<string[]>("signal-inbox-archive").then(async (cur) => {
-        const next = [...new Set([...(cur ?? []), id])];
-        await kvSet("signal-inbox-archive", next);
-        setArchived(next);
-      });
-    }).catch((e: unknown) => {
+      try {
+        const cached = await persistDelivery(id, files, item.sender_fp, !job.attached);
+        if (job.attached && !cached) setMessage("Save these files before leaving. Local history keeps copies up to 8 MiB and 99 files per transfer.");
+      } catch {
+        if (job.attached) setMessage("Could not retain a local copy. Save the files before leaving.");
+      }
+    }, (e: unknown) => {
       update(0, 0, { error: errorMessage(e) });
-      sinks.delete(id);
-      void sink.discard();
-    });
+      if (sinks.get(id) === job) sinks.delete(id);
+      job.detach();
+    }).finally(job.finish);
   };
   openRef.current = open;
 
-  const stored = [...inbox.items];
+  const archive = (id: string) => void archiveDelivery(id, true).catch(e => setMessage(errorMessage(e)));
+  const stored = inbox.items.filter(i => !history.some(r => r.id === i.transfer_id && r.direction === "received"));
   for (const entry of Object.values(opened)) {
     if (!entry.error && !stored.some(item => item.transfer_id === entry.item.transfer_id)) stored.unshift(entry.item);
   }
@@ -169,26 +195,34 @@ export function InboxPage() {
     <DirectReceive autoStart={listenNow}/>
   </section>;
 
-  if (folder !== "inbox") {
-    const items = folder === "sent" ? sent : archived;
-    return <div className="stack-lg">
-      <div className="row">
-        <button className="btn" type="button" onClick={() => setFolder("inbox")}>Inbox</button>
-        <button className="btn" type="button" onClick={() => setFolder("sent")}>Sent</button>
-        <button className="btn" type="button" onClick={() => setFolder("archive")}>Archive</button>
-      </div>
-      <h1>{folder === "sent" ? "Sent" : "Archive"}</h1>
-      {items.length === 0 ? <p>{folder === "sent" ? "No invitations or placements from this device yet." : "Opened deliveries appear here."}</p> : <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>}
-    </div>;
+  const displayed = folder === "inbox" ? rows.filter(row => !history.some(r => r.archived && r.direction === "received" &&
+      (row.kind === "stored" ? row.item.transfer_id === r.id : row.kind === "live" && row.live.id === r.id))) : [];
+  if (folder === "inbox") for (const task of tasks.items) displayed.push({
+    key: task.id, title: task.title, context: task.detail, status: task.actionable ? "Review" : "Activity",
+    tone: task.actionable ? "attention" : "quiet", kind: "task", url: task.url, needsAction: task.actionable,
+  });
+  for (const entry of history) {
+    if (folder !== (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox")) continue;
+    if (folder === "inbox" && rows.some(r => r.key === "stored:" + entry.id || r.key === "live:" + entry.id)) continue;
+    const peer = entry.peer ? contacts[entry.peer] ?? "Former contact" : "One-time transfer";
+    displayed.push({ key: "history:" + entry.id, title: peer, context: timestamp(entry.at / 1000),
+      status: entry.status, at: entry.at, tone: entry.status === "failed" ? "blocked" : "quiet",
+      kind: "history", entry, needsAction: entry.status === "unread", testId: "delivery-history" });
   }
-
+  const matches = displayed.filter(row => [row.title, row.context, row.status, row.key].some(value =>
+    value.toLowerCase().includes(query.trim().toLowerCase())));
+  if (selected) matches.sort((a,b) => Number(b.key.endsWith(":" + selected)) - Number(a.key.endsWith(":" + selected)));
   return <>
     <div className="row">
-      <button className="btn" type="button" onClick={() => setFolder("inbox")}>Inbox</button>
-      <button className="btn" type="button" onClick={() => setFolder("sent")}>Sent</button>
-      <button className="btn" type="button" onClick={() => setFolder("archive")}>Archive</button>
+      {(["inbox", "sent", "archive"] as const).map(tab => <button className="btn" type="button" key={tab}
+        aria-pressed={folder === tab} onClick={() => setFolder(tab)}>{tab[0]!.toUpperCase() + tab.slice(1)}</button>)}
+      <input className="signal-search" type="search" aria-label="Search Inbox" placeholder="Search Inbox" value={query} onChange={e => search(e.target.value)} />
     </div>
-    <InboxView<Delivery> description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={rows}
+    {(message || error || (s.active && tasks.error)) && <p role="alert">{message || error || tasks.error}</p>}
+    {folder === "sent" && placement && <p>Last ciphertext placement · {placement}</p>}
+    {folder === "archive" && legacy.filter(id => !history.some(r => r.id === id) && id.includes(query)).map(id =>
+      <p key={id}>Earlier delivery · {id}</p>)}
+    <InboxView<Delivery> key={folder} description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={matches}
     filters={[
       { label: "Needs action", matches: row => row.needsAction },
       { label: "Stored", matches: row => row.kind === "stored" },
@@ -203,16 +237,25 @@ export function InboxPage() {
         </button> : <Link className="btn small" to="/welcome">Set up this device</Link>}
       </div>
       {inbox.error && s.active && <Notice tone="danger">Could not refresh deliveries. {inbox.error}</Notice>}
-      {listenNow && listener}
+      {listenNow && folder === "inbox" && listener}
     </>}
-    empty={inbox.loading && s.active ? <Spinner label="Loading…"/> : <>
+    empty={query || folder !== "inbox" ? <p>No matching activity</p> : inbox.loading && s.active ? <Spinner label="Loading…"/> : <>
       <h2>No deliveries yet</h2>
       <p>Start a private handoff or scan an invitation from the sender.</p>
       <div className="iq-actions"><Link className="btn primary" to="/offline/receive">Receive a file</Link>
         <Link className="btn" to="/receive">Scan a code</Link></div>
     </>}
     detail={(row, follow) => {
-      if (row.kind === "live") return <LiveDetail live={row.live} files={inbox.liveFiles[row.live.id]}/>;
+      if (row.kind === "task") return <Link className="btn primary" to={row.url}>{row.title}</Link>;
+      if (row.kind === "history") return <HistoryDetail entry={row.entry} reply={!!row.entry.peer && !!contacts[row.entry.peer]} />;
+      if (row.kind === "live") return <>
+        <LiveDetail live={row.live} files={inbox.liveFiles[row.live.id]}/>
+        {row.live.status === "done" && <div className="iq-actions">
+          <button className="btn" onClick={() => void recordReceived(row.live.id, row.live.fromFp).catch(e => setMessage(errorMessage(e)))}>Mark read</button>
+          {contacts[row.live.fromFp] && <Link className="btn" to={"/send?contact=" + row.live.fromFp}>Reply</Link>}
+          <button className="btn" onClick={() => archive(row.live.id)}>Archive delivery</button>
+        </div>}
+      </>;
       const { item, opened: result, expired } = row;
       return <>
         <InboxFacts rows={[
@@ -220,7 +263,12 @@ export function InboxPage() {
           ["Sender device", item.sender_device],
           [result?.files ? "Mailbox expiry" : "Expires", timestamp(item.expires_at)],
         ]}/>
-        {result?.files ? <ReceivedFiles files={result.files}/> :
+        {result?.files ? <><ReceivedFiles files={result.files}/>
+          <div className="iq-actions">
+            {contacts[item.sender_fp] && <Link className="btn" to={"/send?contact=" + item.sender_fp}>Reply</Link>}
+            <button className="btn" disabled={!history.some(r => r.direction === "received" && r.id === item.transfer_id)}
+              onClick={() => archive(item.transfer_id)}>Archive delivery</button>
+          </div></> :
           expired ? <Notice tone="danger">The delivery expired. Ask the sender to send a fresh copy.</Notice> :
           (result && !result.error) || inbox.arrivals.some(a => a.id === item.transfer_id) ?
             <Progress fraction={result?.total ? result.done / result.total : 0}
@@ -238,7 +286,7 @@ export function InboxPage() {
         ]}/>
       </>;
     }}>
-    {!listenNow && listener}
+    {!listenNow && folder === "inbox" && listener}
   </InboxView>
   </>;
 }

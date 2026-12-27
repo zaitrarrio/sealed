@@ -8,11 +8,13 @@
  * browser profile. Native clients keep the list in the encrypted sync blob.
  */
 import { fromB64url, toB64url, verifyChain, type ChainState, type Contact } from "@sealed/core";
-import { allRecords, deleteRecord, getRecord, putRecord } from "./idb";
+import { allRecords, compareAndSet, deleteRecord, getRecord, putRecord } from "./idb";
 
 export interface ContactRecord {
   id: string; // base64url fingerprint
   displayName: string;
+  /** Hybrid device id verified during pairing. Absent on legacy pins. */
+  hybridDeviceId?: string;
   pinnedSeq: number;
   pinnedHead: Uint8Array;
   pairedAt: number;
@@ -51,6 +53,17 @@ export async function getContact(fp: string): Promise<ContactRecord | undefined>
 
 export async function saveContact(r: ContactRecord): Promise<void> {
   await putRecord("contacts", r);
+}
+
+/** A late background refresh cannot restore a removed pin or overwrite a newer observation. */
+export function replaceContact(previous: ContactRecord, next: ContactRecord): Promise<boolean> {
+  if (previous.id !== next.id) throw new Error("Cannot replace a different contact.");
+  return compareAndSet<ContactRecord>("contacts", previous.id, current =>
+    !!current && current.pairedAt === previous.pairedAt && current.pinnedSeq === previous.pinnedSeq &&
+    toB64url(current.pinnedHead) === toB64url(previous.pinnedHead) && current.hybridDeviceId === previous.hybridDeviceId &&
+    current.blocked?.at === previous.blocked?.at && current.displayName === previous.displayName &&
+    current.notice === previous.notice && current.chainLinks.length === previous.chainLinks.length &&
+    current.chainLinks.every((link, index) => previous.chainLinks[index] === link), next);
 }
 
 export async function removeContact(fp: string): Promise<void> {

@@ -286,6 +286,13 @@ export class IdentityDO extends DurableObject<Env> {
   }
 
   /** Nudges online devices that a mailbox item arrived. Hybrid wraps live in D1, not this mailbox table. */
+  /** Generic inbox invalidation. No pairing links, names or codes cross the presence channel. */
+  async nudgePairing(): Promise<void> {
+    const state = this.load();
+    if (!state) return;
+    for (const device of activeDevices(state)) this.sendTo(deviceId(device), { type: "mailbox" });
+  }
+
   async nudgeMailbox(transferId: string): Promise<void> {
     const s = this.load();
     if (!s) return;

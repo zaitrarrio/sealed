@@ -3,8 +3,12 @@
  * and live transfers arriving over WebRTC (§6.4.3). Runs while the app is open and this device is an active
  * device of an identity.
  */
-import type { MailboxItem } from "@sealed/core";
+import { activityHistory } from "./activity";
+import { incomingDeliveries, RelayError, type MailboxItem } from "@sealed/core";
+import { liveDeliveryId, retryHybridAcknowledgements, releaseNativeSink } from "@sealed/core/signal/receive-commit";
+import { listHandledPackages } from "./hybrid-store";
 import { useSyncExternalStore } from "react";
+import { recordReceived } from "./activity";
 import { getContact, listContacts } from "./contacts-store";
 import { startLiveReceiver, type IncomingLive } from "./live";
 import { refreshContact } from "./paired";
@@ -72,20 +76,33 @@ async function loadMailbox(): Promise<void> {
   try {
     const [{ items: classical }, hybrid] = await Promise.all([
       s.client.mailbox(),
-      s.client.hybridMailbox().catch(() => ({ items: [] as { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] })) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
+      s.client.hybridMailbox().catch((error: unknown) => {
+        if (error instanceof RelayError && error.status === 404) return { items: [] };
+        throw error;
+      }) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
     ]);
-    const items = [
-      ...classical,
-      ...hybrid.items.map((h) => ({
+    if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const handled = hybrid.items.length ? await listHandledPackages() : [];
+    if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const committed = retryHybridAcknowledgements(hybrid.items, handled, id => s.client.ackHybridMailbox(id));
+    const previous = new Map(state.items.map(item => [item.transfer_id, item.created_at]));
+    const deliveries = [
+      ...classical.filter(item => !committed.has(item.transfer_id)),
+      ...hybrid.items.filter(item => !committed.has(item.transfer_id)).map((h) => ({
         transfer_id: h.transfer_id,
         sender_fp: h.sender_fp,
         sender_device: h.device,
         prekey_id: h.prekey_id,
         wrap: h.wrap,
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: previous.get(h.transfer_id) ?? Math.floor(Date.now() / 1000),
         expires_at: h.expires_at,
       })),
     ];
+    // Prefer the authenticated hybrid entry when both readers report a transfer.
+    const history = await activityHistory(s.profile.fingerprint ?? "local").catch(() => []);
+    if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const items = incomingDeliveries([...new Map(deliveries.map(item => [item.transfer_id, item])).values()],
+      history, s.profile.fingerprint ?? undefined);
     const fresh: InboxArrival[] = [];
     if (knownStored === null) {
       knownStored = new Set(items.map((item) => item.transfer_id));
@@ -128,16 +145,16 @@ export function removeInboxItem(transferId: string): void {
 export function dismissLive(id: string): void {
   const sink = liveSinks.get(id);
   liveSinks.delete(id);
-  void sink?.discard();
+  releaseNativeSink(sink, Boolean(state.liveFiles[id]));
   const liveFiles = { ...state.liveFiles };
   delete liveFiles[id];
   set({ live: state.live.filter((l) => l.id !== id), liveFiles });
 }
 
 /** Attaches to the session's presence socket (idempotent per socket). Call whenever the session changes. */
-export function attachInbox(): void {
+export function attachInbox(suspended = false): void {
   const s = session.getSnapshot();
-  if (!s.active || !s.presence || !s.keys) {
+  if (suspended || !s.active || !s.presence || !s.keys) {
     detach();
     return;
   }
@@ -145,9 +162,13 @@ export function attachInbox(): void {
   detach();
   attachedTo = s.presence;
   const presence = s.presence;
-  stopPresence = presence.on((frame) => {
+  const onReconnect = presence.onStatus(status => {
+    if (status === "open") void refreshInbox();
+  });
+  const off = presence.on((frame) => {
     if (frame.type === "mailbox") void refreshInbox();
   });
+  stopPresence = () => { off(); onReconnect(); };
   if (typeof RTCPeerConnection === "function") {
     stopLive = startLiveReceiver({
       client: s.client,
@@ -171,11 +192,18 @@ export function attachInbox(): void {
         return sink;
       },
       onUpdate: (t) => {
-        const others = state.live.filter((l) => l.id !== t.id);
-        const patch: Partial<InboxState> = { live: [t, ...others] };
+        if (attachedTo !== presence) return;
+        const id = liveDeliveryId(t);
+        const others = state.live.filter((l) => l.id !== t.id && l.id !== id);
+        const patch: Partial<InboxState> = { live: [{ ...t, id }, ...others] };
         if (t.status === "done") {
           const sink = liveSinks.get(t.id);
-          if (sink) patch.liveFiles = { ...state.liveFiles, [t.id]: [...sink.files] };
+          if (sink && !state.liveFiles[id]) {
+            liveSinks.delete(t.id);
+            liveSinks.set(id, sink);
+            patch.liveFiles = { ...state.liveFiles, [id]: [...sink.files] };
+            void recordReceived(id, t.fromFp, true, sink.files.map(file => file.id)).catch(() => set({ error: "Could not save this live transfer to history. Save the files now." }));
+          }
         }
         set(patch);
       },
@@ -194,6 +222,11 @@ export async function watchContacts(): Promise<void> {
 }
 
 function detach(): void {
+  knownStored = null;
+  claimedArrivals.clear();
+  for (const [id, sink] of liveSinks) releaseNativeSink(sink, Boolean(state.liveFiles[id]));
+  liveSinks.clear();
+  set({ items: [], arrivals: [], live: [], liveFiles: {}, error: null, loading: false });
   stopLive?.();
   stopPresence?.();
   stopLive = null;

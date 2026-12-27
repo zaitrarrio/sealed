@@ -263,6 +263,7 @@ export const Paths = {
   push: () => `/v1/devices/push`,
   webauthnRegisterOptions: () => `/v1/webauthn/register/options`,
   webauthnRegisterVerify: () => `/v1/webauthn/register/verify`,
+  webauthnVerifyLocal: () => `/v1/webauthn/authenticate/local`,
   webauthnAuthOptions: () => `/v1/webauthn/authenticate/options`,
   reports: () => `/v1/reports`,
   health: () => `/v1/health`,

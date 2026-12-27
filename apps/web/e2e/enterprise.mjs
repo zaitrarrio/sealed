@@ -45,7 +45,7 @@ async function create(path, index) {
 }
 
 async function exercise() {
-  const paths = ["/send", "/acoustic/broadcast", "/share", "/inbox", "/"];
+  const paths = ["/send", "/public-broadcast", "/acoustic/broadcast", "/share", "/inbox", "/"];
   const peers = await Promise.all(paths.slice(0, mode === "export" ? 5 : 2).map(create));
   if (mode === "hardware") return;
   await Promise.all(peers.map(async ({ page, id }) => {

@@ -1,4 +1,5 @@
 /** Typed client for the Sealed relay (spec §9.2), usable from browsers, React Native and Workers. */
+import { VaultFeed, type VaultDelivery } from "./signal-api";
 import type { z } from "zod";
 import { fromB64url, toB64url, utf8 } from "../bytes";
 import { compress } from "../crypto/keyid";
@@ -28,7 +29,7 @@ import {
   type SignedPrekey,
   type UvEvidence,
 } from "./api";
-import { SignalPaths } from "./signal-api";
+import { PairingExchange, PairingFeed, SignalPaths, type RemoteOffer, type InvitationAction } from "./signal-api";
 import { SIGNATURE_HEADER, signRequest } from "./auth";
 
 export class RelayError extends Error {
@@ -268,6 +269,11 @@ export class RelayClient {
   }
 
   /** Options for an assertion whose challenge is bound to `action` (e.g. "approve:<transfer>:<claim>:<wrap hash>"). */
+  /** Consumes one assertion for a local UI operation. Returns no transferable grant. */
+  webauthnVerifyLocal(action: string, uv: UvEvidence) {
+    return this.json(OkResponse, "POST", Paths.webauthnVerifyLocal(), { kind: "device" }, { action, uv });
+  }
+
   webauthnAuthOptions(action: string) {
     return this.json(WebAuthnOptionsResponse, "POST", Paths.webauthnAuthOptions(), { kind: "device" }, { action });
   }
@@ -319,20 +325,40 @@ export class RelayClient {
     return this.request("GET", SignalPaths.directory(address), { kind: "device" });
   }
 
-  createInvitation(record: unknown) {
-    return this.request("POST", SignalPaths.invitations(), { kind: "device" }, { record });
+  createInvitation(record: unknown, sender?: RemoteOffer) {
+    return this.request("POST", SignalPaths.invitations(), { kind: "device" }, { record, sender });
   }
 
   invitationInbox() {
     return this.request("GET", SignalPaths.invitationInbox(), { kind: "device" });
   }
 
-  actOnInvitation(id: string, action: "accept" | "decline" | "cancel", secret?: string) {
-    return this.request("POST", SignalPaths.invitation(id), { kind: "device" }, { action, ...(secret ? { secret } : {}) });
+  pairingFeed() {
+    return this.json(PairingFeed, "GET", SignalPaths.pairingFeed(), { kind: "device" });
+  }
+
+  getInvitation(id: string) {
+    if (!/^[A-Za-z0-9_-]{22}$/.test(id)) throw new Error("Invalid invitation ID");
+    return this.json(PairingExchange, "GET", SignalPaths.invitation(id), this.identity ? { kind: "device" } : { kind: "none" });
+  }
+
+  actOnInvitation(id: string, action: InvitationAction) {
+    if (!/^[A-Za-z0-9_-]{22}$/.test(id)) throw new Error("Invalid invitation ID");
+    return this.json(OkResponse, "POST", SignalPaths.invitation(id), { kind: "device" }, action);
   }
 
   deliverHybrid(fp: string, transferId: string, wraps: { device: string; prekey_id: string | null; wrap: string }[]) {
     return this.request("POST", SignalPaths.hybridMailbox(fp), { kind: "device" }, { transfer_id: transferId, wraps });
+  }
+
+  vaultEvents(after = 0) {
+    if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor");
+    return this.json(VaultFeed, "GET", SignalPaths.vaultEvents() + "?after=" + after, { kind: "device" });
+  }
+
+  deliverVaultEvent(recipient: string, event: VaultDelivery) {
+    if (!/^[a-zA-Z0-9_-]{43}$/.test(recipient)) throw new Error("Invalid destination");
+    return this.json(OkResponse, "POST", SignalPaths.vaultRecipient(recipient), { kind: "device" }, event);
   }
 
   hybridMailbox() {

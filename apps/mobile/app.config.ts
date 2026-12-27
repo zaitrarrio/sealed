@@ -1,6 +1,6 @@
 /**
  * Expo app configuration. Universal links (iOS) and verified app links (Android) claim the code landing paths on
- * the web origin — /c/*, /p, /d, /k (packages/core protocol/codes.ts) — so a phone camera that scans a Sealed
+ * the web origin — /c/*, /i/*, /p, /d, /h, /k (packages/core protocol/codes.ts) — so a phone camera that scans a Sealed
  * code opens this app directly; without the app installed the same URL opens the web client.
  *
  * EXPO_PUBLIC_WEB_ORIGIN  origin written into displayed codes and claimed by the link associations
@@ -27,7 +27,9 @@ const DEFAULT_WEB_ORIGIN = "https://sealed.gialabs.sh";
 function originHost(origin: string): { host: string; scheme: "https" | "http" } {
   const u = new URL(origin);
   if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`EXPO_PUBLIC_WEB_ORIGIN must be an http(s) origin, got ${origin}`);
-  return { host: u.host, scheme: u.protocol === "https:" ? "https" : "http" };
+  if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) throw new Error("EXPO_PUBLIC_WEB_ORIGIN must be an origin without credentials, path, query or fragment");
+  if (u.protocol === "https:" && u.port) throw new Error("Verified links require the default HTTPS port");
+  return { host: u.hostname, scheme: u.protocol === "https:" ? "https" : "http" };
 }
 
 export default ({ config }: ConfigContext): ExpoConfig => {
@@ -37,6 +39,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const { host, scheme } = originHost(webOrigin);
   const bundleId = process.env.SEALED_IOS_BUNDLE_ID || "to.sealed.app";
   const androidPackage = process.env.SEALED_ANDROID_PACKAGE || "to.sealed.app";
+  const localLab = !managed && bundleId === "to.sealed.signaltest" && androidPackage === bundleId &&
+    webOrigin === "http://localhost:5173" && process.env.EXPO_PUBLIC_RELAY_URL === "http://127.0.0.1:8787";
   const easProjectId = process.env.EAS_PROJECT_ID || "15d98f48-61d9-4c0d-959e-5fc35ba6d212";
   const appleTeamId = process.env.SEALED_APPLE_TEAM_ID;
   const gitSha = commitSha();
@@ -72,8 +76,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       requireFullScreen: true,
       deploymentTarget: "16.4",
       ...(appleTeamId ? { appleTeamId } : {}),
-      associatedDomains: [`applinks:${host}`, `webcredentials:${host}`],
+      associatedDomains: managed || scheme !== "https" ? [] : [`applinks:${host}`, `webcredentials:${host}`],
       infoPlist: {
+        ...(localLab ? { NSAppTransportSecurity: { NSAllowsLocalNetworking: true } } : {}),
         NSCameraUsageDescription: "Sealed uses the camera to scan codes and to receive files streamed from another screen.",
         NSFaceIDUsageDescription: "Sealed uses Face ID to unlock this device's keys when you approve or open a transfer.",
         NSMicrophoneUsageDescription: "Sealed listens through the microphone only while you receive a sound transfer or join a call.",
@@ -90,10 +95,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       },
       blockedPermissions: ["android.permission.SYSTEM_ALERT_WINDOW"],
       permissions: ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"],
-      intentFilters: [
+      intentFilters: managed ? [] : [
         {
           action: "VIEW",
-          autoVerify: true,
+          autoVerify: scheme === "https",
           data: linkData,
           category: ["BROWSABLE", "DEFAULT"],
         },
@@ -130,7 +135,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           enableBackgroundRemoteNotifications: true,
         },
       ],
-      ["expo-build-properties", { android: { minSdkVersion: 31 }, ios: {} }],
+      ["expo-build-properties", { android: { minSdkVersion: 31, ...(localLab ? { usesCleartextTraffic: true } : {}) }, ios: {} }],
       ["@config-plugins/react-native-webrtc", { cameraPermission: "Sealed uses the camera to scan codes.", microphonePermission: "Sealed listens through the microphone only while you receive a sound transfer or join a call." }],
       ["react-native-quick-crypto", { sodiumEnabled: false }],
       "expo-dev-client",
@@ -139,7 +144,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     runtimeVersion: { policy: "appVersion" },
     // Wait for a published update before showing the embedded bundle. A 0ms wait
     // opens the old copy immediately and only applies a download on a later cold start.
-    updates: managed ? { enabled: false } : { url: `https://u.expo.dev/${easProjectId}`, fallbackToCacheTimeout: 15000 },
+    updates: managed || localLab ? { enabled: false } : { url: `https://u.expo.dev/${easProjectId}`, fallbackToCacheTimeout: 15000 },
     extra: {
       webOrigin,
       relayUrl: process.env.EXPO_PUBLIC_RELAY_URL || "https://sealed-relay.gialabs.sh",

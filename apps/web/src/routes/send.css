@@ -1,0 +1,50 @@
+.send-workspace { display:grid; place-items:center; min-height:calc(100dvh - 14rem); }
+.send-workspace[data-over=true] { outline:2px dashed #96f0ce; outline-offset:6px; }
+.send-hero { text-align:center; width:min(100%, 375px); display:grid; gap:12px; justify-items:stretch; }
+.send-hero h1 { font: 800 clamp(2rem,5vw,3rem)/1.1 Manrope,sans-serif; letter-spacing:-.055em; }
+.send-hero p { margin:0 0 2rem; color:#a5b5c4; }
+.send-hero > button.btn, .send-content > button.btn.primary { min-height:54px; border-radius:15px; }
+.send-hero > button.btn.ghost { color:#96f0ce; border-color:transparent; }
+.send-hero > button.btn.ghost:hover { background:#153031; }
+.send-hero > details { color:#a5b5c4; font-size:.85rem; }
+.send-hero summary { cursor:pointer; min-height:44px; display:grid; place-items:center; }
+.send-illustration { width:min(100%, 36dvh, 340px); aspect-ratio:1; justify-self:center; position:relative; display:grid; place-items:center; }
+.send-illustration::before { content:""; position:absolute; inset:0; border-radius:50%;
+ background:radial-gradient(circle, transparent 46%, #80ffdb24 47% 58%, #80ffdb10 59% 70%,transparent 71%), radial-gradient(closest-side,#42d8ba32,transparent); }
+.send-illustration::after { content:""; position:absolute; inset:0; background:radial-gradient(2px 2px at 24% 20%,#96f0ce,transparent),radial-gradient(4px 4px at 20% 68%,#96f0ce,transparent),radial-gradient(5px 5px at 80% 35%,#96f0ce,transparent); }
+.send-illustration img { width:66%; position:relative; }
+.send-content { display:flex; flex-direction:column; gap:18px; min-height:calc(100dvh - 10rem); }
+.send-content :is(h3,p) { margin:0; }
+.send-content h3 { font-size:1rem; }
+.send-content a { font-size:.88rem; color:#96f0ce; display:inline-flex; align-items:center; min-height:44px; }
+.send-content input[type=search] {
+  width:100%; min-height:52px; border-radius:12px; border:1px solid #253644;
+  padding:.75rem 1rem .75rem 2.6rem; color:#f4f8fb; font:inherit;
+  background:#111b25 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%23afc1cb' stroke-width='1.8'%3E%3Ccircle cx='10' cy='10' r='7.5'/%3E%3Cpath d='M16 16L22 22'/%3E%3C/svg%3E") no-repeat .85rem center;
+}
+.send-content input[type=search]::placeholder { color:#afc1cb; }
+.send-workspace .signal-drawer { --bg:#111b25; padding-inline:clamp(1.15rem,6vw,2rem); }
+.send-workspace .signal-drawer > header button { border-radius:50%; background:#0b1118; border-color:transparent; min-height:44px; }
+.send-workspace .signal-drawer > header button:hover { background:#192a36; }
+.send-workspace .send-content .send-slide img { width:clamp(44px,22%,78px); }
+.send-item, .send-slide, .send-summary { display:flex; width:100%; align-items:center; text-align:left; gap:14px; padding:12px 6px; min-height:65px; font-size:.9rem; color:#f4f8fb; background:transparent; border:0; border-bottom:1px solid #253644; }
+.send-content :is(button,label) { cursor:pointer; }
+.send-content button:disabled { cursor:default; }
+.send-item > span:first-of-type:not(.send-avatar), .send-item > span:nth-of-type(2):not(:last-child), .send-summary > span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere; }
+.send-item > span.send-avatar + span { flex:1; min-width:0; }
+.send-summary { border:1px solid #2a424e; background:#192a36; padding:14px; border-radius:14px; }
+.send-summary > strong, .send-slide b { color:#96f0ce; }
+.send-avatar,.send-doc { background:#9fdcd4; color:#112435; font-size:.85rem; font-weight:700; width:42px; height:42px; border-radius:50%; display:grid; place-items:center; flex-shrink:0; }
+.send-doc { background:#342f39; border-radius:11px; color:#ff948c; font-size:1.3rem; }
+.send-content small { display:block; color:#afc1cb; margin-top:4px; font-size:.8rem; }
+.send-slide { padding:20px 16px 8px; border:none; min-height:125px; }
+.send-slide strong { font-size:1.15rem; }
+.send-slide b { display:block; margin-top:8px; }
+.send-submit { margin-top:auto; }
+.send-content button.send-item:hover { background:#182937; }
+@media (max-height:680px) {
+  .send-illustration { width:min(28dvh, 100%); }
+  .send-hero p { margin:0 auto .5rem; max-width:21ch; font-size:.92rem; }
+  .send-hero { gap:7px; }
+  .send-hero h1 { margin:0; }
+}

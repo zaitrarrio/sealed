@@ -1,17 +1,20 @@
+import { useActivity } from "../../src/lib/activity";
 /** Contacts: pinned identities with presence, notices about device changes, and hard blocks on forks. */
 import { activeDevices } from "@sealed/core";
 import { color } from "@sealed/tokens";
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, View } from "react-native";
-import { cachedChain, listContacts, removeContact, saveContact, type ContactRecord } from "../../src/lib/contacts-store";
+import { cachedChain, listContacts, removeContact, replaceContact, type ContactRecord } from "../../src/lib/contacts-store";
 import { watchContacts } from "../../src/lib/inbox";
 import { ContactBlocked, refreshContact } from "../../src/lib/paired";
 import { useSession } from "../../src/lib/session";
-import { B, Badge, Button, Card, ListRow, Notice, P, Row, Screen, Spinner, Title, errorMessage } from "../../src/ui/kit";
+import { B, Badge, Button, Card, Field, ListRow, Notice, P, Row, Screen, Spinner, Title, errorMessage } from "../../src/ui/kit";
 
 export default function Contacts() {
   const s = useSession();
+  const [query, search] = useState("");
+  const { history } = useActivity();
   const { paired } = useLocalSearchParams<{ paired?: string }>();
   const [contacts, setContacts] = useState<ContactRecord[] | null>(null);
   const [online, setOnline] = useState<Map<string, number>>(new Map());
@@ -53,15 +56,18 @@ export default function Contacts() {
       {paired ? <Notice tone="ok">{`Paired with ${paired}.`}</Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Button title="Pair with someone" tone="primary" onPress={() => router.push("/p")} testID="pair-new" />
+      <Button title="Share invitation" onPress={() => router.push("/invite")} />
+      <Field label="Search contacts" value={query} onChangeText={search} />
+      {contacts?.length && !contacts.some(c => c.displayName.toLowerCase().includes(query.trim().toLowerCase())) ? <P>No contacts found.</P> : null}
       {contacts === null ? (
         <Spinner label="Loading contacts…" />
       ) : contacts.length === 0 ? (
         <Card tone="sunken">
-          <P>No contacts yet. Pair in person once, then send files to each other from anywhere.</P>
+          <P>No contacts yet. Pair in person or share an invitation to send files from anywhere.</P>
         </Card>
       ) : (
         <View>
-          {contacts.map((c) => {
+          {contacts.filter(c => c.displayName.toLowerCase().includes(query.trim().toLowerCase())).map((c) => {
             const chain = cachedChain(c);
             const devices = chain ? activeDevices(chain).length : 0;
             const on = online.get(c.id) ?? 0;
@@ -85,7 +91,7 @@ export default function Contacts() {
                       title="Dismiss"
                       onPress={() => {
                         const { notice: _n, ...rest } = c;
-                        void saveContact(rest).then(load);
+                        void replaceContact(c, rest).then(() => load());
                       }}
                     />
                   </Row>
@@ -104,13 +110,15 @@ export default function Contacts() {
                     tone="ghost"
                     title="Remove"
                     onPress={() =>
-                      Alert.alert(`Remove ${c.displayName}?`, "You will need to pair in person again to send to each other.", [
+                      Alert.alert(`Remove ${c.displayName}?`, "You will need to pair again before sending to this contact.", [
                         { text: "Cancel", style: "cancel" },
                         { text: "Remove", style: "destructive", onPress: () => void removeContact(c.id).then(load) },
                       ])
                     }
                   />
                 </Row>
+                {history.filter(entry => entry.peer === c.id).slice(0, 3).map(entry =>
+                  <P key={entry.direction + entry.id}>{new Date(entry.at).toLocaleDateString()} · {entry.direction} · {entry.status}</P>)}
               </ListRow>
             );
           })}

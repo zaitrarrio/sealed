@@ -1,3 +1,4 @@
+import { IdentityMenu, PhoneUnlock, usePhoneLock, WorkspaceTabs } from "../src/ui/Workspace";
 /**
  * Root layout: waits for fonts and the AES-GCM self-test (src/polyfills.ts), starts the session (device keys,
  * profile, relay client, presence), attaches the inbox, and wires push notifications.
@@ -58,7 +59,10 @@ function RestrictedClient() {
 }
 
 function StandardLayout() {
-  const [fontsLoaded, fontError] = useFonts({ DMSans_400Regular, DMSans_700Bold, Fraunces_400Regular, Fraunces_600SemiBold, JetBrainsMono_400Regular, JetBrainsMono_600SemiBold });
+  const screen = usePhoneLock();
+  const [fontsLoaded, fontError] = useFonts({
+    ManropeRegular: require("../assets/signal/Manrope-400.ttf"),
+    ManropeBold: require("../assets/signal/Manrope-700.ttf"), DMSans_400Regular, DMSans_700Bold, Fraunces_400Regular, Fraunces_600SemiBold, JetBrainsMono_400Regular, JetBrainsMono_600SemiBold });
   const [crypto, setCrypto] = useState(false);
   const updatesEnabled = !__DEV__ && Updates.isEnabled;
   const published = Updates.useUpdates();
@@ -101,8 +105,8 @@ function StandardLayout() {
   }, [updateSettled]);
 
   useEffect(() => {
-    attachInbox();
-  }, [s.presence, s.active, s.keys]);
+    attachInbox(screen.locked);
+  }, [s.presence, s.active, s.keys, screen.locked]);
 
   // Notification taps navigate only once the navigator is mounted (status "ready"); a tap that launched the app
   // is picked up from the last notification response.
@@ -112,12 +116,12 @@ function StandardLayout() {
     return listenForPush(() => void refreshInbox(), setPendingRoute);
   }, []);
   useEffect(() => {
-    if (!pendingRoute || s.status !== "ready" || !ready) return;
+    if (screen.locked || !pendingRoute || s.status !== "ready" || !ready) return;
     const route = pendingRoute;
     setPendingRoute(null);
     // One frame later, so the Stack rendered in this commit has registered with the router.
     requestAnimationFrame(() => router.push(route as never));
-  }, [pendingRoute, s.status, ready]);
+  }, [pendingRoute, s.status, ready, screen.locked]);
 
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync().catch(() => undefined);
@@ -128,10 +132,13 @@ function StandardLayout() {
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
-      {s.status === "ready" ? (
-        <View style={{ flex: 1 }}>
+      {s.status === "ready" && s.profile.fingerprint && !s.active ?
+        <Screen><P>Device access revoked. Restore your identity on a new device.</P></Screen>
+        : screen.locked ? <PhoneUnlock done={screen.unlock} /> : s.status === "ready" ? (
+        <View style={{ flex: 1 }} onTouchStart={screen.touch}>
         <Stack
           screenOptions={{
+            headerRight: () => <IdentityMenu lock={screen.lock} />,
             headerStyle: { backgroundColor: color.bg },
             headerTintColor: color.text,
             headerTitleStyle: { fontFamily: fonts.display },
@@ -143,6 +150,7 @@ function StandardLayout() {
           <Stack.Screen name="index" options={{ title: "Sealed" }} />
           <Stack.Screen name="welcome" options={{ title: "Set up" }} />
           <Stack.Screen name="send" options={{ title: "Send" }} />
+          <Stack.Screen name="public-broadcast" options={{ title: "Public broadcast" }} />
           <Stack.Screen name="share" options={{ title: "Share" }} />
           <Stack.Screen name="receive" options={{ title: "Receive" }} />
           <Stack.Screen name="c/[transferId]" options={{ title: "Receive", headerBackVisible: false, gestureEnabled: false }} />
@@ -172,6 +180,7 @@ function StandardLayout() {
           <Stack.Screen name="i/[invitationId]" options={{ title: "Invitation" }} />
         </Stack>
         <InboxArrivalBanner />
+        <WorkspaceTabs />
         </View>
       ) : (
         <Screen>

@@ -11,8 +11,10 @@ import type { KeyProtection, SigningKey } from "../crypto/keys";
 import { SoftwareSigningKey } from "../crypto/keys";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { deviceSas, pairingSas } from "../crypto/sas";
-import { cosignAddDevice, extendChain, makeLink, verifyChain, type ChainState, type Statement } from "../identity/sigchain";
-import type { RelayClient } from "./client";
+import { signObject, verifyObject } from "../crypto/sig";
+import { activeDevices, cosignAddDevice, decodeLink, extendChain, makeLink, verifyChain, verifyChainSnapshot, type ChainState, type Statement } from "../identity/sigchain";
+import { RelayError, type RelayClient } from "./client";
+import { ErrorCode } from "./api";
 import { addDeviceCode, pairingCode, type ParsedCode } from "./codes";
 
 export interface PairingOffer {
@@ -25,12 +27,25 @@ export function createPairingOffer(origin: string, me: ChainState, label: string
   return { nonce, code: pairingCode(origin, { fingerprint: me.fingerprint, headHash: me.headHash, headSeq: me.seq, nonce, label }) };
 }
 
+/** Bind the optional hybrid pin to the same identity and nonce as the pairing check. */
+function binding(code: { fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string; hybridDeviceId?: string }) {
+  return ["sealed/signal/pair/device/1", code.fingerprint, code.headHash, code.headSeq, code.nonce, code.label, code.hybridDeviceId ?? null];
+}
+
+export async function createBoundPairingOffer(origin: string, me: ChainState, label: string, hybridDeviceId: string, signing: SigningKey): Promise<PairingOffer> {
+  const nonce = randomBytes(16);
+  const value = { fingerprint: me.fingerprint, headHash: me.headHash, headSeq: me.seq, label: label.slice(0, 40), nonce, hybridDeviceId };
+  const hybridProof = await signObject(signing, "contact", binding(value));
+  return { nonce, code: pairingCode(origin, { ...value, hybridProof }) };
+}
+
 export interface ScannedPeer {
   chain: ChainState;
   /** The links `chain` was verified from; cache exactly these with the contact. */
   links: Uint8Array[];
   nonce: Uint8Array;
   label: string;
+  hybridDeviceId?: string;
 }
 
 /** Fetches and verifies the scanned identity's chain; it must contain the scanned head at the scanned seq. */
@@ -39,7 +54,11 @@ export async function verifyScannedPairingCode(client: RelayClient, code: Extrac
   const chain = verifyChain(links, code.fingerprint);
   const atSeq = chain.hashes[code.headSeq];
   if (!atSeq || !ctEqual(atSeq, code.headHash)) throw new Error("the relay's copy of this identity does not match the scanned code");
-  return { chain, links: [...links], nonce: code.nonce, label: code.label };
+  const proof = code.hybridProof;
+  if (code.hybridDeviceId && (!proof || !activeDevices(chain).some((d) => verifyObject(d.signingPublicKey, "contact", binding(code), proof)))) {
+    throw new Error("The hybrid device was not signed by this contact.");
+  }
+  return { chain, links: [...links], nonce: code.nonce, label: code.label, hybridDeviceId: code.hybridDeviceId };
 }
 
 export function pairingCheckCode(myNonce: Uint8Array, me: ChainState, peer: ScannedPeer): string {
@@ -77,14 +96,17 @@ export function decodeContacts(b: Uint8Array): Contact[] {
  * Refreshes a contact's chain from the relay. Every new link must extend the pinned history; a fork or a
  * chain that no longer contains the pinned head throws, and the UI must block sending (ADR-0006).
  */
-export async function refreshContactChain(client: RelayClient, contact: Contact, cached?: ChainState): Promise<{ chain: ChainState; changedDevices: boolean }> {
+export async function refreshContactChain(client: RelayClient, contact: Contact, cached?: ChainState): Promise<{ chain: ChainState; links: Uint8Array[]; changedDevices: boolean }> {
   const { links } = await client.getChain(contact.fingerprint);
   const chain = verifyChain(links, contact.fingerprint);
   const pinned = chain.hashes[contact.pinnedSeq];
   if (!pinned || !ctEqual(pinned, contact.pinnedHead)) throw new Error("contact identity forked from the pinned history");
-  if (cached) extendChain(cached, links);
+  if (cached) {
+    if (chain.seq < cached.seq) throw new Error("contact identity is older than the verified history");
+    extendChain(cached, links);
+  }
   const changedDevices = !cached || cached.seq !== chain.seq;
-  return { chain, changedDevices };
+  return { chain, changedDevices, links };
 }
 
 // ------------------------------------------------------------------ adding devices
@@ -111,20 +133,43 @@ export function addDeviceCheckCode(code: Extract<ParsedCode, { kind: "add-device
   return deviceSas(code.nonce, code.agreementPublicKey, code.signingPublicKey);
 }
 
+/**
+ * A newly enrolled peer can publish its signed medium-term prekey during the
+ * approval prompt. Retry once only if the entire previously verified prefix
+ * is intact and the only intervening statements were prekey rotations.
+ * A roster or recovery change requires a new review.
+ */
+async function appendDeviceChange(
+  client: RelayClient, me: ChainState, signer: SigningKey,
+  statement: Extract<Statement, { type: "add_device" | "revoke_device" }>,
+): Promise<ChainState> {
+  const append = async (head: ChainState) => {
+    const link = await makeLink(head, signer, statement);
+    const next = extendChain(head, [link]);
+    await client.appendLinks([link]);
+    return next;
+  };
+  try {
+    return await append(me);
+  } catch (error) {
+    if (!(error instanceof RelayError) || error.status !== 409 || error.code !== ErrorCode.ChainInvalid) throw error;
+    const { links } = await client.getChain(me.fingerprint);
+    const latest = verifyChainSnapshot(links, me.fingerprint, me);
+    if (latest.seq <= me.seq || !links.slice(me.seq + 1).every(link => decodeLink(link).statement.type === "rotate_mpk")) {
+      throw new Error("Identity changed. Review the current devices and try again.", { cause: error });
+    }
+    return append(latest);
+  }
+}
+
 /** On the EXISTING device: appends the add_device link after the user confirmed the check code. */
 export async function approveNewDevice(client: RelayClient, me: ChainState, signer: SigningKey, code: Extract<ParsedCode, { kind: "add-device" }>): Promise<ChainState> {
   const statement: Statement = { type: "add_device", agreementPublicKey: code.agreementPublicKey, signingPublicKey: code.signingPublicKey, label: code.label, protection: code.protection, cosig: code.cosig };
-  const link = await makeLink(me, signer, statement);
-  const next = extendChain(me, [link]);
-  await client.appendLinks([link]);
-  return next;
+  return appendDeviceChange(client, me, signer, statement);
 }
 
 export async function revokeDevice(client: RelayClient, me: ChainState, signer: SigningKey, target: Uint8Array, reason: string): Promise<ChainState> {
-  const link = await makeLink(me, signer, { type: "revoke_device", signingPublicKey: target, reason });
-  const next = extendChain(me, [link]);
-  await client.appendLinks([link]);
-  return next;
+  return appendDeviceChange(client, me, signer, { type: "revoke_device", signingPublicKey: target, reason });
 }
 
 // ------------------------------------------------------------------ paper keys (spec §6.3.5 — BIP-39; base32 kept for recovery of older keys)

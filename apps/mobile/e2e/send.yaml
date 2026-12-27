@@ -1,0 +1,21 @@
+appId: to.sealed.signaltest
+---
+- tapOn:
+    id: tab-send
+- tapOn:
+    id: pick-files
+- tapOn: "signal-proof.txt"
+- tapOn:
+    id: send-qr
+- scrollUntilVisible:
+    element:
+      id: start-share
+- tapOn:
+    id: start-share
+- scrollUntilVisible:
+    element:
+      text: "Manual pickup code.*"
+- tapOn: "Manual pickup code.*"
+- scrollUntilVisible:
+    element:
+      text: "[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{22}"

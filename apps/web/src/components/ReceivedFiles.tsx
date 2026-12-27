@@ -1,9 +1,32 @@
 /** Lists decrypted files with Save per file and Save all (zip). */
 import { useState } from "react";
+import { LIBRARY_FILE_MAX } from "@sealed/core";
+import { useSession } from "../lib/session";
+import { savePersonalFiles } from "../lib/hybrid-store";
+import { Drawer } from "./Drawer";
 import { formatBytes } from "../lib/bytes";
 import { baseName, saveBlob, zipFiles, type ReceivedFile } from "../lib/received";
 
 export function ReceivedFiles({ files, zipName = "sealed-files.zip" }: { files: ReceivedFile[]; zipName?: string }) {
+  const { active } = useSession();
+  const [saved, report] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [preview, show] = useState<{ name: string; text: string }>();
+  async function read(file: ReceivedFile, save: boolean) {
+    setBusy(true);
+    setError(null);
+    report("");
+    try {
+      const blob = await file.blob();
+      if (save) {
+        await savePersonalFiles([{ path: baseName(file.path), mediaType: file.mediaType, bytes: new Uint8Array(await blob.arrayBuffer()) }]);
+        report("Saved " + baseName(file.path) + " to Personal.");
+      } else {
+        show({ name: file.path, text: await blob.text() });
+      }
+    } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
+  }
   const [zipping, setZipping] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -28,9 +51,17 @@ export function ReceivedFiles({ files, zipName = "sealed-files.zip" }: { files: 
             >
               Save
             </button>
+            {active && f.size <= LIBRARY_FILE_MAX &&
+              <button type="button" className="btn small" disabled={busy} onClick={() => void read(f, true)}>Save to Personal</button>}
+            {f.size <= 1024 * 1024 && /^(text\/|application\/json)/.test(f.mediaType) &&
+              <button type="button" className="btn small" disabled={busy} onClick={() => void read(f, false)}>Preview</button>}
           </li>
         ))}
       </ul>
+      {preview && <Drawer title={preview.name} onClose={() => show(undefined)}>
+        <pre tabIndex={0} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{preview.text}</pre>
+      </Drawer>}
+      {saved && <div role="status">{saved}</div>}
       {files.length > 1 && (
         <button
           type="button"

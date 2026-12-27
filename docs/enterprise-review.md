@@ -58,3 +58,7 @@ node dist/verify-enterprise.mjs gates scope.json authorities.json approvals.json
 ```
 
 For assurance, trace each applicable profile requirement to the precise provider, service, build, configuration, environment and certificate where required. Review identity and update signing separately. For the sponsor, check acquisition, cloud applicability, classification, incident ownership, change control and system authorization separately. For each firm, validate approved language, current scoped credentials, references, contacts and signed workshare. The prime must also confirm distribution rights, order eligibility, signatory authority and a written price for every phase.
+
+## Connected client boundary
+
+Standard Signal activity shows the state last observed on that device. A queue entry, notification or local archive cannot stand in for signed evidence. Continue to verify the original packet and checkpoints in the isolated reader. The [connected vault guide](signal-vaults.md) describes the separate request lifecycle and its limits.

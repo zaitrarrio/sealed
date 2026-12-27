@@ -230,7 +230,9 @@ function validateIntent(v: Vault, r: Omit<VaultRequest, "signature">, requester:
     "specify a purpose without control characters");
   requireRule(["open", "renew", "rotate", "recover"].includes(r.action), "unknown action");
   requireRule(Number.isSafeInteger(r.createdAt) && r.createdAt >= v.updatedAt &&
-    r.createdAt <= now && r.expiresAt === r.createdAt + (r.action === "recover" ? EMERGENCY_MS : REQUEST_MS) &&
+    r.createdAt <= now && Number.isSafeInteger(r.expiresAt) &&
+    (r.action === "open" ? [5, 15, 30].includes((r.expiresAt - r.createdAt) / 60000) :
+      r.expiresAt === r.createdAt + (r.action === "recover" ? EMERGENCY_MS : REQUEST_MS)) &&
     now < r.expiresAt, "request expired or invalid time");
   if (r.action !== "open") requireRule(requester.id === v.owner.id, "owner request required");
   if (r.action === "renew") requireRule(v.circle, "only a Circle Vault has a lease");
@@ -245,14 +247,14 @@ function validateIntent(v: Vault, r: Omit<VaultRequest, "signature">, requester:
 }
 
 export function requestVault(
-  v: Vault, requester: Device, purpose: string, action: VaultRequest["action"] = "open", rotation?: Roster,
+  v: Vault, requester: Device, purpose: string, action: VaultRequest["action"] = "open", rotation?: Roster, readMinutes: 5 | 15 | 30 = 30,
 ): VaultRequest {
   verifyVault(v, v.owner);
   const createdAt = time();
   const body: Omit<VaultRequest, "signature"> = {
     type: "sealed-request", id: encode(random(24)), vaultId: v.id, manifest: hash(v),
     action, purpose: purpose.trim(), requester: requester.public, rotation: rotation ?? null,
-    createdAt, expiresAt: createdAt + (action === "recover" ? EMERGENCY_MS : REQUEST_MS),
+    createdAt, expiresAt: createdAt + (action === "open" ? readMinutes * 60000 : action === "recover" ? EMERGENCY_MS : REQUEST_MS),
   };
   validateIntent(v, body, requester.public, createdAt);
   return { ...body, signature: sign(requester, REQUEST, body) };

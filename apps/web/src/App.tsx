@@ -1,14 +1,14 @@
-import { FontNotices } from "./components/font-notices";
+import { WorkspaceSignIn } from "./components/workspace-sign-in";
+import { SignalHeader, LockScreen, useWorkspaceLock } from "./components/signal-header";
+import { TransferPage } from "./routes/Transfer";
+import { SendPage } from "./routes/Send";
 /** App shell and routes. */
 import { Suspense, lazy, useEffect, type ReactNode } from "react";
-import { Link, NavLink, Outlet, createBrowserRouter, useLocation, useRouteError } from "react-router";
-import { BrandMark, Spinner } from "./components/ui";
+import { Link, Outlet, createBrowserRouter, useLocation, useRouteError } from "react-router";
+import { Spinner } from "./components/ui";
 import { InboxArrivalBanner } from "./components/inbox-arrival";
-import { NavItem } from "./components/workspace-nav";
-import { WorkspaceSignIn, WorkspaceAccountLink } from "./components/workspace-sign-in";
-import { Glyph } from "./components/workspace";
-import { versionLine } from "./lib/config";
-import { attachInbox, refreshInbox, useInbox } from "./lib/inbox";
+import { useLockedInvitation } from "./lib/pairing-inbox";
+import { attachInbox, refreshInbox } from "./lib/inbox";
 import { session, useSession } from "./lib/session";
 import { ClaimPage } from "./routes/Claim";
 import { ContactsPage } from "./routes/Contacts";
@@ -49,16 +49,17 @@ function Lazy({ children }: { children: ReactNode }) {
 
 function Shell() {
   const s = useSession();
-  const inbox = useInbox();
+  const lock = useWorkspaceLock();
   const { pathname } = useLocation();
+  useLockedInvitation(pathname, lock.locked);
 
   useEffect(() => {
     session.start();
   }, []);
 
   useEffect(() => {
-    attachInbox();
-  }, [s.presence, s.active, s.keys]);
+    attachInbox(lock.locked);
+  }, [s.presence, s.active, s.keys, lock.locked]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
@@ -69,39 +70,17 @@ function Shell() {
     return () => navigator.serviceWorker.removeEventListener("message", onMsg);
   }, []);
 
-  const directory = /^\/(contacts|devices|pair|p|d)(\/|$)/.test(pathname);
-  const isTransfer = pathname === "/" || /^\/(send|share|receive|offline|acoustic|broadcast|c|k)(\/|$)/.test(pathname);
-  const pending = inbox.items.filter(item => item.expires_at * 1000 > Date.now()).length + inbox.live.filter(l => l.status === "failed").length;
+  if (s.status === "ready" && s.profile.fingerprint && !s.active) {
+    return <main className="signal-splash"><h1>Device access revoked</h1><p>Use an active device or restore your identity on a new browser with your paper key.</p></main>;
+  }
+  if (lock.locked) return <LockScreen unlock={lock.unlock} />;
 
   return (
     <div className="shell">
       <a href="#main" className="skip-link">
         Skip to content
       </a>
-      <header className="topbar workspace-bar">
-        <Link to="/" className="brand" aria-label="Sealed home">
-          <BrandMark />
-          <span>Sealed</span>
-        </Link>
-        <nav className="topnav workspace-nav" aria-label="Main">
-          <Link to="/" aria-current={isTransfer ? "page" : undefined}><NavItem name="Transfer"/></Link>
-          <NavLink to="/inbox" aria-label={pending ? "Inbox, " + pending + " pending" : "Inbox"}><NavItem name="Inbox" count={pending}/></NavLink>
-          <Link to="/contacts" aria-current={directory ? "page" : undefined}><NavItem name="Contacts"/></Link>
-          <NavLink to="/vaults" data-testid="open-vaults"><NavItem name="Vaults"/></NavLink>
-          <NavLink to="/review"><NavItem name="Review"/></NavLink>
-          <NavLink to="/invite"><NavItem name="Invite"/></NavLink>
-        </nav>
-        <div className="toptools workspace-tools">
-          <a className="workspace-badge" href="/enterprise" title="Switch to signed file delivery">Local workspace</a>
-          <WorkspaceAccountLink />
-          {!s.profile.fingerprint && s.status === "ready" && pathname !== "/welcome" && (
-            <Link to="/welcome" className="btn small">Set up</Link>
-          )}
-          <NavLink to="/settings" className="settings-link" aria-label="Settings" title="Settings">
-            <Glyph name="settings" />
-          </NavLink>
-        </div>
-      </header>
+      <SignalHeader lock={lock.lock} />
       <main id="main" className="main" data-route={pathname.split("/")[1] || "home"}>
         {s.status === "ready" && s.profile.fingerprint && <InboxArrivalBanner />}
         {s.status === "loading" && <Spinner label="Opening this device's keys…" />}
@@ -117,15 +96,7 @@ function Shell() {
           </>
         )}
       </main>
-      <footer className="version-footer no-print">
-        <div>
-          <Link to="/acoustic">Sound transfer</Link>
-          <Link to="/lab">Lab</Link>
-          <a href="/enterprise/inbox">Workspace inbox</a>
-          <a href="https://sealed-optics.maximalize.workers.dev/" rel="noreferrer" target="_blank">Optical lab ↗</a>
-        </div>
-        <FontNotices /><span>{versionLine}</span>
-      </footer>
+
     </div>
   );
 }
@@ -167,7 +138,9 @@ export const router = createBrowserRouter([
       { index: true, element: <HomePage /> },
       { path: "sign-in", element: <WorkspaceSignIn /> },
       { path: "welcome", element: <OnboardingPage /> },
-      { path: "send", element: <QuickSendPage /> },
+      { path: "send", element: <SendPage /> },
+      { path: "public-broadcast", element: <QuickSendPage /> },
+      { path: "transfers", element: <TransferPage /> },
       { path: "share", element: <SharePage /> },
       { path: "receive", element: <ReceivePage /> },
       // Code landing paths (packages/core protocol/codes.ts): a phone's camera app opens these directly.

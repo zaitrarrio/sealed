@@ -183,10 +183,54 @@ test.describe.serial("Sealed web client against a local relay", () => {
     const second = await saveDownload(B.page, "save-1");
     expect(sha256(first)).toBe(sha256(payload));
     expect(second.toString()).toBe(small.toString());
-    // Opening acknowledges the delivery: a fresh inbox load stays empty.
+    // S07. The relay was acknowledged. The encrypted copy and local history survive relaunch.
+    await expect(B.page.getByRole("button", { name: "Archive delivery" })).toBeEnabled();
     await B.page.goto("/inbox");
     await expect(B.page.getByTestId("inbox-item")).toHaveCount(0);
     await expect(B.page.getByTestId("inbox-opened")).toHaveCount(0);
+    // Direct pickups from earlier in this profile are retained too.
+    const history = B.page.getByTestId("delivery-history").filter({ hasText: "Alice" });
+    await expect(history).toHaveCount(1);
+    await history.click();
+    await B.page.getByRole("button", { name: "Open local copy" }).click();
+    expect(sha256(await saveDownload(B.page, "save-0"))).toBe(sha256(payload));
+    await B.page.getByRole("button", { name: "Save to Personal" }).last().click();
+    await expect(B.page.getByText("Saved note.txt to Personal.")).toBeVisible();
+    await B.page.getByRole("button", { name: "Archive delivery" }).click();
+    await expect(history).toHaveCount(0);
+    await B.page.getByRole("button", { name: "Archive", exact: true }).click();
+    const search = B.page.getByRole("searchbox", { name: "Search Inbox" });
+    await search.fill("absent peer");
+    await expect(history).toHaveCount(0);
+    await search.fill("Alice");
+    await expect(history).toHaveCount(1);
+    await history.click();
+    await B.page.getByRole("button", { name: "Move to Inbox" }).click();
+    await expect(history).toHaveCount(0);
+    await B.page.reload();
+    await history.click();
+    await B.page.getByRole("link", { name: "Reply" }).click();
+    await expect(B.page).toHaveURL(/\/send$/);
+    await expect(B.page.getByText("Sending to Alice")).toBeVisible();
+    await expect(B.page.getByTestId("share-code")).toHaveCount(0);
+
+    // Exercise the file-first recipient chooser from Reply, keeping the same selection.
+    await A.page.goto("about:blank");
+    const reply = Buffer.from("Synthetic reply from the recipient.");
+    await B.page.getByTestId("file-input").setInputFiles({ name: "reply.txt", mimeType: "text/plain", buffer: reply });
+    await B.page.getByRole("button", { name: /Alice.*Change/ }).click();
+    await B.page.getByRole("searchbox", { name: "Search contacts" }).fill("Alice");
+    await B.page.getByRole("button", { name: /Alice/ }).click();
+    await B.page.getByRole("radio", { name: /^Inbox/ }).check();
+    await B.page.getByTestId("send-contact").click();
+    await expect(B.page.getByTestId("send-contact-done")).toContainText("in Inbox");
+    await expect(B.page.getByTestId("share-code")).toHaveCount(0);
+    await A.page.goto("/inbox");
+    await expect(A.page.getByTestId("inbox-item")).toHaveCount(1);
+    await A.page.getByTestId("open-inbox-item").click();
+    await expect(A.page.getByTestId("inbox-opened")).toBeVisible();
+    expect(await saveDownload(A.page, "save-0")).toEqual(reply);
+    await expect(A.page.getByTestId("receiver-sas")).toHaveCount(0);
   });
 
   test("Paired send live: B online, transfer runs over WebRTC and arrives in B's inbox", async () => {
@@ -291,6 +335,7 @@ test("a code made by another Sealed client origin asks to trust it, then routes;
 test("mobile home keeps the default receiver, saved send method, pairing and vault access", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto("/");
+  await page.getByRole("link", { name: "Transfer without an account" }).click();
   await expect(page.getByTestId("action-receive")).toHaveAttribute("href", "/offline/receive");
   await expect(page.getByTestId("scan-qr")).toHaveAttribute("href", "/receive");
   await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/offline/send");
@@ -300,6 +345,7 @@ test("mobile home keeps the default receiver, saved send method, pairing and vau
   await page.getByTestId("send-mode-sound-secure").click();
   await expect(page).toHaveURL(/\/acoustic\/send$/);
   await page.getByRole("link", { name: "Sealed home" }).click();
+  await page.getByRole("link", { name: "Transfer without an account" }).click();
   await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/acoustic/send");
   await page.reload();
   await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/acoustic/send");

@@ -165,3 +165,15 @@ describe("received files at rest", () => {
     expect([...__fs.files.keys()].filter((k) => k.endsWith(".sealed"))).toEqual([]);
   });
 });
+
+it("allows one compare-and-set winner and never publishes a failed vault write to cache", async () => {
+  const files = new MemFiles();
+  const secrets = new MemSecrets();
+  const store = new EncryptedStorage(files, secrets);
+  const winners = await Promise.all([1, 2].map(n => store.compareAndSet("index", value => value === undefined, n)));
+  expect(winners).toEqual([true, false]);
+  files.write = async () => { throw new Error("out of space"); };
+  await expect(store.compareAndSet("index", value => value === 1, 3)).rejects.toThrow("out of space");
+  expect(await store.get("kv", "index")).toBe(1);
+  expect(await new EncryptedStorage(files, secrets).get("kv", "index")).toBe(1);
+});

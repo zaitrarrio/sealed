@@ -11,7 +11,7 @@ const stash = new Map<string, { code: string; at: number }>();
 const TTL_MS = 10 * 60_000;
 
 function prune(now: number): void {
-  for (const [k, v] of stash) if (now - v.at > TTL_MS) stash.delete(k);
+  for (const [k, v] of stash) if (now - v.at >= TTL_MS) stash.delete(k);
 }
 
 export function stashCode(code: string): string {
@@ -24,6 +24,7 @@ export function stashCode(code: string): string {
 
 /** Returns the stashed code once; later calls with the same reference return null. */
 export function takeCode(ref: string | string[] | undefined): string | null {
+  prune(Date.now());
   const key = Array.isArray(ref) ? ref[0] : ref;
   if (!key) return null;
   const v = stash.get(key);
@@ -33,6 +34,7 @@ export function takeCode(ref: string | string[] | undefined): string | null {
 
 /** Peek without consuming (for screens that may re-render before using the code). */
 export function peekCode(ref: string | string[] | undefined): string | null {
+  prune(Date.now());
   const key = Array.isArray(ref) ? ref[0] : ref;
   return key ? (stash.get(key)?.code ?? null) : null;
 }

@@ -5,10 +5,13 @@ import { HYBRID_PREKEY_BUNDLE_BYTES, HYBRID_WRAP_JSON_BYTES } from "../signal/li
 const b64 = z.string().regex(/^[A-Za-z0-9_-]*$/, "base64url");
 
 export const SignalPaths = {
+  vaultEvents: () => "/v2/vault-events",
+  vaultRecipient: (fp: string) => `/v2/vault-events/${fp}`,
   directory: (address: string) => `/v2/directory/${encodeURIComponent(address)}`,
   myDirectory: () => `/v2/directory`,
   invitations: () => `/v2/invitations`,
   invitation: (id: string) => `/v2/invitations/${id}`,
+  pairingFeed: () => `/v2/invitations/feed`,
   invitationInbox: () => `/v2/invitations/inbox`,
   hybridPrekeys: (fp: string) => `/v2/identities/${fp}/prekeys`,
   hybridClaimPrekeys: (fp: string) => `/v2/identities/${fp}/prekeys/claim`,
@@ -42,15 +45,6 @@ export const RegisterDirectoryRequest = z.object({
   hybrid_device: z.unknown(),
 });
 
-export const CreateInvitationRequest = z.object({
-  record: z.unknown(),
-});
-
-export const InvitationActionRequest = z.object({
-  action: z.enum(["accept", "decline", "cancel"]),
-  secret: b64.optional(),
-});
-
 export const HybridDeliverRequest = z.object({
   transfer_id: b64,
   wraps: z
@@ -73,3 +67,60 @@ export const CreatePlacementRequest = z.object({
   access_expires: z.number().int().positive(),
   hold: z.boolean().optional(),
 });
+
+/** A chain signing key authenticates each pairing offer and both subsequent confirmations. */
+export const RemoteOffer = z.object({
+  version: z.literal(1),
+  code: z.string().min(1).max(1024),
+  signer: b64.length(87),
+  signature: b64.length(86),
+}).strict();
+export type RemoteOffer = z.infer<typeof RemoteOffer>;
+export const PairingExchange = z.object({
+  record: z.custom<import("../signal/contracts").InvitationRecord>((v) => !!v && typeof v === "object"),
+  state: z.enum(["pending", "accepted", "declined", "cancelled", "expired", "replaced", "paired"]),
+  sender: RemoteOffer.nullable(),
+  recipient: RemoteOffer.nullable(),
+  senderConfirmation: b64.length(86).nullable(),
+  recipientConfirmation: b64.length(86).nullable(),
+});
+export type PairingExchange = z.infer<typeof PairingExchange>;
+
+export const PairingFeedItem = z.object({
+  id: b64.length(22),
+  state: PairingExchange.shape.state,
+  sender: z.boolean(),
+  confirmed: z.boolean(),
+  expiresAt: z.number().int(),
+});
+export type PairingFeedItem = z.infer<typeof PairingFeedItem>;
+export const PairingFeed = z.object({ items: z.array(PairingFeedItem) });
+
+export const CreateInvitationRequest = z.object({
+  record: PairingExchange.shape.record,
+  sender: RemoteOffer.optional(),
+}).strict();
+
+export const InvitationActionRequest = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("accept"), secret: b64.length(22), recipient: RemoteOffer }).strict(),
+  z.object({ action: z.literal("decline"), secret: b64.length(22) }).strict(),
+  z.object({ action: z.literal("confirm"), confirmation: b64.length(86) }).strict(),
+  z.object({ action: z.literal("cancel") }).strict(),
+  z.object({ action: z.literal("replace") }).strict(),
+]);
+export type InvitationAction = z.infer<typeof InvitationActionRequest>;
+
+export const VAULT_EVENT_LIMIT = 480 * 1024;
+export const VaultEvent = z.object({
+  id: b64.length(22),
+  packet: z.object({
+    version: z.literal(2), sender: b64.length(64), recipient: b64.length(64), nonce: b64.length(16),
+    ephemeral: b64.length(87), encapsulation: b64.length(2091), ciphertext: b64.min(22).max(VAULT_EVENT_LIMIT),
+    signature: b64.length(6170),
+  }).strict(),
+  expiresAt: z.number().int().positive(),
+}).strict();
+export const VaultFeed = z.object({ events: z.array(VaultEvent.extend({
+  seq: z.number().int().positive(), sender: b64.length(43), device: b64.length(44),
+})).max(8) });
+export type VaultDelivery = z.infer<typeof VaultEvent>;

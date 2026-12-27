@@ -236,3 +236,219 @@ async function addSecondDevice(id: TestIdentity, label = "iPad") {
 }
 
 void client;
+
+it("routes opaque vault events only to the recipient, with idempotent retry, cursor and bounded expiry", async () => {
+  const owner = await makeIdentity("browser", "Owner");
+  const peer = await makeIdentity("browser", "Peer");
+  const { seal, open } = await import("@sealed/core/enterprise/crypto");
+  const sender = createHybridDevice();
+  const receiver = createHybridDevice();
+  const bytes = randomBytes(42);
+  const event = {
+    id: toB64url(randomBytes(16)), expiresAt: Date.now() + 3 * 60_000,
+    packet: seal(sender, receiver.public, "test", bytes),
+  };
+  await owner.client.deliverVaultEvent(peer.fp, event);
+  await owner.client.deliverVaultEvent(peer.fp, event);
+  await expect(owner.client.deliverVaultEvent(peer.fp, { ...event, expiresAt: event.expiresAt + 1 })).rejects.toMatchObject({ status: 409 });
+  await expect(owner.client.deliverVaultEvent(peer.fp, { ...event, expiresAt: 1 })).rejects.toMatchObject({ status: 400 });
+  expect((await owner.client.vaultEvents()).events).toEqual([]);
+  const { events } = await peer.client.vaultEvents();
+  expect(events).toHaveLength(1);
+  expect(events[0]!.sender).toBe(owner.fp);
+  expect(open(receiver, sender.public, "test", events[0]!.packet)).toEqual(bytes);
+  expect((await peer.client.vaultEvents(events[0]!.seq)).events).toEqual([]);
+});
+
+describe("remote pairing", () => {
+  async function setup() {
+    const { signPairingOffer } = await import("@sealed/core");
+    const a = await makeIdentity("browser", "Alice");
+    const b = await makeIdentity("browser", "Bob");
+    const device = createHybridDevice();
+    const { record, secret } = createInvitation(device);
+    const sender = await signPairingOffer(record, ORIGIN, a.state, a.device.signing, "Alice", device.public.id);
+    const offer = (id: TestIdentity) => signPairingOffer(record, ORIGIN, id.state, id.device.signing, id.device.label, createHybridDevice().public.id, sender);
+    await a.client.createInvitation(record, sender);
+    return { a, b, record, secret, sender, offer };
+  }
+
+  it("requires a signed request, a matching secret and two distinct confirmations of one transcript", async () => {
+    const { reviewInvitation, signPairingConfirmation } = await import("@sealed/core");
+    const { a, b, record, secret, offer } = await setup();
+    const id = record.id;
+    const recipient = await offer(b);
+    const accept = { action: "accept" as const, secret, recipient };
+    const anon = await workerFetch("https://relay.test" + SignalPaths.invitation(id), { method: "POST", body: JSON.stringify(accept) });
+    expect(anon.status).toBe(401);
+    await expect(a.client.actOnInvitation(id, accept)).rejects.toMatchObject({ status: 403 });
+    await expect(b.client.actOnInvitation(id, { ...accept, secret: toB64url(randomBytes(16)) })).rejects.toMatchObject({ status: 403 });
+    await b.client.actOnInvitation(id, accept);
+    await expect(b.client.actOnInvitation(id, accept)).rejects.toMatchObject({ status: 409 });
+    const exchange = await a.client.getInvitation(id);
+    expect(exchange.record).toEqual(record);
+    expect(exchange.state).toBe("accepted");
+    const ar = await reviewInvitation(a.client, id, exchange);
+    const br = await reviewInvitation(b.client, id, exchange);
+    if (ar.phase !== "accepted" || br.phase !== "accepted") throw new Error("not accepted");
+    expect(ar.digits).toEqual(br.digits);
+    expect(ar.peer.label).toEqual("Bob");
+    const confirmA = { action: "confirm" as const, confirmation: await signPairingConfirmation(exchange, "sender", a.device.signing) };
+    const confirmB = { action: "confirm" as const, confirmation: await signPairingConfirmation(exchange, "recipient", b.device.signing) };
+    await expect(b.client.actOnInvitation(id, confirmA)).rejects.toMatchObject({ status: 403 });
+    await b.client.actOnInvitation(id, confirmB);
+    await expect(b.client.actOnInvitation(id, confirmB)).rejects.toMatchObject({ status: 409 });
+    expect((await a.client.pairingFeed()).items[0]).toMatchObject({ state: "accepted", confirmed: false });
+    await a.client.actOnInvitation(id, confirmA);
+    const done = await b.client.getInvitation(id);
+    expect((await reviewInvitation(b.client, id, done)).phase).toBe("paired");
+    await expect(reviewInvitation(a.client, id, { ...done, senderConfirmation: done.recipientConfirmation })).rejects.toThrow(/confirmation/);
+    await expect(a.client.actOnInvitation(id, { action: "cancel" })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("serializes competing acceptances, then prevents confirmation after cancellation", async () => {
+    const { a, b, record, secret, offer } = await setup();
+    const c = await makeIdentity("browser", "Carol");
+    const attempts = await Promise.allSettled([b, c].map(async (peer) =>
+      peer.client.actOnInvitation(record.id, { action: "accept", secret, recipient: await offer(peer) })));
+    expect(attempts.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const winner = attempts[0]?.status === "fulfilled" ? b : c;
+    const loser = winner === b ? c : b;
+    await expect(loser.client.getInvitation(record.id)).rejects.toMatchObject({ status: 410 });
+    await a.client.actOnInvitation(record.id, { action: "cancel" });
+    await expect(winner.client.actOnInvitation(record.id, { action: "confirm", confirmation: toB64url(randomBytes(64)) })).rejects.toMatchObject({ status: 409 });
+    expect((await winner.client.getInvitation(record.id)).state).toBe("cancelled");
+  });
+
+  it("keeps directory ownership separate and rejects a replay after expiry", async () => {
+    const { a, b, record, secret } = await setup();
+    const hybrid = createHybridDevice();
+    await a.client.registerDirectory("@alice", true, hybrid.public);
+    await expect(b.client.registerDirectory("@alice", true, hybrid.public)).rejects.toMatchObject({ status: 409 });
+    await env.DB.prepare("UPDATE invitations SET expires_at = 1 WHERE id = ?").bind(record.id).run();
+    await expect(b.client.actOnInvitation(record.id, { action: "decline", secret })).rejects.toMatchObject({ status: 410 });
+    expect((await a.client.pairingFeed()).items[0]?.state).toBe("expired");
+  });
+
+  it("closes declined and replaced links and serializes a simultaneous acceptance and cancellation", async () => {
+    const declined = await setup();
+    await declined.b.client.actOnInvitation(declined.record.id, { action: "decline", secret: declined.secret });
+    expect((await declined.a.client.getInvitation(declined.record.id)).state).toBe("declined");
+    await expect(declined.a.client.actOnInvitation(declined.record.id, { action: "replace" })).rejects.toMatchObject({ status: 409 });
+    const replaced = await setup();
+    await replaced.a.client.actOnInvitation(replaced.record.id, { action: "replace" });
+    expect((await replaced.a.client.getInvitation(replaced.record.id)).state).toBe("replaced");
+    await expect(replaced.b.client.actOnInvitation(replaced.record.id, { action: "decline", secret: replaced.secret })).rejects.toMatchObject({ status: 409 });
+    const { a, b, record, secret, offer } = await setup();
+    const recipient = await offer(b);
+    const [cancel, accept] = await Promise.allSettled([
+      a.client.actOnInvitation(record.id, { action: "cancel" }),
+      b.client.actOnInvitation(record.id, { action: "accept", secret, recipient }),
+    ]);
+    // Cancellation may precede the accept, or close an accepted comparison.
+    expect(cancel.status).toBe("fulfilled");
+    if (accept.status === "rejected") expect(accept.reason).toMatchObject({ status: 409 });
+    expect((await a.client.getInvitation(record.id)).state).toBe("cancelled");
+  });
+});
+
+describe("Signal one-time file release", () => {
+  it("checks upload and claim authority, commits wrap with approval and invalidates it on revocation", async () => {
+    const { startShare, claimTransfer, downloadTransfer, waitForApproval } = await import("@sealed/core");
+    const { file, bytesOf, MemorySink } = await import("./helpers");
+    const sender = await makeIdentity("secure-enclave", "Test phone");
+    const stranger = await makeIdentity("secure-enclave", "Independent phone");
+    const receiver = makeDevice("browser");
+    const hybridRecipient = createHybridDevice();
+    const payload = bytesOf(14300);
+    let authorized = true;
+    const share = await startShare({
+      client: sender.client, origin: "https://sealed.test", files: [file("notes.bin", payload)], mode: "direct",
+      sender: { keys: sender.device, label: sender.device.label, fingerprint: sender.fingerprint },
+      hybridSender: createHybridDevice(),
+      checkRelease: async () => { if (!authorized) throw new Error("access expired"); },
+    });
+    await share.uploaded;
+    const id = share.transferId;
+    await expect(client().publishSenderHybrid(id, "unrelated", hybridRecipient.public)).rejects.toMatchObject({ status: 401 });
+    const handle = await claimTransfer({ client: client(), transferId: share.transferIdBytes, claimSecret: share.claimSecret,
+      device: receiver, label: receiver.label, hybridDevice: hybridRecipient.public });
+    const cid = handle.claimId;
+    const invalid = id + "." + toB64url(randomBytes(32));
+    await expect(client().bindClaimHybrid(id, cid, invalid, hybridRecipient.public)).rejects.toMatchObject({ status: 401 });
+    await expect(client().bindClaimHybrid(id, cid, handle.claimToken, createHybridDevice().public)).rejects.toMatchObject({ status: 409 });
+    await expect(stranger.client.claimHybridDevice(id, cid)).rejects.toMatchObject({ status: 403 });
+    const claim = (await sender.client.transferStatus(id)).claims[0]!;
+    expect(handle.sas).toBe(share.sasFor(claim));
+    await expect(share.approve(claim, async () => { authorized = false; return { kind: "device" }; })).rejects.toThrow("access expired");
+    await expect(client().fetchHybridClaimWrap(id, cid, handle.claimToken)).rejects.toMatchObject({ status: 403 });
+    authorized = true;
+    await share.approve(claim, async () => ({ kind: "device" }));
+    expect(await waitForApproval(client(), handle)).toBe("approved");
+    await expect(client().fetchHybridClaimWrap(id, cid, invalid)).rejects.toMatchObject({ status: 401 });
+    const sink = new MemorySink();
+    await downloadTransfer({ client: client(), transferId: id, auth: {claimId: cid, claimToken: handle.claimToken},
+      device: receiver, hybridRecipient, sink, requireSigner: sender.device.signing.publicKey });
+    expect(sink.bytes("notes.bin")).toEqual(payload);
+    await share.revoke(cid);
+    await expect(client().fetchHybridClaimWrap(id, cid, handle.claimToken)).rejects.toMatchObject({ status: 410 });
+  });
+});
+
+it("rejects a substituted hybrid device pin and retains compatibility with legacy in-person QR codes", async () => {
+  const { createBoundPairingOffer, createPairingOffer, verifyScannedPairingCode } = await import("@sealed/core");
+  const a = await makeIdentity("browser", "Alice");
+  const b = await makeIdentity("browser", "Bob");
+  const hybrid = createHybridDevice();
+  const modern = await createBoundPairingOffer(ORIGIN, a.state, "Alice", hybrid.public.id, a.device.signing);
+  const code = parseCode(modern.code);
+  const legacy = parseCode(createPairingOffer(ORIGIN, a.state, "Alice").code);
+  if (code.kind !== "pair" || legacy.kind !== "pair") throw new Error("Expected pairing codes");
+  expect((await verifyScannedPairingCode(b.client, code)).hybridDeviceId).toBe(hybrid.public.id);
+  await expect(verifyScannedPairingCode(b.client, { ...code, hybridDeviceId: createHybridDevice().public.id })).rejects.toThrow(/hybrid device/);
+  expect((await verifyScannedPairingCode(b.client, legacy)).hybridDeviceId).toBeUndefined();
+});
+
+it("delivers authenticated hybrid files through Inbox once, without reclaiming a consumed prekey", async () => {
+  const { generateHybridPrekey, sendToContact, receiveHybridPaired } = await import("@sealed/core");
+  const { file, bytesOf, MemorySink } = await import("./helpers");
+  const a = await makeIdentity("browser", "Laptop");
+  const b = await makeIdentity("browser", "Phone");
+  const sender = createHybridDevice();
+  const recipient = createHybridDevice();
+  const prekey = generateHybridPrekey(recipient);
+  await b.client.publishHybridDevice(b.fp, recipient.public);
+  const publish = () => b.client.uploadHybridPrekeys(b.fp, recipient.public.id, [prekey.public]);
+  await publish();
+  const data = bytesOf(1213, 39);
+  const sent = await sendToContact({
+    client: a.client, recipient: b.state, self: a.state,
+    files: [file("one.bin", data)],
+    sender: { keys: a.device, label: a.device.label, fingerprint: a.fingerprint },
+    hybrid: { sender, recipient: recipient.public, self: sender.public },
+  });
+  expect(sent.recipients).toBe(2);
+  const { items } = await b.client.hybridMailbox() as {items: import("@sealed/core").HybridMailboxItem[]};
+  expect(items).toHaveLength(1);
+  const item = items[0]!;
+  expect(item.transfer_id).toBe(sent.transferId);
+  expect(item.prekey_id).toBe(prekey.public.id);
+  await publish();
+  await expect(a.client.claimHybridPrekeys(b.fp)).rejects.toMatchObject({ status: 404 });
+  const sink = new MemorySink();
+  const args = { client: b.client, item, recipient, sender: sender.public, prekeyOpener: prekey.secret.device,
+    device: b.device, sink, requireSigner: a.device.signing.publicKey };
+  await expect(receiveHybridPaired({ ...args, item: {...item, transfer_id: toB64url(randomBytes(16))} })).rejects.toThrow();
+  const staged = new MemorySink();
+  await expect(receiveHybridPaired({
+    ...args, sink: staged, onHandled: async () => { throw new Error("replay storage full"); },
+  })).rejects.toThrow("replay storage full");
+  expect(staged.bytes("one.bin")).toEqual(data);
+  await expect(b.client.hybridMailbox()).resolves.toMatchObject({ items: [{ transfer_id: item.transfer_id }] });
+  const handled: string[] = [];
+  await receiveHybridPaired({ ...args, onHandled: id => { handled.push(id); } });
+  expect(handled).toEqual([item.transfer_id]);
+  expect(sink.bytes("one.bin")).toEqual(data);
+  await expect(b.client.hybridMailbox()).resolves.toMatchObject({ items: [] });
+  await expect(receiveHybridPaired({ ...args, handled: [item.transfer_id] })).rejects.toThrow();
+});

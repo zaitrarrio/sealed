@@ -5,7 +5,7 @@
  * key itself, so no passkey step is needed.
  */
 import { activeDevices, addDeviceCheckCode, compress, ctEqual, parseCode, toB64url, type ChainState } from "@sealed/core";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { PaperKeyCard } from "../src/components/PaperKeyCard";
@@ -21,10 +21,18 @@ import { B, Button, CheckCode, Field, Notice, P, ProtectionBadge, Row, Screen, S
 type Step = "choose" | "create" | "join" | "restore" | "notify" | "paper" | "finish";
 
 export default function Welcome() {
+  const { afterSetup, pairRef } = useLocalSearchParams<{ afterSetup?: string; pairRef?: string }>();
+  const destination = typeof afterSetup === "string" && /^\/(p|invite|i\/[A-Za-z0-9_-]{22})$/.test(afterSetup) ? afterSetup : null;
   const s = useSession();
   const [step, setStep] = useState<Step>(() => (s.profile.fingerprint ? "finish" : "choose"));
   const [label, setLabel] = useState(s.profile.label);
-  const go = (next: Step) => () => void session.setLabel(label).then(() => setStep(next), () => undefined);
+  const [name, setName] = useState(s.profile.displayName ?? "");
+  const [failure, setFailure] = useState("");
+  const go = (next: Step) => () => {
+    setFailure("");
+    void session.updateProfile({ displayName: name.trim().slice(0, 40) }).then(() => session.setLabel(label))
+      .then(() => setStep(next), e => setFailure(errorMessage(e)));
+  };
   const afterIdentity = () => setStep("notify");
 
   return (
@@ -32,10 +40,10 @@ export default function Welcome() {
       {step === "choose" && (
         <>
           <Title eyebrow="Welcome">Set up Sealed on this phone</Title>
-          <P>
-            Sealed keeps a key pair in this phone's secure hardware. It never leaves the phone, and every use is unlocked with your face, fingerprint or passcode. To share, this phone joins an identity:
-            a signed list of your devices that your contacts verify in person.
-          </P>
+          <P>{s.keys?.hardware ? "This phone uses a hardware key. Confirm sensitive operations with your device." :
+            "Hardware verification is unavailable here. This installation cannot approve hardware-protected actions."}</P>
+          {failure && <Notice tone="danger">{failure}</Notice>}
+          <Field label="Your name (optional)" hint="Used for your greeting on this phone." value={name} maxLength={40} onChangeText={setName} />
           {s.keys ? (
             <Row>
               <P tone="subtle">This phone's keys:</P>
@@ -70,7 +78,9 @@ export default function Welcome() {
             <B>{s.profile.label}</B> is an active device of your identity.
           </P>
           {s.keys && !s.keys.hardware ? <Notice tone="danger">This phone has no usable secure hardware, so it can receive and share offline but cannot approve shares through the relay.</Notice> : null}
-          <Button title="Start sharing" tone="primary" onPress={() => router.replace("/")} testID="finish-onboarding" />
+          <Button title={destination === "/p" ? "Continue to pairing" : destination ? "Return to invitation" : "Start sharing"} tone="primary"
+            onPress={() => router.replace(destination === "/p" && pairRef && /^[A-Za-z0-9_-]{12}$/.test(pairRef)
+              ? { pathname: "/p", params: { ref: pairRef } } : destination ?? "/")} testID="finish-onboarding" />
         </>
       )}
     </Screen>

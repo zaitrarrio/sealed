@@ -1,0 +1,65 @@
+.signal .main[data-route="vaults"] { width: min(1190px,100% - 2 * var(--gutter)) }
+.v-layout { display:grid;grid-template-columns:255px minmax(0,1fr);gap:clamp(24px,5vw,72px);min-width:0;overflow-wrap:anywhere }
+.v-layout aside { border-right:1px solid #263442;padding:10px 22px 32px 0;min-height:75vh }
+.v-layout aside h2 { font-size:23px;line-height:1.4;font-weight:700; margin:0 12px 24px }
+.v-content { min-width:0 }
+.v-rail {display:grid;gap:8px}
+.v-rail button,.v-selector,.v-icon,.v-row,.v-trail button {
+  appearance:none;display:flex;align-items:center;gap:14px;background:transparent;color:#f4f8fb;border:0;cursor:pointer;
+  text-align:left;min-height:44px;font:inherit;font-size:14px;font-weight:650;min-width:0;overflow-wrap:anywhere;
+}
+.v-rail button {padding:14px 12px;border-radius:14px;min-height:74px}
+.v-rail button:hover,.v-rail button[aria-current],.v-row:hover,.v-icon:hover {background:#16332f;color:#96f0ce}
+.v-rail .v-manage {border-top:1px solid #263442;border-radius:0;margin-top:8px;color:#96f0ce;min-height:60px}
+.v-label {display:grid;flex:1;min-width:0;gap:5px;color:inherit}
+.v-label small {font-size:12px;font-weight:500;color:#acbdcb}
+.v-heading,.v-options,.v-toolbar,.v-trail {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.v-heading {justify-content:space-between;margin-bottom:14px;flex-wrap:nowrap}
+.v-heading h1,.v-selector {font-family:inherit;font-size:clamp(27px,3vw,35px);font-weight:700;letter-spacing:-.055em;margin:0}
+.v-selector {display:none;padding:0}
+.v-selector svg {color:#96f0ce}
+.v-toolbar {padding-bottom:15px;border-bottom:1px solid #263442}
+.v-toolbar .btn {height:auto;min-height:50px;flex:none;padding-inline:20px;gap:9px;font-size:14px}
+.v-layout .v-danger {color:#ffb1a9}
+.v-options {gap:4px;margin:5px 0}
+.v-options span {font-size:14px;color:#acbdcb;margin-right:auto}
+.v-icon {width:44px;flex-shrink:0;justify-content:center;color:#dbe6ee;border-radius:10px}
+.v-trail button {color:#96f0ce;padding:0}
+.v-row,.v-choices label {display:flex;padding:14px 6px;width:100%;align-items:center;gap:14px;min-height:76px;border-bottom:1px solid #263442}
+.v-row {color:#acbdcb}
+.v-row .v-label {color:#f4f8fb}
+.v-grid {display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr))}
+.v-grid .v-row {flex-direction:column;align-items:start;padding:16px;border:1px solid #263442;background:#111b25;border-radius:14px}
+.v-layout svg {flex-shrink:0}
+.v-mark {display:grid;place-items:center;width:42px;height:42px;background:#1c2737;color:#94bbff;border-radius:11px;flex-shrink:0}
+.v-mark.Folder {color:#96f0ce;background:#15312f}
+.v-mark.Document {color:#ff9d92;background:#291f23}
+.v-choices {min-width:0;border:0;padding:0;margin:0}
+.v-choices legend {font-size:17px;font-weight:bold;margin-bottom:12px}
+.v-choices input[type=checkbox] {width:20px;height:20px;flex-shrink:0;accent-color:#96f0ce}
+.v-custody,.v-empty {padding:24px;border:1px solid #263442;background:#111b25;border-radius:16px}
+.v-empty {margin-top:10px;color:#acbdcb;text-align:center}
+.v-advanced {margin-top:32px;font-size:14px;color:#acbdcb}
+.v-advanced summary {cursor:pointer;min-height:44px}
+.v-advanced a {display:block;padding:12px 0}
+.v-text {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:55dvh;overflow:auto}
+.v-pdf {width:100%;height:55dvh;border:0}
+@media(max-width:800px) {
+  .signal .main[data-route="vaults"] { padding-top: 6px }
+  .v-layout {display:block}
+  .v-layout aside,.v-heading h1 {display:none}
+  .v-selector {display:flex}
+  .v-toolbar .btn {padding-inline:12px}
+}
+@media(max-width:470px) {
+  .v-toolbar {gap:6px}
+  .v-toolbar .btn {font-size:13px;padding-inline:6px;flex:1 1 auto}
+  .v-toolbar svg {display:none}
+  .v-row {min-height:72px;padding-inline:2px}
+}
+.v-layout .field input:is(:not([type]),[type="search"]) {
+  width:100%;min-height:48px;padding:10px 14px;border-radius:var(--r-md);
+  border:1px solid var(--line-strong);background:var(--bg-sunken);color:var(--text);
+  font:400 16px var(--font-body);
+}
+.v-content > .notice {margin-bottom:14px}

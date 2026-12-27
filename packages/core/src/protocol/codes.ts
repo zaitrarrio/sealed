@@ -11,7 +11,7 @@
  *   /h#<frame>                           hybrid device offer frame (Air-gap multi-frame)
  */
 import { fromB64url, toB64url } from "../bytes";
-import { asMap, decodeCbor, encodeCbor, getBytes, getOptUint, getText, getUint } from "../cbor";
+import { asMap, decodeCbor, encodeCbor, getBytes, getOptText, getOptUint, getText, getUint } from "../cbor";
 import { compress, decompress } from "../crypto/keyid";
 import type { KeyProtection } from "../crypto/keys";
 
@@ -19,7 +19,7 @@ export type ParsedCode =
   | { kind: "claim"; origin: string; transferId: Uint8Array; claimSecret: Uint8Array }
   | { kind: "invite"; origin: string; invitationId: string; secret: Uint8Array }
   | { kind: "hybrid-offer"; origin: string; frame: { version: 1; stream: string; index: number; total: number; digest: string; payload: string } }
-  | { kind: "pair"; origin: string; fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string }
+  | { kind: "pair"; origin: string; fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string; hybridDeviceId?: string; hybridProof?: Uint8Array }
   | { kind: "add-device"; origin: string; agreementPublicKey: Uint8Array; signingPublicKey: Uint8Array; nonce: Uint8Array; label: string; protection: KeyProtection; cosig: Uint8Array }
   | {
       kind: "reverse-key";
@@ -74,8 +74,8 @@ export function claimCode(origin: string, transferId: Uint8Array, claimSecret: U
   return `${trimOrigin(origin)}/c/${toB64url(transferId)}#${toB64url(claimSecret)}`;
 }
 
-export function pairingCode(origin: string, p: { fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string }): string {
-  const body = encodeCbor({ 1: p.fingerprint, 2: p.headHash, 3: p.headSeq, 4: p.nonce, 5: p.label.slice(0, 40) });
+export function pairingCode(origin: string, p: { fingerprint: Uint8Array; headHash: Uint8Array; headSeq: number; nonce: Uint8Array; label: string; hybridDeviceId?: string; hybridProof?: Uint8Array }): string {
+  const body = encodeCbor({ 1: p.fingerprint, 2: p.headHash, 3: p.headSeq, 4: p.nonce, 5: p.label.slice(0, 40), ...(p.hybridDeviceId ? { 6: p.hybridDeviceId } : {}), ...(p.hybridProof ? { 7: p.hybridProof } : {}) });
   return `${trimOrigin(origin)}/p#${toB64url(body)}`;
 }
 
@@ -139,10 +139,10 @@ function parseAnyOrigin(text: string): ParsedCode {
       if (transferId.length !== 16 || claimSecret.length !== 16) throw new CodeError("malformed claim code");
       return { kind: "claim", origin, transferId, claimSecret };
     }
-    const invite = url.pathname.match(/^\/i\/([A-Za-z0-9_-]+)\/?$/);
+    const invite = url.pathname.match(/^\/i\/([A-Za-z0-9_-]{22})\/?$/);
     if (invite) {
       const secret = fromB64url(frag);
-      if (secret.length !== 16) throw new CodeError("malformed invitation code");
+      if (url.search || url.username || url.password || toB64url(fromB64url(invite[1]!)) !== invite[1] || secret.length !== 16 || toB64url(secret) !== frag) throw new CodeError("malformed invitation code");
       return { kind: "invite", origin, invitationId: invite[1]!, secret };
     }
     if (url.pathname.replace(/\/+$/, "") === "/h") {
@@ -159,8 +159,11 @@ function parseAnyOrigin(text: string): ParsedCode {
     }
     const m = asMap(decodeCbor(fromB64url(frag)), "code");
     switch (url.pathname.replace(/\/$/, "")) {
-      case "/p":
-        return { kind: "pair", origin, fingerprint: getBytes(m, 1, "pair", 32), headHash: getBytes(m, 2, "pair", 32), headSeq: getUint(m, 3, "pair"), nonce: getBytes(m, 4, "pair", 16), label: getText(m, 5, "pair") };
+      case "/p": {
+        const hybridDeviceId = getOptText(m, 6, "pair");
+        if (hybridDeviceId !== undefined && !/^[A-Za-z0-9_-]{64}$/.test(hybridDeviceId)) throw new CodeError("invalid hybrid device id");
+        return { kind: "pair", ...(hybridDeviceId ? { hybridDeviceId, hybridProof: getBytes(m, 7, "pair", 64) } : {}), origin, fingerprint: getBytes(m, 1, "pair", 32), headHash: getBytes(m, 2, "pair", 32), headSeq: getUint(m, 3, "pair"), nonce: getBytes(m, 4, "pair", 16), label: getText(m, 5, "pair") };
+      }
       case "/d": {
         const protection = getText(m, 5, "add-device") as KeyProtection;
         if (!PROTECTIONS.includes(protection)) throw new CodeError("unknown key protection");

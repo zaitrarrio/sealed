@@ -39,3 +39,9 @@ export const radius = { sm: 6, md: 12, lg: 20, pill: 999 } as const;
 
 export const googleFontsHref =
   "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400..700&family=Fraunces:wght@300..700&family=JetBrains+Mono:wght@400;600&display=swap";
+
+/** Standard Signal workspace. Managed builds keep their separate typography. */
+export const signal = {
+  background: color.bg, panel: color.bgRaised, text: "#f4f8fb", accent: color.amber,
+  radius: 20, font: "Manrope",
+} as const;

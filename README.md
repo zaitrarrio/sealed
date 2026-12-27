@@ -5,13 +5,17 @@ paired contacts anywhere, and — with no network at all — through a screen an
 
 **Signal** · New private files use hybrid post-quantum wraps. A recipient can recover ciphertext after a storage site goes offline, see whose approval is still needed, and verify a signed receipt after opening it. Storage recovery and custodian approval are shown as separate counts.
 
+**Get started** · Create a device identity or join your own existing identity. **Send** accepts files or items from Personal. Show a one-time QR, share a one-time message, or choose a verified contact. On Home **Scan to receive** reads a sender's QR. Private optical reverses that direction. The open stream moved to **Public broadcast** at `/public-broadcast`. Keep it off public displays unless everyone in view is an intended recipient.
+
+See the [Signal journey register](docs/signal-parity.md), [pairing and install handoff](docs/signal-pairing.md), [private Send](docs/signal-send.md), [vaults](docs/signal-vaults.md), [release and rollback](docs/signal-release.md) and [verification status](docs/signal-verification.md). Some workflows still need device verification or a later protocol revision. Review the limits before use.
+
 **Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for the managed workspace. Use synthetic files. The standard modes below are excluded from managed delivery.
 
 | Mode | What it is for |
 | --- | --- |
 | **Direct** | Hand files to the person in front of you: they scan your code, you both see the same check code, you approve. |
 | **Room** | The same code on a projector; everyone in the room gets their own copy, encrypted to their device. |
-| **Paired** | Pair once in person; afterwards send to each other from anywhere — live over WebRTC, or stored in their inbox. |
+| **Paired** | Verify in person or confirm a private invitation on both devices, then send from anywhere — live over WebRTC, or stored in their inbox. |
 | **Air-gap** | No network: the receiver shows a key code, the sender's screen streams the file as coloured frames only that device can open. |
 | **Broadcast** | No network, open by design: a looping stream anyone in view can receive, optionally signed. |
 

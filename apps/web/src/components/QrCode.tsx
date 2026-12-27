@@ -27,7 +27,7 @@ export function qrPath(text: string, level: "L" | "M" | "Q" | "H" = "M"): { size
 
 export function QrCode({ text, label, small = false, testId }: { text: string; label: string; small?: boolean; testId?: string }) {
   const { size, path } = useMemo(() => qrPath(text), [text]);
-  const quiet = 2;
+  const quiet = 4;
   const vb = size + quiet * 2;
   return (
     <div className={`qr-frame${small ? " small" : ""}`} data-testid={testId} data-code={text}>

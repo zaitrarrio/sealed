@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test.describe("Transfer workspace", () => {
   test("keeps pairing in view and routes each direction and method to the right action", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/transfers");
     const receive = page.getByRole("tab", { name: "Receive" });
     const send = page.getByRole("tab", { name: "Send" });
     await expect(receive).toHaveAttribute("aria-selected", "true");

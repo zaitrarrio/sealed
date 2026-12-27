@@ -1,0 +1,43 @@
+name: Signal device lab
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: sealed-signal-lab
+
+jobs:
+  devices:
+    # Dedicated disposable lab only. Never execute unreviewed PR code on a device runner.
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, signal-lab]
+    timeout-minutes: 45
+    env:
+      SIGNAL_DEVICE: ${{ vars.SIGNAL_DEVICE }}
+      SIGNAL_SECOND_DEVICE: ${{ vars.SIGNAL_SECOND_DEVICE }}
+      EXPO_PUBLIC_WEB_ORIGIN: http://localhost:5173
+      EXPO_PUBLIC_RELAY_URL: http://127.0.0.1:8787
+      SEALED_IOS_BUNDLE_ID: to.sealed.signaltest
+      SEALED_ANDROID_PACKAGE: to.sealed.signaltest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: bash tools/build-facet-wasm.sh
+      - run: pnpm --filter @sealed/web exec playwright install chromium
+      - name: Reset and smoke-test synthetic build
+        run: pnpm --filter @sealed/mobile e2e:native
+      - name: Verify cross-client transfers on a fresh local relay
+        run: pnpm --filter @sealed/web e2e:devices web-native native-web native-native
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: device-results
+          path: apps/mobile/e2e/artifacts/*.json
+          if-no-files-found: error

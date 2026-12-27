@@ -339,6 +339,10 @@ One-sided variant: only B scans A; B posts `{nB, fpB, head}` to A through A's id
 
 The new device creates its key pairs and shows `sealed-add:1:{agreement_pub}:{signing_pub}:{nonce}`. An existing device scans, shows the SAS of the two public keys, collects the new device's cosignature over the relay, appends `add_device`, and posts the link. The new device downloads the user's encrypted sync blob, re-encrypted by the existing device to the new DAK.
 
+**Signal implementation.** The [offer](../../packages/core/src/protocol/pairing.ts) carries the new device's cosignature. The approving device verifies the specific operation and posts a signed link. When a concurrent write produces `409 chain_invalid`, the client checks the complete returned chain against the previously verified head. It may sign the identical device statement once more only if the intervening links are valid `rotate_mpk` statements. Membership and recovery changes require fresh review. An inconsistent or older full snapshot cannot replace the local head. [Integration tests](../../services/relay/test/paired.test.ts) distinguish rotation from membership changes during a prompt.
+
+Joining an identity alone does not replicate the standard client's contact pins, encrypted file cache, hybrid keys or vault catalog. The sync-blob description above is the protocol target. Keep the original installation and verify access before removing a device.
+
 ### 6.3.5 Recovery
 
 The paper key is generated during onboarding (strongly encouraged, skippable) and shown once as a printable QR plus 24-word BIP-39-style encoding. With all devices lost, a fresh install scans or types the paper key, signs `add_device` for itself and `revoke_device` for lost devices. The sync blob is encrypted to a key derived from the paper key as well, so contacts survive recovery. Without a paper key or a remaining device, the identity is unrecoverable by design.
@@ -380,11 +384,18 @@ New private writes use the pinned hybrid suite: P-256 + ML-KEM-1024, HKDF-SHA-38
 
 Hybrid wraps exceed the 1,024-byte Direct and mailbox budget. They travel on `/v2` routes, live hello frames, or as a `HYB2` payload prefix for Air-gap and sound. A receiver that cannot accept a hybrid wrap is refused; the same content key is never also sent as a classical wrap. Hybrid mailbox delivery grants the recipient identity’s active classical devices download access and nudges presence sockets. A revoked device cannot read the hybrid mailbox. A package this device already opened is refused as a replay. A wrap bound to a different device, or a classical wrap of a hybrid transfer, is refused. `VITE_SIGNAL_HYBRID_WRITES=0` or `EXPO_PUBLIC_SIGNAL_HYBRID_WRITES=0` pauses new private writes while readers remain.
 
-Invitations are durable, single-use pairing requests at `/i/<id>#<secret>`. They never grant vault access. Pickup codes only request access.
+Invitations are durable, single-use pairing requests at `/i/<id>#<secret>`. Both fields encode 16 bytes of canonical, unpadded base64url. The fragment MUST stay out of relay URLs. Remote pairing requires active device authentication, an immutable signed invitation, signed pairing offers and confirmation from both original signing keys over the same offers. Acceptance alone MUST NOT create a contact. New in-person pairing codes may include the hybrid device ID and chain-key proof in CBOR fields 6 and 7. See the [Signal pairing contract](../signal-pairing.md) for transitions and compatibility. Pairing never grants vault access. Pickup codes only request access.
 
 Ciphertext is erasure-coded across independent failure domains. The default placement is 2 of 3: two independently operated sites and one consenting device shard. Two copies in one domain never count as two. A missing device-shard consent refuses placement rather than falling back to one bucket. Access expiry is separate from physical cleanup. Held revisions stay readable.
 
 Personal libraries open with the owner key. Data libraries need at least two custodians. Circle libraries need three, including the owner, and a four-hour lease. Storage recovery and custodian approval are independent counts. Signed receipts distinguish delivery, opening and export. An exported copy cannot be recalled.
+
+### Signal connected workspace extensions
+
+1. A registered, active web device MAY request a WebAuthn challenge with action `local:<commitment>`. A commitment encodes a SHA-256 digest over a fresh 32-byte salt, current identity and operation using the standard client encoding. `POST /v1/webauthn/authenticate/local` requires device authentication, that exact action and WebAuthn evidence. Verification consumes the bound assertion. The response is success or error only. It MUST NOT create a grant or authorize a Direct wrap. Native operation verification requires a fresh protected signature. These are client action gates. The chain and signed object semantics still govern server acceptance.
+2. Direct hybrid releases bind the exact claim and wrap. New claims retain the full authenticated wrap in the Transfer object. Legacy marker rows retain their D1 resolution path. One prekey may be claimed once, including across duplicate publication. See the [transfer contract](../signal-send.md).
+3. The connected catalog uses `signal-vault-index-v2`. Valid legacy documents are imported without rewriting the originals. `POST /v2/vault-events/{fingerprint}` and cursor-paged `GET /v2/vault-events` require active authenticated devices. The relay stores opaque payloads for reconciliation. Only verified signed policy, exact request, distinct eligible votes, current roster, scope, lease, deadline and hold state can authorize a release. One read consumes the request. See [ADR 0026](../adr/0026-signal-vault-catalog.md) and the [wire and migration notes](../signal-vaults.md).
+4. `signal-activity-v1` is a device-local presentation log. A queued event is not a receipt. Local removal, cache expiry and archive MUST NOT erase independent signed audit records. Locked and managed clients must not infer authority from this log, an account session, a contact or a storage quorum.
 
 ## 6.8 Sources
 

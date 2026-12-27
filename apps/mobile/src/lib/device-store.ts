@@ -13,6 +13,7 @@ const PROFILE = "profile";
 const SETTINGS = "settings";
 
 export interface Profile {
+  displayName?: string;
   label: string;
   fingerprint?: string;
   chainLinks?: string[];
@@ -32,7 +33,7 @@ export interface Settings {
   opticalMeasurement?: { captureFps: number; decodeMsPerFrame: number; at: number };
   /** How this phone draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
-  /** Last way the user chose to send. Missing means an open screen stream. */
+  /** Last way the user chose to send. Missing defaults to private optical. */
   sendMode?: SendModeChoice;
   /** Pinned open-screen protocol. Null or absent uses the calibration ranking, or T1 at FEC-1. */
   sendProtocolId?: string | null;

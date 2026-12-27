@@ -1,0 +1,25 @@
+appId: to.sealed.signaltest
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: get-started
+- scrollUntilVisible:
+    element:
+      id: create-identity
+- tapOn:
+    id: create-identity
+- tapOn:
+    id: confirm-create
+- extendedWaitUntil:
+    visible: Not now
+    timeout: 60000
+- tapOn: Not now
+- scrollUntilVisible:
+    element:
+      text: Skip for now
+- tapOn: Skip for now
+- tapOn:
+    id: finish-onboarding
+- assertVisible:
+    id: tab-inbox

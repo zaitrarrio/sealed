@@ -35,11 +35,15 @@ export interface ShareOptions {
   source?: string;
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
+  /** Recheck source permissions after user verification, just before sending a key wrap. */
+  checkRelease?: () => Promise<void>;
   /** Hybrid sender for new private writes. Required when SIGNAL_HYBRID_WRITES is on. */
   hybridSender?: Device;
 }
 
 export interface ShareSession {
+  mode: "direct" | "room";
+  expiresAt: number;
   transferId: string;
   transferIdBytes: Uint8Array;
   claimSecret: Uint8Array;
@@ -110,6 +114,8 @@ export async function startShare(o: ShareOptions): Promise<ShareSession> {
   uploaded.catch(() => undefined);
 
   return {
+    mode: o.mode,
+    expiresAt: created.expires_at * 1000,
     transferId,
     transferIdBytes,
     claimSecret,
@@ -119,21 +125,29 @@ export async function startShare(o: ShareOptions): Promise<ShareSession> {
     uploaded,
     sasFor: (claim) => claimSas(claimSecret, transferIdBytes, fromB64url(claim.receiver_pub)),
     async approve(claim, uv) {
+      const check = async () => {
+        await o.checkRelease?.();
+        if (o.signal?.aborted) throw new Error("Share cancelled.");
+        if (Date.now() >= created.expires_at * 1000) throw new Error("Share expired.");
+      };
+      await check();
       if (o.hybridSender) {
         const bound = (await o.client.claimHybridDevice(transferId, claim.claim_id)) as { hybrid_device?: PublicDevice };
         if (!bound.hybrid_device) throw new Error("incompatible-recipient");
         const wrap = wrapHybridCek(o.hybridSender, bound.hybrid_device, cek, {
           mode: o.mode,
           transferId: transferIdBytes,
-          expires: Date.now() + ttl * 1000,
+          expires: created.expires_at * 1000,
         });
         const wrapBytes = encodeHybridWrap(wrap);
         const evidence = await uv(approvalAction(transferId, claim.claim_id, wrapBytes));
+        await check();
         await o.client.approveHybrid(transferId, claim.claim_id, toB64url(wrapBytes), evidence);
         return;
       }
       const wrap = await wrapKey(cek, fromB64url(claim.receiver_pub), { kind: "direct", transferId: transferIdBytes });
       const evidence = await uv(approvalAction(transferId, claim.claim_id, wrap));
+      await check();
       await o.client.approve(transferId, claim.claim_id, wrap, evidence);
     },
     async deny(claimId) {
@@ -233,9 +247,10 @@ export async function downloadTransfer(o: {
       const encoded = await o.client.fetchHybridClaimWrap(o.transferId, o.auth.claimId, o.auth.claimToken);
       const hybrid = decodeHybridWrap(fromB64url(encoded));
       const sender = (await o.client.senderHybrid(o.transferId)) as { hybrid_device: PublicDevice };
+      if (hybrid.mode !== "direct" && hybrid.mode !== "room") throw new Error("wrong-recipient");
       cek = openHybridCek(o.hybridRecipient, sender.hybrid_device, hybrid, {
         mode: hybrid.mode,
-        transferId: hybrid.transferId,
+        transferId: transferIdBytes,
         expires: hybrid.expires,
       });
     } else {

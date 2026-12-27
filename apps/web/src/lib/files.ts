@@ -5,6 +5,7 @@
  */
 import { requireStandardClient } from "./managed";
 import type { EnvelopeInput } from "@sealed/core";
+import { distinctPaths } from "@sealed/core/signal/send-draft";
 
 export interface PickedFile {
   /** Relative path inside the selection, '/'-separated, validated by the Envelope builder. */
@@ -98,16 +99,7 @@ export async function fromDataTransfer(dt: DataTransfer): Promise<PickedFile[]> 
 
 /** Ensures every path is unique by suffixing duplicates (the manifest rejects duplicate paths). */
 export function dedupePaths(files: readonly PickedFile[]): PickedFile[] {
-  const seen = new Map<string, number>();
-  return files.map((f) => {
-    const n = seen.get(f.path) ?? 0;
-    seen.set(f.path, n + 1);
-    if (n === 0) return f;
-    const dot = f.path.lastIndexOf(".");
-    const slash = f.path.lastIndexOf("/");
-    const path = dot > slash + 1 ? `${f.path.slice(0, dot)} (${n + 1})${f.path.slice(dot)}` : `${f.path} (${n + 1})`;
-    return { ...f, path };
-  });
+  return distinctPaths(files);
 }
 
 export function totalSize(files: readonly PickedFile[]): number {

@@ -2,7 +2,7 @@
 
 ## Choose a build
 
-A standard build defaults missing or invalid preferences to private screen transfer. Explicit public modes remain available and existing valid preferences are honored. Operators must install a restricted build for enterprise controls. Opening an enterprise URL in a standard client leaves the other routes available.
+Signal opens Home and uses private file selection at `/send`. The advanced transfer workspace defaults missing or invalid preferences to private screen transfer. Explicit public modes remain available and existing valid preferences are honored. Operators must install a restricted build for enterprise controls. Opening an enterprise URL in a standard client leaves the other routes available.
 
 | Build flag | Effect |
 | --- | --- |
@@ -12,7 +12,7 @@ A standard build defaults missing or invalid preferences to private screen trans
 
 Set the flag during compilation. For Expo, set it during both native configuration and JS bundling, then rebuild the binary. Verify the packaged environment and install on a separate managed origin or app identity. Clear previous installations through the organization’s normal migration process. Do not rely on a query parameter, user preference, cached standard service worker or update channel. A restricted installation cannot prevent someone opening another installation or contacting a relay directly. Require service-side authorization and managed distribution.
 
-The standard selection, file conversion, paired delivery, inbox opening and receipt/export paths reject restricted builds independently. Refusal occurs before a legacy live send or mailbox fallback. A restricted native build cannot enroll a phone, use a software key as proof of hardware protection, export files or authorize a post-quantum transfer. Existing device labels and claimed protection values are insufficient for hardware qualification. Standard web receipt seals staged files with a per-session AES-256-GCM key and decrypts only on explicit export. Standard mobile export may create a clear temporary copy. Cleanup runs after sharing and retries stale export directory removal on cold start. OS, sharing destinations and backups are outside this cleanup.
+The standard selection, file conversion, paired delivery, inbox opening and receipt/export paths reject restricted builds independently. Refusal occurs before a legacy live send or mailbox fallback. A restricted native build cannot enroll a phone, use a software key as proof of hardware protection, export files or authorize a post-quantum transfer. Existing device labels and claimed protection values are insufficient for hardware qualification. Standard web receipt seals staged files with a per-session AES-256-GCM key. A verified small delivery may also be retained using the signed encrypted Personal library format for local Inbox history. Preview, encrypted rewrapping, Personal save and download can decrypt local content. See [retention and boundaries](signal-release.md). Standard mobile export may create a clear temporary copy. Cleanup runs after sharing and retries stale export directory removal on cold start. OS, sharing destinations and backups are outside this cleanup.
 
 ## Private offline handoff
 

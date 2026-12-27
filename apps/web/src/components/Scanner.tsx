@@ -18,9 +18,10 @@ export interface ScannerProps {
   label?: string;
   pasteLabel?: string;
   autoStart?: boolean;
+  allowManual?: boolean;
 }
 
-export function Scanner({ onCode, label = "Point the camera at the code", pasteLabel = "Or paste a code or link", autoStart = true }: ScannerProps) {
+export function Scanner({ onCode, label = "Point the camera at the code", pasteLabel = "Or paste a code or link", autoStart = true, allowManual = false }: ScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(false);
   const [mirrored, setMirrored] = useState(true);
@@ -76,7 +77,7 @@ export function Scanner({ onCode, label = "Point the camera at the code", pasteL
           return;
         }
         const video = videoRef.current;
-        if (!video) return;
+        if (!video) { stopStream(stream); return; }
         video.srcObject = stream;
         await video.play().catch(() => undefined);
         const track = stream.getVideoTracks()[0];
@@ -84,12 +85,14 @@ export function Scanner({ onCode, label = "Point the camera at the code", pasteL
           if (track.getSettings().facingMode === "environment") setMirrored(false);
           await continuousFocus(track);
         }
+        if (cancelled) return;
         stopScan = scanQr(video, (text) => {
           void handle(text, true).then((accepted) => {
             if (accepted) setActive(false);
           });
         });
       } catch (e) {
+        if (cancelled) return;
         setError(e instanceof CameraError ? e.message : "The camera could not start.");
         setActive(false);
       }
@@ -210,7 +213,7 @@ export function Scanner({ onCode, label = "Point the camera at the code", pasteL
       >
         <label className="field">
           {pasteLabel}
-          <input type="url" inputMode="url" autoComplete="off" spellCheck={false} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="https://…" data-testid="paste-code" />
+          <input type={allowManual ? "text" : "url"} inputMode={allowManual ? "text" : "url"} autoCapitalize="none" autoComplete="off" spellCheck={false} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={allowManual ? "Pickup code or link" : "https://…"} data-testid="paste-code" />
         </label>
         <button type="submit" className="btn" disabled={!paste.trim() || busy}>
           Use this code

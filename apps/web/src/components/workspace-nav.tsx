@@ -1,5 +1,7 @@
 /** Keep the destinations legible at phone widths without shipping an icon font. */
 const icons = {
+  Home: "M3 10l9-7 9 7v10H3V10m6 10v-7h6v7",
+  Send: "M22 2 2 10l8 4 4 8 8-20ZM10 14 22 2",
   Transfer: "M4 8h15l-4-4m5 12H5l4 4",
   Inbox: "M3 14l3-10h12l3 10v6H3zM3 14h5l2 3h4l2-3h5",
   Contacts: "M15 20v-2c0-2.8-2.6-4.5-6-4.5S3 15.2 3 18v2m6-9a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7-7a3.5 3.5 0 0 1 0 7m1 3q4 1 4 6",

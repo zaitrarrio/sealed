@@ -19,6 +19,7 @@ import {
   PutSyncBlobRequest,
   ReportRequest,
   UploadPrekeysRequest,
+  UvEvidence,
   WebAuthnRegisterVerifyRequest,
   approvalAction,
   fromB64url,
@@ -535,6 +536,17 @@ app.post(Paths.webauthnAuthOptions(), async (c) => {
   return c.json({ options: await authenticationOptions(c.env, relyingParty(c.env, c.req.url), auth.fp, action) });
 });
 
+// Isolate local confirmations from release challenges. Only a fresh, registered
+// passkey can confirm this action. A device signature alone is insufficient.
+const VerifyLocal = z.object({ action: z.string().regex(/^local:[A-Za-z0-9_-]{43}$/), uv: UvEvidence }).strict();
+app.post(Paths.webauthnVerifyLocal(), async (c) => {
+  const auth = await deviceAuth(c);
+  const { action, uv } = parse(VerifyLocal, await jsonBody(c));
+  if (uv.kind !== "webauthn") throw Errors.forbidden("Use a passkey for this request.");
+  await verifyAssertion(c.env, relyingParty(c.env, c.req.url), auth.fp, action, uv);
+  return c.json(OK);
+});
+
 app.post(Paths.reports(), async (c) => {
   const req = parse(ReportRequest, await jsonBody(c));
   if (!isB64Id(req.transfer_id, TRANSFER_ID_BYTES)) throw Errors.badRequest("transfer_id must be 16 bytes");
@@ -601,6 +613,8 @@ export async function sweep(env: Env, now = nowSeconds()): Promise<{ expired: nu
 
   const del = await env.DB.prepare("DELETE FROM transfers WHERE status IN ('expired', 'cancelled') AND expires_at <= ?").bind(now - ROW_RETENTION_SECONDS).run();
   const rows = del.meta.changes ?? 0;
+  await env.DB.prepare("DELETE FROM invitations WHERE expires_at <= ?").bind(now - 30 * 86400).run();
+  await env.DB.prepare("DELETE FROM signal_vault_events WHERE expires <= ?").bind(now * 1000).run();
   const shards = await sweepShards(env, now);
   if (expired + orphans + rows + shards > 0) log({ event: "sweep", count: expired + orphans + rows + shards });
   return { expired, orphans, rows };

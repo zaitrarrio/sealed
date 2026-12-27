@@ -11,7 +11,7 @@ import { acceptedOrigins } from "../src/lib/config";
 export function redirectSystemPath({ path }: { path: string | null; initial: boolean }): string | null {
   if (MANAGED) return "/";
   if (!path) return path;
-  if (!/^https?:\/\//i.test(path)) return path;
+  if (!/^https?:\/\//i.test(path)) return path.includes("#") ? "/unknown-code" : path;
   try {
     return inAppRouteFor(path, acceptedOrigins());
   } catch (e) {

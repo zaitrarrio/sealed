@@ -18,7 +18,7 @@ import {
   replenishPrekeys,
   rotateMpkStatement,
   toB64url,
-  verifyChain,
+  verifyChainSnapshot,
   type ChainState,
 } from "@sealed/core";
 import { useSyncExternalStore } from "react";
@@ -179,6 +179,12 @@ class Session {
 
   /** Records links this device appended itself (keeps the cache in step without a round trip). */
   async appendedLinks(next: ChainState, links: readonly Uint8Array[]): Promise<void> {
+    const current = this.state.chain;
+    if (current && current.seq >= next.seq) {
+      // A refresh may already have persisted the append while its response was in flight.
+      if (!ctEqual(current.hashes[next.seq]!, next.headHash)) throw new Error("Identity history changed.");
+      return;
+    }
     const existing = this.state.profile.chainLinks ?? [];
     const profile: Profile = { ...this.state.profile, chainLinks: [...existing, ...encodeChainLinks(links)] };
     await saveProfile(profile);
@@ -189,12 +195,13 @@ class Session {
 
   /** Fetches the identity's chain, verifies it extends the cached one (fork check), and caches it. */
   async refreshOwnChain(): Promise<ChainState> {
-    const { profile, client, chain: cached, keys } = this.state;
+    const { profile, client, keys } = this.state;
     if (!profile.fingerprint) throw new Error("this browser has no identity");
     const fp = fromB64url(profile.fingerprint);
     const { links } = await client.getChain(fp);
-    const chain = verifyChain(links, fp);
-    if (cached) extendChain(cached, links);
+    if (client !== this.state.client) throw new Error("Identity changed during refresh. Try again.");
+    const chain = verifyChainSnapshot(links, fp, this.state.chain);
+    if (chain.seq === this.state.chain?.seq) return chain;
     const p: Profile = { ...this.state.profile, chainLinks: encodeChainLinks(links) };
     await saveProfile(p);
     const wasActive = this.state.active;

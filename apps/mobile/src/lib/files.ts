@@ -9,6 +9,7 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { File } from "expo-file-system";
 import type { EnvelopeInput } from "@sealed/core";
+import { distinctPaths } from "@sealed/core/signal/send-draft";
 
 export interface PickedFile {
   path: string;
@@ -90,16 +91,7 @@ export async function pickPhotos(): Promise<PickedFile[]> {
 }
 
 export function dedupePaths(files: readonly PickedFile[]): PickedFile[] {
-  const seen = new Map<string, number>();
-  return files.map((f) => {
-    const n = seen.get(f.path) ?? 0;
-    seen.set(f.path, n + 1);
-    if (n === 0) return f;
-    const dot = f.path.lastIndexOf(".");
-    const slash = f.path.lastIndexOf("/");
-    const path = dot > slash + 1 ? `${f.path.slice(0, dot)} (${n + 1})${f.path.slice(dot)}` : `${f.path} (${n + 1})`;
-    return { ...f, path };
-  });
+  return distinctPaths(files);
 }
 
 export function totalSize(files: readonly PickedFile[]): number {

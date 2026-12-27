@@ -21,10 +21,10 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { percent } from "../lib/bytes";
 
 export const fonts = {
-  display: "Fraunces_600SemiBold",
-  displayLight: "Fraunces_400Regular",
-  body: "DMSans_400Regular",
-  bodyBold: "DMSans_700Bold",
+  display: "ManropeBold",
+  displayLight: "ManropeRegular",
+  body: "ManropeRegular",
+  bodyBold: "ManropeBold",
   mono: "JetBrainsMono_400Regular",
   monoBold: "JetBrainsMono_600SemiBold",
 } as const;
@@ -34,7 +34,7 @@ export function Screen({ children, scroll = true, padded = true }: { children: R
   return (
     <SafeAreaView style={styles.screen} edges={["bottom", "left", "right"]}>
       {scroll ? (
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <ScrollView automaticallyAdjustKeyboardInsets contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           {inner}
         </ScrollView>
       ) : (

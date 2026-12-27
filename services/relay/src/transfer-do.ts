@@ -8,6 +8,9 @@
  */
 import {
   Limits,
+  SignalLimits,
+  hybridWrapMarker,
+  toB64url,
   P256,
   sha256,
   type ClaimRequest,
@@ -197,6 +200,12 @@ export class TransferDO extends DurableObject<Env> {
     return null;
   }
 
+  async authorizeUpload(token: string): Promise<Result<true>> {
+    const result = this.live();
+    if (!result.ok) return result;
+    return this.checkUpload(result.value, token) ?? ok(true as const);
+  }
+
   /** Phase 1 of a part upload: authorizes and reserves the part; returns the R2 key to write. */
   async beginPart(uploadToken: string, kind: PartKind, n: number, size: number): Promise<Result<{ key: string; expiresAt: number; lease: string }>> {
     const r = this.live();
@@ -361,12 +370,12 @@ export class TransferDO extends DurableObject<Env> {
   }
 
   /** Stores the wrap for a pending claim. User verification has already been checked by the Worker. */
-  async approve(senderFp: string, claimId: string, wrap: string): Promise<Result<true>> {
+  async approve(senderFp: string, claimId: string, wrap: string, hybrid = false): Promise<Result<true>> {
     const r = this.senderClaim(senderFp, claimId);
     if (!r.ok) return r;
     const { c } = r.value;
     const bytes = decodeB64(wrap);
-    if (!bytes || bytes.length === 0 || bytes.length > MAX_WRAP_BYTES) return fail(400, "bad_request", "malformed wrap");
+    if (!bytes || bytes.length === 0 || (hybrid ? bytes.length <= MAX_WRAP_BYTES || bytes.length > SignalLimits.maxHybridWrapBytes : bytes.length > MAX_WRAP_BYTES)) return fail(400, "bad_request", "malformed wrap");
     if (c.status === "approved" && c.wrap === wrap) return ok(true);
     if (c.status === "expired" || (c.status === "pending" && c.expires_at <= nowSeconds())) {
       this.setStatus(c, "expired");
@@ -465,7 +474,7 @@ export class TransferDO extends DurableObject<Env> {
     for (const id of [...this.waiters.keys()]) this.wake(id);
   }
 
-  async getWrap(claimId: string, tokenHash: string): Promise<Result<{ wrap: string }>> {
+  async getWrap(claimId: string, tokenHash: string, hybrid = false): Promise<Result<{ wrap: string }>> {
     const r = this.live();
     if (!r.ok) return r;
     const c = this.authClaim(claimId, tokenHash);
@@ -473,7 +482,10 @@ export class TransferDO extends DurableObject<Env> {
     const denied = this.accessError(c.value);
     if (denied) return denied;
     if (!c.value.wrap) return fail(410, "revoked", "wrap no longer available");
-    return ok({ wrap: c.value.wrap });
+    // A v1 lookup returns the original discriminator. V2 reads the exact bytes committed
+    // in the same SQL update that changed the status and woke waiting recipients.
+    const large = (decodeB64(c.value.wrap)?.length ?? 0) > MAX_WRAP_BYTES;
+    return ok({ wrap: large && !hybrid ? toB64url(hybridWrapMarker()) : c.value.wrap });
   }
 
   private accessError(c: ClaimRow): Failure | null {
