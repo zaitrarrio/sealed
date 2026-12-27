@@ -26,6 +26,8 @@ pnpm --filter @sealed/web exec vite preview --host 127.0.0.1
 
 ### Vault exercise
 
+This exercise uses signed packets on the isolated site. The [standard Signal vaults](signal-vaults.md) use a separate device catalog and connected delivery. Their shorter 5- and 15-minute read deadlines are accepted by the current verifier. The isolated site still requests 30 minutes by default. Older verifiers may reject a shortened deadline. Keep participants on compatible versions and preserve the original signed deadline. A standard pairing or inbox item cannot authorize this workspace.
+
 1. Enroll the participants on each device. Use separate people and custody boundaries. The software verifies distinct keys. It cannot establish the independence of the people operating them.
 2. In **Vaults**, select **Data Vault** for a threshold of at least two. Choose **Circle Vault** to require the owner's contribution and a threshold of at least three. For a 3-of-5 exercise, select four other devices plus the owner, then choose three approvals. Assign an optional emergency officer distinct from the owner.
 3. Protect a synthetic file. Archive the signed vault and give it to each participant. On the requesting device, import the vault, enter a non-sensitive purpose and sign a request. Share the request with custodians. Each compares the request code, requester, purpose, action and time before approving or denying. Import the signed decisions on the requesting device. Two approvals cannot open a 3-of-5 vault. Circle also requires the owner among the approvals.

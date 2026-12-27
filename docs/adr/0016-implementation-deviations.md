@@ -46,10 +46,11 @@ The paper key is base32 of `fingerprint ∥ secret ∥ 4-byte checksum`, grouped
 It carries the identity fingerprint so recovery needs nothing else. A word-list encoding can be layered on
 later without changing the key material.
 
-### 6. Pairing is mutual-scan only; contacts are per device (amends spec §6.3.3–6.3.4)
+### 6. Contact pairing and per-device pins (amends spec §6.3.3–6.3.4)
 
-- The one-sided pairing variant (relay-mediated return path) is not implemented; both people scan each
-  other's code and confirm the SAS on their own devices.
+- In-person pairing uses mutual scan and a local confirmation on each device. Signal also supports
+  [remote pairing](../signal-pairing.md) through authenticated invitation offers and two signed
+  confirmations over the same transcript. Acceptance alone never creates a contact.
 - The add-device cosignature travels inside the new-device code (CBOR field 6) instead of being collected
   over the relay.
 - There is no encrypted sync blob yet: each device keeps its own contact list (encrypted at rest on mobile,
@@ -92,3 +93,7 @@ tests only. Broadcast loops; Air-gap streams until the sender stops.
 - Mobile: `pnpm --filter @sealed/mobile test` (encrypted storage, at-rest encryption, hardware-key binding
   with a fake keystore, code routing, optical decode of camera-shaped frames), `expo-doctor`, and
   `expo export` for iOS and Android.
+
+### Standard Signal screen privacy and history
+
+Web passkey verification for a local action consumes a device-authenticated, salted action commitment. This adds an interaction gate without changing chain-link signature requirements. Hardware-capable phones verify a fresh operation signature. The inactivity screen is privacy protection. It does not erase keys, revoke outstanding grants or imply a hardware-backed browser. Standard Inbox may retain small verified files under the signed encrypted library format. [Storage and rollback](../signal-release.md) and [ADR 0026](0026-signal-vault-catalog.md) define the separate local and connected boundaries.

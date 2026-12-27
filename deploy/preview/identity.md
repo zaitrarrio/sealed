@@ -22,3 +22,7 @@ The Worker initiates an authorization code exchange with PKCE S256, a browser-bo
 Session reads revalidate the signed ID token. The response exposes only the verified email and expiration time. The maximum session lifetime is 15 minutes. Disconnect clears the browser cookies locally. The application does not maintain a centralized revocation registry. Any future workflow granting an organization privilege needs explicit current membership, role and revocation checks before each privileged action.
 
 Run `node --test deploy/preview/identity.test.mjs` from the repository root. These tests use an ephemeral signing key, simulated provider endpoints and synthetic accounts. They do not exercise a live user’s credentials.
+
+## Signal preview boundary
+
+The preview account session supplies an optional account identity. Device enrollment, passkey prompts, signed invitations, file approvals and custodian votes still use their own keys. The local relay needs a matching WebAuthn RP ID, allowed origin and code origin. Preview app links require matching association files on that exact host. Build the assets locally with `bash deploy/preview/build.sh` and run `node --test deploy/preview/identity.test.mjs`. These checks do not exercise hosted provider login. Keep production bindings and credentials outside this exercise. See the [upgrade order](../../docs/signal-release.md).

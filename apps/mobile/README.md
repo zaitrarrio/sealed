@@ -1,9 +1,12 @@
 # Sealed mobile (iOS and Android)
 
-Expo SDK 58 / React Native 0.88, expo-router, TypeScript. Every mode from the spec:
+Expo SDK 58 / React Native 0.88, expo-router, TypeScript. The [Signal workspace](../../docs/signal-parity.md) uses native navigation, local Manrope and the device key module.
 
 | Mode | Screens |
 | --- | --- |
+| Private Send | `app/send.tsx` → `app/share.tsx` or a paired contact. Public optical requires `app/public-broadcast.tsx`. |
+| Remote pairing | `app/invite.tsx`, `app/i/[invitationId].tsx` and [association and install instructions](../../docs/signal-pairing.md) |
+| Personal and shared vaults | `app/vaults.tsx` and the [vault request and reader limits](../../docs/signal-vaults.md) |
 | Direct and Room share | `app/share.tsx` — code, live claims with check codes, approve each / in batches / auto-approve |
 | Receive (claim) | `app/receive.tsx` → `app/c/[transferId].tsx` — scan, check code, download, files stored encrypted |
 | Paired | `app/p.tsx` (pairing ceremony), `app/contacts/*` (send, live WebRTC with mailbox fallback), `app/inbox.tsx` |
@@ -79,3 +82,47 @@ and decoder the app uses.
   phone receives optical streams far below the spec's target rates. The app reports T1 until it has measured
   itself, then picks the tier from the measurement. A native decoder is the planned fix (ADR-0016).
 - Expo pins a newer TypeScript for SDK 58; the monorepo stays on 5.9.3 (`expo.install.exclude`).
+
+## Signal device lab
+
+The app targets iOS 16.4+ and Android API 31+. Use an installed Expo SDK 58 native build with the keystore, WebRTC and prepared Facet libraries described above. Expo Go cannot attest these keys. Use two disposable enrolled lab devices with a screen credential, Maestro, Android SDK and JDK or Xcode, Chromium and a fresh synthetic profile. Do not install a production app with the same URL scheme alongside the test build. The runner resets application data only for `to.sealed.signaltest`. On iOS use a fresh simulator or remove obsolete credentials from the lab keychain separately. A real prompt may need an operator.
+
+From the repository root, build Wasm and install dependencies as in the [release guide](../../docs/signal-release.md), then set these variables **before generating or building** the test app.
+
+```sh
+export SEALED_IOS_BUNDLE_ID=to.sealed.signaltest
+export SEALED_ANDROID_PACKAGE=to.sealed.signaltest
+export EXPO_PUBLIC_WEB_ORIGIN=http://localhost:5173
+export EXPO_PUBLIC_RELAY_URL=http://127.0.0.1:8787
+export SIGNAL_DEVICE='<connected serial or simulator UDID>'
+export SIGNAL_SECOND_DEVICE='<second serial or UDID>'
+# Android example. Repeat reverse mappings on the second Android device.
+adb -s "$SIGNAL_DEVICE" reverse tcp:8787 tcp:8787
+adb -s "$SIGNAL_DEVICE" reverse tcp:5173 tcp:5173
+adb -s "$SIGNAL_DEVICE" push apps/mobile/e2e/signal-proof.txt /sdcard/Download/signal-proof.txt
+pnpm --filter @sealed/mobile exec expo run:android --variant release --device "$SIGNAL_DEVICE"
+# iOS simulator alternative on macOS
+pnpm --filter @sealed/mobile exec expo run:ios --configuration Release --device "$SIGNAL_DEVICE"
+xcrun simctl openurl "$SIGNAL_DEVICE" 'sealed:///receive?claim=1'
+```
+
+Use a local lab signing configuration only. The matching synthetic configuration disables Expo Updates and permits HTTP for local testing. The iOS simulator shares host loopback. A physical iPhone requires a private loopback tunnel or a separate trusted lab origin and matching configuration. Open Files or Downloads once on the sending phone and ensure the system picker can see the exact fixture. Use Files on iOS to copy the fixture. Select the fixture when the provider asks. Grant OS authentication only on the intended device. Simulator-only smoke checks cannot establish hardware approval.
+
+```sh
+pnpm --filter @sealed/web e2e:devices
+# Or with your own already-running local relay and Vite on 8787 and 5173
+pnpm --filter @sealed/mobile e2e:native
+pnpm --filter @sealed/mobile e2e:cross web-native
+pnpm --filter @sealed/mobile e2e:cross native-web
+pnpm --filter @sealed/mobile e2e:cross native-native
+maestro --device "$SIGNAL_DEVICE" test apps/mobile/e2e/pairing.yaml
+```
+
+The wrapper provisions local D1 and Wrangler, then runs the app reset and smoke flow followed by all three Direct directions. It reads a manual pickup code through the on-screen controls, compares both device checks and refuses release on mismatch. It compares downloaded bytes in Chromium and the verified fixture text on phones. UI hierarchies and codes stay in the temporary run directory. Retain only the JSON pass summaries under `apps/mobile/e2e/artifacts`. Keep Maestro's own logs and screenshots private, including after failures. Check the UI language, fixture name, keyboard, selected document provider, default deep-link handler, tunnel and OS prompts when a flow stalls. The [device workflow](../../.github/workflows/signal-devices.yml) is a manual main-branch job for a preprovisioned `signal-lab` runner with two test builds installed at the revision under review and device IDs supplied as repository variables.
+
+### Hardware sign-off
+
+- Verify hardware-backed enrollment, Face ID or BiometricPrompt consent, denial, cancellation, manual lock, five-minute inactivity, backgrounding, cold launch, revoked identity and recovery. Check the fallback warning when hardware is unavailable.
+- Scan Direct and pairing QRs in both directions on small phones, test denied camera permission and manual entry, cancel sharing and inspect the Downloads/Files cleanup. Repeat with large text, VoiceOver/TalkBack and the keyboard open.
+- Test foreground, background, cold-start notification taps and duplicate delivery. Verify that resumed links return to the intended invitation without exposing a code in route parameters. Test installing between receiving and opening both a link and an emailed QR using synthetic messages.
+- On signed staging builds validate the [association files](../../docs/signal-pairing.md). Check Android application-link verification with `adb shell pm get-app-links <package>` and iOS Universal Links from a different origin. Exercise the full [S01–S10 matrix](../../docs/signal-parity.md) with independent identities and physical devices before release.
