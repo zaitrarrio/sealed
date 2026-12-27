@@ -158,3 +158,22 @@ html:has(.signal-drawer[open]) { overflow: hidden }
   .signal-intro a { width: 100% }
   .signal-intro a:not(.btn) { font-size: .88rem }
 }
+
+.signal :is(input:not([type]), input[type=search]) {
+  min-width: 0; min-height: 48px; padding: .65rem .9rem;
+  background: #0b141d; color: var(--text); border: 1px solid #506373;
+  font: 500 1rem var(--font-body); border-radius: 12px; max-width: 100%;
+}
+.signal input::placeholder { color: #9eafbf; opacity: 1 }
+.signal :is([data-route=invite],[data-route=i]) details > summary { padding-block: .65rem; min-height: 44px; cursor: pointer }
+.signal :is([data-route=invite],[data-route=i]) .workspace-panel > a { min-height: 44px; display: flex; align-items: center }
+@media (max-width: 930px) {
+  .signal .main:is([data-route=invite],[data-route=i]) { padding-top: 1rem }
+  .signal :is([data-route=invite],[data-route=i]) .pairing > .workspace-panel:first-child {
+    padding: 0; gap: .6rem; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: center;
+  }
+  .signal :is([data-route=invite],[data-route=i]) .workspace-panel:first-child > :not(a) { grid-column: 1 / -1 }
+  .signal :is([data-route=invite],[data-route=i]) .workspace-panel:first-child > * { margin: 0; font-size: .9rem }
+  .signal :is([data-route=invite],[data-route=i]) .workspace-panel:last-child { gap: .85rem }
+  .signal :is([data-route=invite],[data-route=i]) .workspace-panel:last-child > * { margin-top: 0 }
+}
