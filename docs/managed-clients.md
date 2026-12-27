@@ -27,6 +27,8 @@ Camera tuning uses existing automatic capabilities. Web capture locks supported 
 
 Standard clients invite, pair, place ciphertext on independent sites, recover 2 of 3 shards, and show storage and approval counts separately. Restricted builds still refuse these workflows. Air-gap keeps network feedback off. Assisted optical pacing is opt-in and is not used for Air-gap.
 
+The standard Inbox reads signed device associations. A new device on the same account receives no inherited custodian vote. Connected vault management uses a distinct signed `sealed-library-change-v1` request. Managed clients retain their offline packet workflow and do not import these requests. Recheck the verify, hardware and export variants independently when changing shared vault code.
+
 ## Qualification still required
 
 Record the build, device model, OS, key provenance, allowed storage and export class, input digest, elapsed time, outcome, recovered digest and network observation for each attempt. Keep these evidence sets separate.

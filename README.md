@@ -7,6 +7,8 @@ paired contacts anywhere, and — with no network at all — through a screen an
 
 **Get started** · Create a device identity or join your own existing identity. **Send** accepts files or items from Personal. Show a one-time QR, share a one-time message, or choose a verified contact. On Home **Scan to receive** reads a sender's QR. Private optical reverses that direction. The open stream moved to **Public broadcast** at `/public-broadcast`. Keep it off public displays unless everyone in view is an intended recipient.
 
+**Linked devices** · Open the updated app once on each device to publish its delivery key. An Inbox send reaches each active device independently. Live connects to one device. The linked device needs its own verified contact to open a contact delivery. Protected vault changes require the owner and the current approval threshold. A separate vote retires a verified-empty vault and preserves its history.
+
 See the [Signal journey register](docs/signal-parity.md), [pairing and install handoff](docs/signal-pairing.md), [private Send](docs/signal-send.md), [vaults](docs/signal-vaults.md), [release and rollback](docs/signal-release.md) and [verification status](docs/signal-verification.md). Some workflows still need device verification or a later protocol revision. Review the limits before use.
 
 **Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for the managed workspace. Use synthetic files. The standard modes below are excluded from managed delivery.
