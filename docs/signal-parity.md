@@ -4,6 +4,8 @@ Review base [68672e9](https://github.com/zaitrarrio/sealed/commit/68672e91b957e2
 
 The first implementation merged at [0b5b084](https://github.com/zaitrarrio/sealed/commit/0b5b0846f0c2f75aeb9764798078105609ed3b1b). The [startup fix](https://github.com/zaitrarrio/sealed/commit/3c1416fd9547b1847724ba60b87fff5d3c375238) adds an [optimized browser check](../apps/web/e2e/built-web.mjs). Device routing and protected management describe the subsequent branch. See [rollout order](signal-release.md#upgrade-sequence-and-rollback) before testing with different client versions.
 
+**Browser verification** · All 33 tests in nine files passed in the final local development run. This includes the linked-device, protected retirement and five-profile policy journeys. The [verification record](signal-verification.md#linked-delivery-and-protected-management) reports the optimized build and separate rerun, native export and remaining device checks.
+
 ## How to read the register
 
 Each row groups controls sharing a destination and authority. Native paths are Expo Router paths. Web routes live in [App.tsx](../apps/web/src/App.tsx), Expo screens in [app](../apps/mobile/app). The six reference scenarios are returning user, first launch, invite someone, incoming invitation, Send files and request vault access. Two independent installations replace the two people in the demo. The real recipient claims on a third installation if needed. Signed membership determines who may vote. The scenario selector, Jordan/Riley/guest switches, desktop/phone buttons, reset, fixture import, simulated OS messages, autofill, fake camera, manufactured events, mock install and approval/expiry shortcuts are design tools only.
