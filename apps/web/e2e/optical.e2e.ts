@@ -11,6 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { writeQrY4m } from "./qr-y4m";
 import { writeTorchY4m } from "./torch-y4m";
 import { writeFacetY4m } from "./y4m";
@@ -148,7 +149,22 @@ test("Air-gap send: the app scans a reverse key code, shows the check code and s
   const context = await browser.newContext({ baseURL: APP, acceptDownloads: true, viewport: { width: 1280, height: 720 }, reducedMotion: "no-preference" });
   const page = await context.newPage();
   page.on("pageerror", (e) => console.error("pageerror:", e.message));
-  const coreUrl = `/@fs${new URL("../../../packages/core/src/index.ts", import.meta.url).pathname}`;
+  // Vite's development-only /@fs URLs do not exist in optimized builds.
+  // Keep the independent decoder in this test page, outside the app bundle.
+  const { build } = await import("vite");
+  const resultBundle = await build({
+    configFile: false, publicDir: false, logLevel: "error",
+    build: {
+      write: false, target: "es2022",
+      lib: { entry: fileURLToPath(new URL("./optical-receiver.ts", import.meta.url)), formats: ["es"] },
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  });
+  const module = Array.isArray(resultBundle) ? resultBundle[0] : resultBundle;
+  const receiver = module && "output" in module ? module.output[0] : undefined;
+  if (!receiver || receiver.type !== "chunk") throw new Error("Missing optical receiver test module");
+  const coreUrl = "/__test__/optical-receiver.js";
+  await page.route("**" + coreUrl, route => route.fulfill({ contentType: "text/javascript", body: receiver.code }));
   // The receiver: a software key generated here, recreated inside the page for decoding.
   const rxKey = new SoftwareAgreementKey();
   const rxHybrid = createHybridDevice();
