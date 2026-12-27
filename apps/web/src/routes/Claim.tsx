@@ -10,6 +10,7 @@ import { ReceivedFiles } from "../components/ReceivedFiles";
 import { CheckCode, Notice, PageTitle, Progress, Spinner, errorMessage } from "../components/ui";
 import { formatBytes } from "../lib/bytes";
 import { clearClaimSecret, takeClaimSecret } from "../lib/claim-stash";
+import { persistDelivery } from "../lib/delivery-cache";
 import { useUnmountSignal } from "../lib/hooks";
 import { ReceiveSink, type ReceivedFile } from "../lib/received";
 import { getShelf, putShelf } from "../lib/received-shelf";
@@ -46,8 +47,12 @@ function claimError(e: unknown): { title: string; detail: string } {
 }
 
 export function ClaimPage() {
-  const s = useSession();
   const { transferId = "" } = useParams();
+  return <ClaimAttempt key={transferId} transferId={transferId} />;
+}
+
+function ClaimAttempt({ transferId }: { transferId: string }) {
+  const s = useSession();
   const location = useLocation();
   const [phase, setPhase] = useState<Phase>({ name: "claiming" });
   const sinkRef = useRef<ReceiveSink | null>(null);
@@ -56,9 +61,11 @@ export function ClaimPage() {
   const signal = useUnmountSignal();
 
   useEffect(() => {
+    if (location.hash) window.history.replaceState(window.history.state, "", location.pathname);
     // Resume from the shelf if the user navigated away after a successful receive.
     const shelved = getShelf(transferId);
     if (shelved) {
+      clearClaimSecret(transferId);
       finished.current = true;
       setPhase({
         name: "done",
@@ -85,12 +92,11 @@ export function ClaimPage() {
       claimSecret = fromB64url(secret);
       if (transferBytes.length !== 16 || claimSecret.length !== 16) throw new Error("malformed");
     } catch {
+      clearClaimSecret(transferId);
       setPhase({ name: "ended", title: "This code is incomplete", detail: "The link is missing its secret part. Scan the code again rather than typing the link." });
       return;
     }
     started.current = true;
-    // Remove the secret from the address bar and history once stashed.
-    window.history.replaceState(window.history.state, "", `/c/${transferId}`);
     const keys = s.keys;
     const client = s.client;
     const ctl = { signal };
@@ -100,9 +106,11 @@ export function ClaimPage() {
         const hybridDevice = (await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice()).public;
         handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label, hybridDevice });
       } catch (e) {
+        clearClaimSecret(transferId);
         setPhase({ name: "ended", ...claimError(e) });
         return;
       }
+      clearClaimSecret(transferId);
       setPhase({ name: "waiting", handle });
       let outcome: Awaited<ReturnType<typeof waitForApproval>>;
       try {
@@ -137,12 +145,13 @@ export function ClaimPage() {
           onProgress: (p) => setPhase({ name: "downloading", handle, manifest, done: p.bytesDone, total: p.totalBytes }),
         });
         finished.current = true;
+        await persistDelivery(handle.transferId, sink.files).catch(() => false);
         void import("../lib/receipts-store").then(({ appendReceipt }) => appendReceipt("open", handle.transferId)).catch(() => undefined);
         clearClaimSecret(transferId);
         putShelf(transferId, sink, [...sink.files], m, { claimId: handle.claimId, claimToken: handle.claimToken, sas: handle.sas });
         setPhase({ name: "done", handle, manifest: m, files: [...sink.files] });
       } catch (e) {
-        if (ctl.signal.aborted) return;
+        if (ctl.signal.aborted) { await sink.discard(); return; }
         if (e instanceof RelayError && (e.code === "revoked" || e.status === 410)) setPhase({ name: "ended", handle, ...endedFor("revoked") });
         else setPhase({ name: "ended", handle, title: "The download failed", detail: `${errorMessage(e)}. Nothing partial was kept.` });
         void sink.discard();

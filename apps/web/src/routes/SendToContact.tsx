@@ -3,7 +3,7 @@
  * sending). If a device of the contact is online, the transfer runs live over WebRTC; after 15 s without
  * progress or on failure it switches to stored delivery through the mailbox without user action.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { FilePicker } from "../components/FilePicker";
 import { Notice, PageTitle, Progress, errorMessage } from "../components/ui";
@@ -23,6 +23,8 @@ export function SendToContactPage() {
   const [result, setResult] = useState<{ route: "live" | "stored" } | null>(null);
   const [error, setError] = useState<{ message: string; blocked: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [delivery, setDelivery] = useState<"auto" | "inbox">("auto");
+  const abort = useRef<AbortController | null>(null);
 
   useEffect(() => {
     void getContact(fp).then((c) => setContact(c ?? null));
@@ -34,6 +36,10 @@ export function SendToContactPage() {
 
   const online = s.presence?.online.get(fp) ?? 0;
 
+  const detail = delivery === "inbox"
+    ? "Queue encrypted files in Inbox for up to 30 days."
+    : online > 0 ? "Try a direct connection. Use Inbox if interrupted or over 64 MiB."
+    : "Offline. Live will use Inbox unless a device connects.";
   return (
     <div className="stack-lg">
       <PageTitle eyebrow="Send to contact">To {contact.displayName}</PageTitle>
@@ -46,22 +52,26 @@ export function SendToContactPage() {
       {!result && <FilePicker files={files} onChange={setFiles} disabled={busy} />}
       {!result && !contact.blocked && (
         <>
-          <p className="subtle">
-            {online > 0
-              ? `${contact.displayName} has a device online — files go directly to it when possible.`
-              : `${contact.displayName} is offline — files wait encrypted in their inbox for up to 30 days.`}
-          </p>
+          <fieldset className="stack" disabled={busy}>
+            <legend>Delivery</legend>
+            <label><input type="radio" name="delivery" checked={delivery === "auto"} onChange={() => setDelivery("auto")} /> Live</label>
+            <label><input type="radio" name="delivery" checked={delivery === "inbox"} onChange={() => setDelivery("inbox")} /> Inbox</label>
+            <p className="subtle">{detail}</p>
+          </fieldset>
           <button
             type="button"
             className="btn primary block"
             disabled={busy || files.length === 0 || !s.active}
             data-testid="send-contact"
             onClick={() => {
+              const ctl = abort.current = new AbortController();
               setBusy(true);
               setError(null);
               setNotes([]);
               const picked = files;
               sendToPairedContact(fp, () => toEnvelopeInputs(picked), {
+                delivery,
+                signal: ctl.signal,
                 source: selectionSource(picked),
                 onProgress: (p) => {
                   setProgress(p);
@@ -80,6 +90,7 @@ export function SendToContactPage() {
           </button>
         </>
       )}
+      {busy && <button type="button" className="btn ghost" onClick={() => abort.current?.abort()}>Cancel transfer</button>}
       {progress && !result && (
         <Progress
           fraction={progress.total ? progress.bytes / progress.total : 0}
@@ -93,7 +104,7 @@ export function SendToContactPage() {
       {result && (
         <div className="stack" data-testid="send-contact-done">
           <Notice tone="ok">
-            {result.route === "live" ? `Delivered directly to ${contact.displayName}'s device.` : `Delivered to ${contact.displayName}'s inbox. Their devices are notified; it stays for up to 30 days.`}
+            {result.route === "live" ? `Delivered directly to ${contact.displayName}'s device.` : `Queued in ${contact.displayName}'s inbox for up to 30 days.`}
           </Notice>
           <div className="row">
             <button type="button" className="btn" onClick={() => setResult(null)}>

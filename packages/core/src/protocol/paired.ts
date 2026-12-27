@@ -13,7 +13,7 @@ import type { Manifest } from "../envelope/manifest";
 import { sizeBucket } from "../envelope/manifest";
 import { activeDevices, type ChainState, type DeviceRecord } from "../identity/sigchain";
 import { Limits, type MailboxItem, type SignedPrekey } from "./api";
-import type { RelayClient } from "./client";
+import { RelayError, type RelayClient } from "./client";
 import { downloadTransfer } from "./direct";
 import type { Device, PublicDevice } from "../enterprise/crypto";
 import { decodeHybridWrap, encodeHybridWrap, refuseHandledPackage, refuseInactiveDevice, wrapHybridCek } from "../signal/index";
@@ -106,6 +106,9 @@ export interface PairedSendOptions {
   self: ChainState;
   files: readonly EnvelopeInput[];
   sender: { keys: DeviceKeys; label: string; fingerprint: Uint8Array };
+  signal?: AbortSignal;
+  checkRelease?: () => Promise<void>;
+  onSelfCopyFailure?: () => void;
   ttlSeconds?: number;
   source?: string;
   onProgress?: (bytes: number, total: number) => void;
@@ -122,76 +125,104 @@ export interface PairedSendResult {
 
 /** Uploads an Envelope to the relay and delivers per-device wraps to the contact's (and own) mailboxes. */
 export async function sendToContact(o: PairedSendOptions): Promise<PairedSendResult> {
+  const checkCancelled = () => {
+    if (o.signal?.aborted) throw new Error("Send cancelled.");
+  };
+  checkCancelled();
   const cek = randomBytes(32);
   const total = o.files.reduce((a, f) => a + f.size, 0);
   const segments = Math.max(1, Math.ceil(total / (1024 * 1024)));
   const ttl = o.ttlSeconds ?? Limits.pairedTtlSeconds;
   const created = await o.client.createTransfer({ mode: "paired", size_bucket: sizeBucket(total + segments * 16 + 4096), segments, ttl_seconds: ttl });
-  const transferIdBytes = fromB64url(created.transfer_id);
-  const builder = new EnvelopeBuilder({
-    transferId: transferIdBytes,
-    cek,
-    ttlSeconds: ttl,
-    sender: { key: o.sender.keys.signing, label: o.sender.label, fingerprint: o.sender.fingerprint },
-    ...(o.source ? { source: o.source } : {}),
-  });
-  let n = 0;
-  for await (const seg of builder.build(o.files)) {
-    await o.client.uploadSegment(created.transfer_id, created.upload_token, seg.index, seg.bytes);
-    n++;
-    o.onProgress?.(Math.min(total, n * 1024 * 1024), total);
-  }
-  let pad = 0;
-  for (const chunk of builder.paddingChunks(Limits.maxPaddingPartBytes)) await o.client.uploadPadding(created.transfer_id, created.upload_token, pad++, chunk);
-  await o.client.uploadManifest(created.transfer_id, created.upload_token, builder.manifestPart());
-  await o.client.finalize(created.transfer_id, created.upload_token, n, pad);
-
-  let recipients = 0;
-  if (o.hybrid) {
-    const expires = Date.now() + ttl * 1000;
-    const deliveries: { fp: Uint8Array; device: PublicDevice }[] = [{ fp: o.recipient.fingerprint, device: o.hybrid.recipient }];
-    if (o.hybrid.self && !ctEqual(o.self.fingerprint, o.recipient.fingerprint)) {
-      deliveries.push({ fp: o.self.fingerprint, device: o.hybrid.self });
+  let deliveryStarted = false;
+  try {
+    const transferIdBytes = fromB64url(created.transfer_id);
+    const builder = new EnvelopeBuilder({
+      transferId: transferIdBytes,
+      cek,
+      ttlSeconds: ttl,
+      sender: { key: o.sender.keys.signing, label: o.sender.label, fingerprint: o.sender.fingerprint },
+      ...(o.source ? { source: o.source } : {}),
+    });
+    let n = 0;
+    for await (const seg of builder.build(o.files)) {
+      checkCancelled();
+      await o.client.uploadSegment(created.transfer_id, created.upload_token, seg.index, seg.bytes);
+      n++;
+      o.onProgress?.(Math.min(total, n * 1024 * 1024), total);
     }
-    for (const target of deliveries) {
-      let recipient = target.device;
-      let prekeyId: string | null = null;
-      try {
-        const claimed = (await o.client.claimHybridPrekeys(toB64url(target.fp))) as { prekey?: HybridPrekeyPublic };
-        if (claimed.prekey?.id) {
-          recipient = recipientFromPrekey(target.device, claimed.prekey);
-          prekeyId = claimed.prekey.id;
-        }
-      } catch {
-        recipient = target.device;
+    let pad = 0;
+    for (const chunk of builder.paddingChunks(Limits.maxPaddingPartBytes)) {
+      checkCancelled();
+      await o.client.uploadPadding(created.transfer_id, created.upload_token, pad++, chunk);
+    }
+    checkCancelled();
+    await o.client.uploadManifest(created.transfer_id, created.upload_token, builder.manifestPart());
+    await o.client.finalize(created.transfer_id, created.upload_token, n, pad);
+
+    checkCancelled();
+    let recipients = 0;
+    if (o.hybrid) {
+      const expires = Date.now() + ttl * 1000;
+      const deliveries: { fp: Uint8Array; device: PublicDevice }[] = [{ fp: o.recipient.fingerprint, device: o.hybrid.recipient }];
+      if (o.hybrid.self && !ctEqual(o.self.fingerprint, o.recipient.fingerprint)) {
+        deliveries.push({ fp: o.self.fingerprint, device: o.hybrid.self });
       }
-      const wrap = wrapHybridCek(o.hybrid.sender, recipient, cek, {
-        mode: "paired",
-        transferId: transferIdBytes,
-        prekeyId,
-        expires,
-      });
-      await o.client.deliverHybrid(toB64url(target.fp), created.transfer_id, [
-        { device: recipient.id, prekey_id: prekeyId, wrap: toB64url(encodeHybridWrap(wrap)) },
-      ]);
-      recipients++;
+      for (const target of deliveries) {
+        try {
+          let recipient = target.device;
+          let prekeyId: string | null = null;
+          try {
+            const claimed = (await o.client.claimHybridPrekeys(toB64url(target.fp))) as { prekey: HybridPrekeyPublic };
+            recipient = recipientFromPrekey(target.device, claimed.prekey);
+            prekeyId = claimed.prekey.id;
+          } catch (error) {
+            // Only an empty pool permits fallback to the long-term hybrid key.
+            if (!(error instanceof RelayError && error.status === 404)) throw error;
+          }
+          const wrap = wrapHybridCek(o.hybrid.sender, recipient, cek, {
+            mode: "paired",
+            transferId: transferIdBytes,
+            prekeyId,
+            expires,
+          });
+          await o.checkRelease?.();
+          checkCancelled();
+          deliveryStarted = true;
+          await o.client.deliverHybrid(toB64url(target.fp), created.transfer_id, [
+            { device: recipient.id, prekey_id: prekeyId, wrap: toB64url(encodeHybridWrap(wrap)) },
+          ]);
+          recipients++;
+        } catch (error) {
+          if (!recipients) throw error;
+          // The contact already has a copy. Retrying the whole send would duplicate it.
+          o.onSelfCopyFailure?.();
+        }
+      }
+      return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
+    }
+    for (const target of [o.recipient, o.self]) {
+      const isSelf = target === o.self;
+      if (isSelf && ctEqual(o.self.fingerprint, o.recipient.fingerprint)) continue;
+      const targets = await resolveWrapTargets(o.client, target, isSelf ? o.sender.keys.signing.publicKey : undefined);
+      if (targets.length === 0) continue;
+      const wraps = [];
+      for (const t of targets) {
+        const wrap = await wrapKey(cek, t.publicKey, { kind: "paired", transferId: transferIdBytes, prekeyId: t.prekeyId }, o.sender.keys.agreement);
+        wraps.push({ device: compress(t.device.signingPublicKey), prekeyId: t.prekeyId, wrap });
+      }
+      await o.checkRelease?.();
+      checkCancelled();
+      deliveryStarted = true;
+      await o.client.deliver(target.fingerprint, created.transfer_id, wraps);
+      recipients += wraps.length;
     }
     return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
+  } catch (error) {
+    cek.fill(0);
+    if (!deliveryStarted) await o.client.cancelTransfer(created.transfer_id).catch(() => undefined);
+    throw error;
   }
-  for (const target of [o.recipient, o.self]) {
-    const isSelf = target === o.self;
-    if (isSelf && ctEqual(o.self.fingerprint, o.recipient.fingerprint)) continue;
-    const targets = await resolveWrapTargets(o.client, target, isSelf ? o.sender.keys.signing.publicKey : undefined);
-    if (targets.length === 0) continue;
-    const wraps = [];
-    for (const t of targets) {
-      const wrap = await wrapKey(cek, t.publicKey, { kind: "paired", transferId: transferIdBytes, prekeyId: t.prekeyId }, o.sender.keys.agreement);
-      wraps.push({ device: compress(t.device.signingPublicKey), prekeyId: t.prekeyId, wrap });
-    }
-    await o.client.deliver(target.fingerprint, created.transfer_id, wraps);
-    recipients += wraps.length;
-  }
-  return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
 }
 
 export interface ReceivePairedOptions {
@@ -272,8 +303,8 @@ export async function receiveHybridPaired(o: {
   const { openHybridCek } = await import("../signal/hybrid-wrap");
   const cek = openHybridCek(opener, o.sender, wrap, {
     mode: "paired",
-    transferId: wrap.transferId,
-    prekeyId: wrap.prekeyId,
+    transferId: fromB64url(o.item.transfer_id),
+    prekeyId: o.item.prekey_id,
     expires: wrap.expires,
   });
   try {

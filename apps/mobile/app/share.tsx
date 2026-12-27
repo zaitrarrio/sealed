@@ -13,8 +13,8 @@
 import { Limits, RelayError, startShare, type ClaimStatus, type ClaimSummary, type ShareSession, type UvEvidence } from "@sealed/core";
 import * as Clipboard from "expo-clipboard";
 import { Redirect, router } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { View } from "react-native";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Share as SystemShare, View } from "react-native";
 import { FilePicker } from "../src/components/FilePicker";
 import { SendModePicker } from "../src/components/send-mode-picker";
 import { QrCode } from "../src/components/QrCode";
@@ -26,7 +26,11 @@ import { selectionSource, useSelection } from "../src/lib/selection";
 import { openSenderEvents } from "../src/lib/sender-events";
 import { useSession } from "../src/lib/session";
 import { transferSessions } from "../src/lib/transfer-session-store";
-import { Badge, B, Button, Card, CheckCode, Field, ListRow, Notice, P, Progress, ProtectionBadge, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
+import { Badge, B, Button, Disclosure, Card, CheckCode, Field, ListRow, Notice, P, Progress, ProtectionBadge, Row, Screen, Segmented, Stack, Title, Toggle, errorMessage } from "../src/ui/kit";
+
+import { manualPickup } from "@sealed/core/signal/send-draft";
+import { recordSent } from "../src/lib/activity";
+import { privateSend, recordClaim } from "../src/lib/private-send";
 
 type Approval = "each" | "batch" | "auto";
 
@@ -45,8 +49,12 @@ export default function Share() {
   const [windowMin, setWindowMin] = useState(String(Limits.roomDefaultWindowSeconds / 60));
   const [cap, setCap] = useState(String(Limits.roomDefaultCap));
   const [approval, setApproval] = useState<Approval>("each");
-  const [share, setShare] = useState<ShareSession | null>(null);
-  const [mode, setMode] = useState<"direct" | "room">("direct");
+  const active = useSyncExternalStore(transferSessions.subscribe, transferSessions.getSnapshot);
+  const share = active?.owner === s.profile.fingerprint ? active?.session ?? null : null;
+  const mode = share?.mode ?? "direct";
+  const message = active?.presentation === "message";
+  const [sharingNote, setSharingNote] = useState("");
+  const [stopError, setStopError] = useState("");
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<{ message: string; offline: boolean } | null>(null);
   const [upload, setUpload] = useState<{ done: number; total: number; finished: boolean; error?: string }>({ done: 0, total: 0, finished: false });
@@ -55,13 +63,21 @@ export default function Share() {
   const [expired, setExpired] = useState(false);
   const [autoPaused, setAutoPaused] = useState(false);
   const [capNote, setCapNote] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const approving = useRef(false);
-  // Transfers live in transferSessions so navigating away does not cancel an in-flight share.
   useEffect(() => {
-    const active = transferSessions.current;
-    if (!share && active) setShare(active.session);
+    if (!share) return;
+    let alive = true;
+    const deadline = setTimeout(() => {
+      setExpired(true);
+      recordClaim(share.transferId, "expired");
+    }, Math.max(0, share.expiresAt - Date.now()));
+    void share.uploaded.then(() => {
+      if (alive) setUpload(u => ({ ...u, finished: true }));
+    }, e => {
+      if (alive) setUpload(u => ({ ...u, error: errorMessage(e) }));
+    });
+    return () => { alive = false; clearTimeout(deadline); };
   }, [share]);
 
   useEffect(() => {
@@ -76,6 +92,7 @@ export default function Share() {
       share.eventsUrl,
       (ev) => {
         if (ev.type === "claim") {
+          recordClaim(share.transferId, ev.claim.status);
           setClaims((prev) => {
             const next = new Map(prev);
             const existing = prev.get(ev.claim.claim_id);
@@ -83,6 +100,7 @@ export default function Share() {
             return next;
           });
         } else if (ev.type === "claim_update") {
+          recordClaim(share.transferId, ev.status);
           setClaims((prev) => {
             const c = prev.get(ev.claim_id);
             if (!c) return prev;
@@ -93,6 +111,7 @@ export default function Share() {
         } else if (ev.type === "uploaded") {
           setUpload((u) => ({ ...u, finished: true }));
         } else if (ev.type === "expired") {
+          recordClaim(share.transferId, "expired");
           setExpired(true);
         }
       },
@@ -102,13 +121,45 @@ export default function Share() {
 
   const list = useMemo(() => [...claims.values()].sort((a, b) => a.created_at - b.created_at), [claims]);
   const waiting = list.filter((c) => c.status === "pending");
+  const awaitingDelivery = list.some(c => c.status === "approved");
+
+  // A receiver can finish while the approve response is still in flight.
+  // Reconcile missed terminal socket events against the signed sender endpoint.
+  useEffect(() => {
+    if (!share || !awaitingDelivery || expired || !s.active) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const sync = async () => {
+      try {
+        const snapshot = await s.client.transferStatus(share.transferId);
+        if (stopped) return;
+        for (const row of snapshot.claims) {
+          if (row.status !== "downloaded" && row.status !== "revoked" && row.status !== "expired") continue;
+          recordClaim(share.transferId, row.status);
+          setClaims(previous => {
+            const existing = previous.get(row.claim_id);
+            if (existing?.status !== "approved") return previous;
+            return new Map(previous).set(row.claim_id, { ...existing, status: row.status });
+          });
+        }
+      } catch {
+        // A lost connection does not confirm or deny delivery.
+      } finally {
+        if (!stopped) timer = setTimeout(sync, 10_000);
+      }
+    };
+    timer = setTimeout(sync, 4_000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [share, awaitingDelivery, expired, s.active, s.client]);
 
   const patchClaim = (id: string, patch: Partial<ClaimView>) =>
     setClaims((prev) => {
       const c = prev.get(id);
       if (!c) return prev;
       const next = new Map(prev);
-      next.set(id, { ...c, ...patch });
+      if (patch.status === "approved" && c.status !== "pending") {
+        next.set(id, { ...c, busy: false });
+      } else next.set(id, { ...c, ...patch });
       return next;
     });
 
@@ -120,9 +171,10 @@ export default function Share() {
   };
 
   const approveOne = async (c: ClaimView, prompt: string | null): Promise<boolean> => {
-    if (!share) return false;
+    if (!share || !s.active || expired || active?.abort.signal.aborted) return false;
     patchClaim(c.claim_id, { busy: true, error: undefined as unknown as string });
     try {
+      await share.uploaded;
       await share.approve(c, deviceUv(prompt));
       patchClaim(c.claim_id, { busy: false, status: "approved" });
       transferSessions.markApproved();
@@ -166,7 +218,7 @@ export default function Share() {
   if (!s.profile.fingerprint) return <Redirect href="/welcome" />;
 
   const begin = async (asRoom: boolean, capOverride?: number): Promise<void> => {
-    if (!s.keys || files.length === 0) return;
+    if (!s.active || !s.profile.fingerprint || !s.keys || files.length === 0 || active) return;
     const roomCap = capOverride ?? clampInt(cap, 2, 5000, Limits.roomDefaultCap);
     setStarting(true);
     setStartError(null);
@@ -198,14 +250,13 @@ export default function Share() {
         signal: ctl.signal,
       });
       const shareSession = await Promise.race([started, timeout]);
-      transferSessions.adopt(shareSession, ctl);
-      setShare(shareSession);
-      setMode(asRoom ? "room" : "direct");
+      transferSessions.adopt(shareSession, ctl, s.profile.fingerprint);
+      if (!asRoom) void recordSent(shareSession.transferId, "queued").catch(() => undefined);
       shareSession.uploaded.then(
         () => {
           setUpload((u) => ({ ...u, done: u.total, finished: true }));
           void import("../src/lib/place-share").then(({ placeShare }) => placeShare(s.client, shareSession.transferId)).catch((e: unknown) => {
-            setUpload((u) => ({ ...u, error: errorMessage(e) }));
+            transferSessions.update(ctl, { placementError: errorMessage(e) });
           });
         },
         (e: unknown) => {
@@ -228,8 +279,8 @@ export default function Share() {
         setStarting(false);
         return begin(true, allowed);
       }
-      const offline = !(e instanceof RelayError);
-      setStartError({ message: offline ? "Sealed could not reach the relay." : e.message, offline });
+      const offline = e instanceof TypeError || (e instanceof Error && e.message === "timeout");
+      setStartError({ message: offline ? "Sealed could not reach the relay." : errorMessage(e), offline });
     } finally {
       clearTimeout(timer);
       setStarting(false);
@@ -237,9 +288,46 @@ export default function Share() {
   };
 
   const stop = async () => {
-    setShare(null);
+    if (!active || !share || active.cancelling) return false;
+    setStopError("");
+    try {
+      if (expired) transferSessions.release();
+      else await transferSessions.cancel();
+    } catch (e) {
+      if (e instanceof RelayError && (e.status === 404 || e.status === 410)) transferSessions.release();
+      else {
+        setStopError("Could not confirm cancellation. Retry when connected. " + errorMessage(e));
+        return false;
+      }
+    }
+    if (mode === "direct" && !expired && !list.some(c => c.status === "downloaded")) void recordSent(share.transferId, "cancelled").catch(() => undefined);
     setClaims(new Map());
-    await transferSessions.cancel();
+    setSharingNote("");
+    if (active.fromSend) {
+      if (list.some(c => c.status === "downloaded")) privateSend(active.owner).reset();
+      router.replace("/send");
+    }
+    return true;
+  };
+
+  const changeMethod = () => {
+    setSharingNote("");
+    if (active) transferSessions.update(active.abort, { presentation: message ? "qr" : "message" });
+  };
+  const shareLink = async (copy: boolean) => {
+    if (!share || expired) return;
+    try {
+      if (copy) {
+        await Clipboard.setStringAsync(share.code);
+        setSharingNote("One-time link copied.");
+      } else {
+        const result = await SystemShare.share({ message: "Request these files with this private link.\n" + share.code });
+        if (result.action === SystemShare.dismissedAction) { setSharingNote("Sharing cancelled."); return; }
+        setSharingNote("Keep this screen open for their request.");
+      }
+    } catch (e) {
+      setSharingNote(e instanceof Error && e.name === "AbortError" ? "Sharing cancelled." : "Sharing unavailable. Select the link and copy it manually.");
+    }
   };
 
   if (!share) {
@@ -297,7 +385,7 @@ export default function Share() {
           title={starting ? "Preparing code…" : `Show code${files.length ? ` for ${files.length} ${files.length === 1 ? "file" : "files"} · ${formatBytes(totalSize(files))}` : ""}`}
           tone="primary"
           busy={starting}
-          disabled={files.length === 0 || !s.active}
+          disabled={files.length === 0 || !s.active || !s.keys?.hardware}
           onPress={() => void begin(room)}
           testID="start-share"
         />
@@ -307,21 +395,31 @@ export default function Share() {
 
   return (
     <Screen>
-      <Title eyebrow={mode === "room" ? "Room" : "Direct"}>{mode === "room" ? "Anyone here can scan this" : "Have them scan this code"}</Title>
-      <QrCode text={share.code} label="Share code. Scan it with the receiving device's camera." testID="share-code" />
-      <P tone="subtle" style={{ textAlign: "center" }}>
-        Works with any camera app. The code only lets a device ask — nothing is sent until you approve.
-      </P>
-      <Button
-        small
-        tone="ghost"
-        title={copied ? "Link copied" : "Copy link instead"}
-        onPress={() => void Clipboard.setStringAsync(share.code).then(() => setCopied(true))}
-      />
+      <Title eyebrow={mode === "room" ? "Room" : "One-time transfer"}>{mode === "room" ? "Anyone here can scan this" : message ? "Share the invitation" : "Have them scan this code"}</Title>
+      {!s.active && <Notice tone="danger">This device is inactive. Release is blocked.</Notice>}
+          {s.active && !expired && !upload.error && !active?.abort.signal.aborted && <>
+        {message ? <>
+          <P mono selectable>{share.code}</P>
+          <Button title="Share invitation" tone="primary" onPress={() => void shareLink(false)} testID="share-invitation" />
+        </> : <QrCode text={share.code} label="Share code. Scan it with the receiving device's camera." testID="share-code" />}
+        <P tone="subtle">Only share with the intended recipient. The link lets a device ask. You must approve it before it can receive the files.</P>
+        <P tone="subtle">Expires {new Date(share.expiresAt).toLocaleString()}</P>
+        <Row>
+          {mode === "direct" && <Button title={message ? "Show QR code" : "Share by message"} onPress={changeMethod} />}
+          <Button title="Copy link" tone="ghost" onPress={() => void shareLink(true)} />
+        </Row>
+        <Disclosure title="Manual pickup code">
+          <P>Enter the entire code in Scan to receive. Keep it private. Compare the separate safety digits after requesting.</P>
+          <P mono selectable>{manualPickup(share.code)}</P>
+        </Disclosure>
+        {sharingNote ? <Notice>{sharingNote}</Notice> : null}
+      </>}
+      {stopError ? <Notice tone="danger">{stopError}</Notice> : null}
+      {active?.placementError ? <Notice>{`Recovery copy unavailable. ${active.placementError}`}</Notice> : null}
       {upload.error ? (
         <Notice tone="danger">{`Upload failed: ${upload.error}`}</Notice>
       ) : (
-        <Progress fraction={upload.finished ? 1 : upload.total ? upload.done / upload.total : 0} label={upload.finished ? "Encrypted and uploaded" : "Encrypting and uploading"} />
+        <Progress fraction={upload.finished ? 1 : active?.progress?.totalBytes ? active.progress.bytesProcessed / active.progress.totalBytes : upload.total ? upload.done / upload.total : 0} label={upload.finished ? "Encrypted and uploaded" : "Encrypting and uploading"} />
       )}
       {expired ? <Notice tone="danger">This share has expired. Start a new one to share again.</Notice> : null}
       {capNote && mode === "room" ? <Notice>{capNote}</Notice> : null}
@@ -342,14 +440,14 @@ export default function Share() {
       ) : null}
       {list.length === 0 ? (
         <Card tone="sunken">
-          <P>Waiting for a scan…</P>
+          <P>Waiting for a request…</P>
         </Card>
       ) : (
         <View>
           {list.map((c) => (
             <ClaimRow
               key={c.claim_id}
-              c={c}
+              c={{ ...c, busy: c.busy || expired || !s.active || !!active?.abort.signal.aborted || !!upload.error }}
               room={mode === "room"}
               onApprove={() => void approveQueue([c], true, null)}
               onDeny={() => void share.deny(c.claim_id).then(() => patchClaim(c.claim_id, { status: "denied" }), (e: unknown) => patchClaim(c.claim_id, { error: errorMessage(e) }))}
@@ -359,18 +457,19 @@ export default function Share() {
         </View>
       )}
       <Row>
-        {mode === "direct" ? (
+        {mode === "direct" && !active?.fromSend ? (
           <Button
             title="Allow multiple people instead"
             onPress={() => {
-              void stop().then(() => {
+              void stop().then(stopped => {
+                    if (!stopped) return;
                 setRoom(true);
                 void begin(true);
               });
             }}
           />
         ) : null}
-        <Button title="Stop sharing" tone="ghost" onPress={() => void stop()} testID="stop-share" />
+        <Button title={mode === "direct" && list.some(c => c.status === "downloaded") ? "Done" : expired ? "Close" : active?.fromSend ? "Cancel transfer" : "Stop sharing"} disabled={active?.cancelling} tone="ghost" onPress={() => void stop()} testID="stop-share" />
       </Row>
       <P tone="subtle">Approved copies already decrypted on a device cannot be recalled; revoking stops downloads that have not finished.</P>
     </Screen>

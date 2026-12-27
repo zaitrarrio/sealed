@@ -2,6 +2,7 @@
  * Paired mode orchestration (spec §6.3–6.4): contact refresh with fork blocking, send (live when the contact has
  * a device online, else stored; live falls back to stored automatically), and the inbox.
  */
+import { recordSent } from "./activity";
 import { requireStandardClient } from "./managed";
 import {
   ChainError,
@@ -19,7 +20,7 @@ import {
   type Manifest,
 } from "@sealed/core";
 import { cachedChain, getContact, saveContact, toContact, type ContactRecord } from "./contacts-store";
-import { LiveStall, sendLive } from "./live";
+import { LiveStall, LiveUnconfirmed, sendLive } from "./live";
 import type { ReceiveSink } from "./received";
 import { session } from "./session";
 
@@ -79,7 +80,7 @@ export interface SendProgress {
  * Sends files to a contact. `auto` tries a live connection when a device is online, then falls back to the
  * inbox. `inbox` always stores the delivery so it shows up in the receiver's inbox with no scan.
  */
-export async function sendToPairedContact(fp: string, files: () => EnvelopeInput[], opts: { onProgress: (p: SendProgress) => void; signal?: AbortSignal; source?: string; delivery?: "auto" | "inbox" }): Promise<{ route: SendRoute; transferId: string; manifest: Manifest }> {
+export async function sendToPairedContact(fp: string, files: () => EnvelopeInput[], opts: { onProgress: (p: SendProgress) => void; signal?: AbortSignal; source?: string; delivery?: "auto" | "inbox"; checkRelease?: () => Promise<void> }): Promise<{ route: SendRoute; transferId: string; manifest: Manifest }> {
   requireStandardClient();
   const { requireHybridWrites } = await import("./hybrid-writes");
   requireHybridWrites();
@@ -90,16 +91,35 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
   const { chain: recipient } = await refreshContact(record);
   if (activeDevices(recipient).length === 0) throw new Error(`${record.displayName} has no active devices.`);
   const self = await session.refreshOwnChain();
+  const checkRelease = async () => {
+    requireHybridWrites();
+    const current = session.getSnapshot();
+    if (!current.active || current.client !== s.client) throw new Error("This device is no longer active.");
+    if (opts.signal?.aborted) throw new Error("Send cancelled.");
+    const contact = await getContact(fp);
+    if (!contact || contact.blocked || contact.hybridDeviceId !== record.hybridDeviceId) {
+      throw new ContactBlocked("Contact changed. Check their identity and try again.");
+    }
+    await opts.checkRelease?.();
+  };
+  await checkRelease();
   const fingerprint = fromB64url(s.profile.fingerprint);
   const total = files().reduce((a, f) => a + f.size, 0);
 
   const online = s.presence?.online.get(fp) ?? 0;
-  if (opts.delivery !== "inbox" && online > 0 && s.presence && s.presence.status === "open" && typeof RTCPeerConnection === "function") {
+  // Live currently builds an in-memory envelope. Large files stay on the streaming mailbox path.
+  const canLive = online > 0 && s.presence?.status === "open" && typeof RTCPeerConnection === "function" && total <= 64 * 1024 * 1024;
+  if (opts.delivery === "auto" && !canLive) {
+    opts.onProgress({ route: "stored", phase: "fallback", bytes: 0, total,
+      note: total > 64 * 1024 * 1024 ? "Files over 64 MiB use Inbox delivery." : "Live unavailable. Using Inbox delivery." });
+  }
+  if (opts.delivery !== "inbox" && canLive && s.presence) {
     opts.onProgress({ route: "live", phase: "connecting", bytes: 0, total });
     try {
       const r = await sendLive({
         client: s.client,
         presence: s.presence,
+        checkRelease,
         keys: s.keys,
         self: { fingerprint, label: s.profile.label },
         recipient,
@@ -109,9 +129,10 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
       opts.onProgress({ route: "live", phase: "done", bytes: total, total });
+      void recordSent(r.transferId, "delivered", fp).catch(() => undefined);
       return { route: "live", transferId: r.transferId, manifest: r.manifest };
     } catch (e) {
-      if (opts.signal?.aborted) throw e;
+      if (opts.signal?.aborted || e instanceof LiveUnconfirmed) throw e;
       const why = e instanceof LiveStall ? e.message : "the live connection failed";
       opts.onProgress({ route: "stored", phase: "fallback", bytes: 0, total, note: `Switching to stored delivery (${why}).` });
     }
@@ -120,8 +141,12 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
   const hybridStore = await import("./hybrid-store");
   const hybridSender = await hybridStore.loadOrCreateHybridDevice();
   const hybridRecipient = await hybridStore.lookupContactHybrid(s.client, fp);
+  if (record.hybridDeviceId && record.hybridDeviceId !== hybridRecipient.id) throw new ContactBlocked("Contact key changed. Pair again before sending.");
+  await checkRelease();
   const hybridSelf = hybridSender.public;
   const r = await sendToContact({
+    signal: opts.signal, checkRelease,
+    onSelfCopyFailure: () => opts.onProgress({ route: "stored", phase: "done", bytes: total, total, note: "Queued for your contact. Could not deliver your own copy." }),
     client: s.client,
     recipient,
     self,
@@ -132,6 +157,7 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
     onProgress: (b, t) => opts.onProgress({ route: "stored", phase: "sending", bytes: b, total: t }),
   });
   opts.onProgress({ route: "stored", phase: "done", bytes: total, total });
+  void recordSent(r.transferId, "queued", fp).catch(() => undefined);
   void import("./place-share").then(({ placeShare }) => placeShare(s.client, r.transferId)).catch(() => undefined);
   return { route: "stored", transferId: r.transferId, manifest: r.manifest };
 }
@@ -160,6 +186,12 @@ export async function openInboxItem(item: MailboxItem, sink: ReceiveSink, onProg
     const hybridStore = await import("./hybrid-store");
     const recipient = await hybridStore.loadOrCreateHybridDevice();
     const sender = await hybridStore.lookupContactHybrid(s.client, item.sender_fp);
+    if (s.profile.fingerprint !== item.sender_fp) {
+      const contact = await getContact(item.sender_fp);
+      if (!contact || contact.blocked || (contact.hybridDeviceId && contact.hybridDeviceId !== sender.id)) {
+        throw new ContactBlocked("Sender key changed. Verify the contact before opening.");
+      }
+    }
     const prekeyOpener = await hybridStore.hybridPrekeyOpener(item.prekey_id);
     const hybridManifest = await receiveHybridPaired({
       client: s.client,
@@ -172,9 +204,20 @@ export async function openInboxItem(item: MailboxItem, sink: ReceiveSink, onProg
       handled: await hybridStore.listHandledPackages(),
       deviceActive: s.active,
       onHandled: (id) => hybridStore.markPackageHandled(id),
-      ...(onManifest ? { onManifest } : {}),
+      onManifest: m => {
+        if (!m.signature || !m.sender?.fingerprint || toB64url(m.sender.fingerprint) !== item.sender_fp ||
+            !activeDevices(chain).some(d => toB64url(d.signingPublicKey) === toB64url(m.sender!.signingPublicKey))) {
+          throw new ContactBlocked("File was not signed by an active device of this sender.");
+        }
+        onManifest?.(m);
+      },
       onProgress,
     });
+    if (item.prekey_id && s.profile.fingerprint) {
+      const fp = s.profile.fingerprint;
+      void hybridStore.ensureHybridPrekeys(item.prekey_id).then(keys =>
+        s.client.uploadHybridPrekeys(fp, recipient.public.id, keys)).catch(() => undefined);
+    }
     void session.maintainPrekeys().catch(() => undefined);
     return hybridManifest;
   }

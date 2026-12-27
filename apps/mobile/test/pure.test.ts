@@ -160,7 +160,7 @@ describe("send mode choice", () => {
     expect(sendModeChoice("nope")).toBe("screen-secure");
     expect(sendModePath(sendModeChoice(null))).toBe("/offline/send");
     expect(sendModeChoice("screen-open")).toBe("screen-open");
-    expect(sendModePath(sendModeChoice("screen-open"))).toBe("/send");
+    expect(sendModePath(sendModeChoice("screen-open"))).toBe("/public-broadcast");
     expect(sendModeChoice("sound-secure")).toBe("sound-secure");
     expect(sendModePath("code")).toBe("/share");
     expect(sendModePath("screen-secure")).toBe("/offline/send");

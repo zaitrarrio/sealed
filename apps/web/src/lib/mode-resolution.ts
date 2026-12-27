@@ -38,10 +38,10 @@ export function sendModeChoice(v: unknown): SendModeChoice {
 }
 
 /** Route that performs `mode`. File selection is shared, so switching keeps the same files. */
-export function sendModePath(mode: SendModeChoice): "/send" | "/offline/send" | "/acoustic/broadcast" | "/acoustic/send" | "/share" {
+export function sendModePath(mode: SendModeChoice): "/public-broadcast" | "/offline/send" | "/acoustic/broadcast" | "/acoustic/send" | "/share" {
   switch (mode) {
     case "screen-open":
-      return "/send";
+      return "/public-broadcast";
     case "screen-secure":
       return "/offline/send";
     case "sound-open":

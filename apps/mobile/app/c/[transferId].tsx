@@ -6,14 +6,17 @@
  * Files are stored encrypted at rest as they arrive (lib/received.ts); a failed or cancelled download keeps
  * nothing.
  */
-import { RelayError, claimTransfer, concat, downloadTransfer, fromB64url, sha256, waitForApproval, type ClaimHandle, type Manifest } from "@sealed/core";
+import { RelayError, claimTransfer, concat, downloadTransfer, toB64url, sha256, waitForApproval, type ClaimHandle, type Manifest } from "@sealed/core";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { ReportForm } from "../../src/components/ReportForm";
 import { formatBytes } from "../../src/lib/bytes";
+import { recordReceived } from "../../src/lib/activity";
+import { acceptedOrigins } from "../../src/lib/config";
+import { expectCode } from "../../src/lib/routing";
 import { takeCode } from "../../src/lib/code-stash";
-import { useOnUnmount, useUnmountSignal } from "../../src/lib/hooks";
+import { useUnmountSignal } from "../../src/lib/hooks";
 import { claimAttestation } from "../../src/lib/native-keys";
 import { ReceiveSink, type ReceivedFile } from "../../src/lib/received";
 import { describeSender, type SenderView } from "../../src/lib/sender-check";
@@ -53,31 +56,26 @@ export default function Claim() {
   const s = useSession();
   const { transferId = "", ref } = useLocalSearchParams<{ transferId: string; ref?: string }>();
   const [phase, setPhase] = useState<Phase>({ name: "claiming" });
-  const sinkRef = useRef<ReceiveSink | null>(null);
-  const finished = useRef(false);
   const started = useRef(false);
-  const code = useRef<string | null | undefined>(undefined);
-  if (code.current === undefined) code.current = takeCode(ref);
   const signal = useUnmountSignal();
-  useOnUnmount(() => {
-    if (!finished.current) void sinkRef.current?.discard();
-  });
 
   useEffect(() => {
     if (started.current || !s.keys) return;
+    // Consume the one-use reference only after the screen actually mounts.
+    started.current = true;
     let transferBytes: Uint8Array;
     let claimSecret: Uint8Array;
     try {
-      const url = new URL(code.current ?? "");
-      transferBytes = fromB64url(transferId);
-      claimSecret = fromB64url(url.hash.replace(/^#/, ""));
+      const parsed = expectCode(takeCode(ref) ?? "", "claim", acceptedOrigins());
+      if (toB64url(parsed.transferId) !== transferId) throw new Error("wrong transfer");
+      transferBytes = parsed.transferId;
+      claimSecret = parsed.claimSecret;
       if (transferBytes.length !== 16 || claimSecret.length !== 16) throw new Error("malformed");
     } catch {
       setPhase({ name: "ended", title: "This code is incomplete", detail: "The link is missing its secret part. Scan the code again rather than typing the link." });
       return;
     }
-    started.current = true;
-    code.current = null;
+
     const keys = s.keys;
     const client = s.client;
     void (async () => {
@@ -85,6 +83,7 @@ export default function Claim() {
       try {
         const attestation = await claimAttestation(sha256(concat(claimSecret, keys.agreement.publicKey)));
         const hybridDevice = (await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice()).public;
+        if (signal.aborted) return;
         handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label, hybridDevice, ...(attestation ? { attestation } : {}) });
       } catch (e) {
         setPhase({ name: "ended", ...claimError(e) });
@@ -98,6 +97,7 @@ export default function Claim() {
         if (!signal.aborted) setPhase({ name: "ended", handle, ...claimError(e) });
         return;
       }
+      if (signal.aborted) return;
       if (outcome !== "approved") {
         setPhase({ name: "ended", handle, ...endedFor(outcome) });
         return;
@@ -108,7 +108,8 @@ export default function Claim() {
       // The unwrap needs the agreement key: one Face ID / fingerprint prompt naming what is being opened.
       keys.agreement.setReason("Receive the files you were sent");
       const sink = new ReceiveSink(keys.agreement);
-      sinkRef.current = sink;
+      const discard = () => { void sink.discard().catch(() => undefined); };
+      signal.addEventListener("abort", discard, { once: true });
       try {
         const hybridRecipient = await (await import("../../src/lib/hybrid-store")).loadOrCreateHybridDevice();
         const m = await downloadTransfer({
@@ -129,7 +130,9 @@ export default function Claim() {
           },
           onProgress: (p) => setPhase({ name: "downloading", handle, manifest, done: p.bytesDone, total: p.totalBytes }),
         });
-        finished.current = true;
+        if (signal.aborted) return;
+        signal.removeEventListener("abort", discard);
+        await recordReceived(handle.transferId, undefined, false, sink.files.map(f => f.id)).catch(() => undefined);
         void import("../../src/lib/receipts-store").then(({ appendReceipt }) => appendReceipt("open", handle.transferId)).catch(() => undefined);
         const sender = await senderView.catch(() => null);
         setPhase({ name: "done", handle, manifest: m, files: [...sink.files], sender });
@@ -137,10 +140,12 @@ export default function Claim() {
         if (signal.aborted) return;
         if (e instanceof RelayError && (e.code === "revoked" || e.status === 410)) setPhase({ name: "ended", handle, ...endedFor("revoked") });
         else setPhase({ name: "ended", handle, title: "The download failed", detail: `${errorMessage(e)}. Nothing partial was kept.` });
-        void sink.discard();
+        discard();
+      } finally {
+        signal.removeEventListener("abort", discard);
       }
     })();
-  }, [s.keys, s.client, s.profile.label, transferId, signal]);
+  }, [s.keys, s.client, s.profile.label, transferId, ref, signal]);
 
   return (
     <Screen>

@@ -42,6 +42,7 @@ import {
   type SignalMessage,
 } from "@sealed/core";
 import { buf } from "./bytes";
+import { getContact } from "./contacts-store";
 import type { PresenceSocket } from "./presence";
 import { session } from "./session";
 
@@ -50,6 +51,14 @@ const ICE_GATHER_MS = 3_000;
 const BUFFER_HIGH = 1024 * 1024;
 const BUFFER_LOW = 256 * 1024;
 const LIVE_TTL_SECONDS = 3600;
+
+/** The last segment might already have arrived. Retrying here would create a second delivery. */
+export class LiveUnconfirmed extends Error {}
+
+async function checkHybridPin(fp: string, id: string) {
+  const contact = await getContact(fp);
+  if (!contact || contact.blocked || (contact.hybridDeviceId && contact.hybridDeviceId !== id)) throw new Error("Contact key changed. Verify the contact.");
+}
 
 export class LiveStall extends Error {
   constructor(message: string) {
@@ -136,6 +145,7 @@ export interface LiveSendOptions {
   source?: string;
   onProgress?: (sentBytes: number, totalBytes: number) => void;
   signal?: AbortSignal;
+  checkRelease?: () => Promise<void>;
 }
 
 /**
@@ -159,6 +169,7 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
   const outer = o.signal;
   const onOuterAbort = () => stall.abort();
   outer?.addEventListener("abort", onOuterAbort, { once: true });
+  let lastSent = false;
   let peerDevice: string | null = null;
   let unsubscribe: (() => void) | null = null;
   try {
@@ -221,6 +232,9 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     const hybridStore = await import("./hybrid-store");
     const hybridSender = await hybridStore.loadOrCreateHybridDevice();
     const hybridRecipient = await hybridStore.lookupContactHybrid(o.client, toFp);
+    await checkHybridPin(toFp, hybridRecipient.id);
+    await o.checkRelease?.();
+    if (outer?.aborted || stall.signal.aborted) throw new LiveStall("Live send cancelled.");
     const { wrapHybridCek, encodeHybridWrap } = await import("@sealed/core");
     const wrap = encodeHybridWrap(wrapHybridCek(hybridSender, hybridRecipient, cek, { mode: "paired", transferId, expires: Date.now() + LIVE_TTL_SECONDS * 1000 }));
     const totalBytes = segments.reduce((a, s) => a + s.length, 0);
@@ -256,11 +270,13 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     await send(encodeFrame({ t: "hello", transferId: toB64url(transferId), wrap, prekeyId: DEVICE_KEY_PREKEY_ID, segments: segments.length }));
     await send(encodeFrame({ t: "manifest", bytes: builder.manifestPart() }));
     for (let i = 0; i < segments.length; i++) for (const chunk of segmentFrames(i, segments[i] as Uint8Array)) await send(chunk);
+    lastSent = true;
     await send(encodeFrame({ t: "done" }));
     await allAcked;
     return { transferId: toB64url(transferId), manifest: builder.getManifest(), device: deviceId };
   } catch (e) {
     if (peerDevice) await sendSignal(o.presence, o.keys, toFp, peerDevice, { kind: "bye", session, ts: Math.floor(Date.now() / 1000), body: "" }).catch(() => undefined);
+    if (lastSent) throw new LiveUnconfirmed("No final receipt. Check with the recipient before retrying. No Inbox copy was sent.");
     throw e instanceof LiveStall ? e : new LiveStall(e instanceof Error ? e.message : String(e));
   } finally {
     if (stallTimer) clearTimeout(stallTimer);
@@ -401,11 +417,12 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
               const hybridStore = await import("./hybrid-store");
               const recipient = await hybridStore.loadOrCreateHybridDevice();
               const sender = await hybridStore.lookupContactHybrid(o.client, fromFp);
+              await checkHybridPin(fromFp, sender.id);
               const { decodeHybridWrap, openHybridCek, refuseHandledPackage, refuseInactiveDevice } = await import("@sealed/core");
               refuseInactiveDevice(session.getSnapshot().active);
               refuseHandledPackage(await hybridStore.listHandledPackages(), hello.transferId);
               const hybrid = decodeHybridWrap(hello.wrap);
-              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId: hybrid.transferId, expires: hybrid.expires });
+              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId, expires: hybrid.expires });
             } else {
               cek = await unwrapKey(hello.wrap, o.keys.agreement, { kind: "paired", transferId, prekeyId: hello.prekeyId }, senderDevice.agreementPublicKey);
             }

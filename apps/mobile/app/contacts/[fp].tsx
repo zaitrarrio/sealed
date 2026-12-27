@@ -4,14 +4,14 @@
  * progress or on failure it switches to stored delivery through the mailbox without user action.
  */
 import { Redirect, router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FilePicker } from "../../src/components/FilePicker";
 import { getContact, type ContactRecord } from "../../src/lib/contacts-store";
 import { toEnvelopeInputs } from "../../src/lib/files";
 import { ContactBlocked, sendToPairedContact, type SendProgress } from "../../src/lib/paired";
 import { selectionSource, useSelection } from "../../src/lib/selection";
 import { useSession } from "../../src/lib/session";
-import { Button, Notice, P, Progress, Row, Screen, Stack, Title, errorMessage } from "../../src/ui/kit";
+import { Button, Notice, P, Progress, Row, Screen, Segmented, Stack, Title, errorMessage } from "../../src/ui/kit";
 
 export default function SendToContact() {
   const s = useSession();
@@ -23,6 +23,8 @@ export default function SendToContact() {
   const [result, setResult] = useState<{ route: "live" | "stored" } | null>(null);
   const [error, setError] = useState<{ message: string; blocked: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [delivery, setDelivery] = useState<"auto" | "inbox">("auto");
+  const abort = useRef<AbortController | null>(null);
 
   useEffect(() => {
     void getContact(fp).then((c) => setContact(c ?? null));
@@ -34,6 +36,10 @@ export default function SendToContact() {
 
   const online = s.presence?.online.get(fp) ?? 0;
 
+  const detail = delivery === "inbox"
+    ? "Queue encrypted files in Inbox for up to 30 days."
+    : online > 0 ? "Try a direct connection. Use Inbox if interrupted or over 64 MiB."
+    : "Offline. Live will use Inbox unless a device connects.";
   return (
     <Screen>
       <Title eyebrow="Send to contact">{`To ${contact.displayName}`}</Title>
@@ -41,11 +47,8 @@ export default function SendToContact() {
       {!result ? <FilePicker files={files} onChange={setFiles} disabled={busy} /> : null}
       {!result && !contact.blocked ? (
         <Stack>
-          <P tone="subtle">
-            {online > 0
-              ? `${contact.displayName} has a device online — files go directly to it when possible.`
-              : `${contact.displayName} is offline — files wait encrypted in their inbox for up to 30 days.`}
-          </P>
+          {!busy && <Segmented label="Delivery" options={[["auto", "Live"], ["inbox", "Inbox"]]} value={delivery} onChange={setDelivery} />}
+          <P tone="subtle">{detail}</P>
           <Button
             title={busy ? "Sending…" : "Send"}
             tone="primary"
@@ -53,11 +56,14 @@ export default function SendToContact() {
             disabled={files.length === 0 || !s.active}
             testID="send-contact"
             onPress={() => {
+              const ctl = abort.current = new AbortController();
               setBusy(true);
               setError(null);
               setNotes([]);
               const picked = files;
               sendToPairedContact(fp, () => toEnvelopeInputs(picked), {
+                delivery,
+                signal: ctl.signal,
                 source: selectionSource(picked),
                 onProgress: (p) => {
                   setProgress(p);
@@ -74,6 +80,7 @@ export default function SendToContact() {
           />
         </Stack>
       ) : null}
+      {busy && <Button title="Cancel transfer" tone="ghost" onPress={() => abort.current?.abort()} />}
       {progress && !result ? (
         <Progress
           fraction={progress.total ? progress.bytes / progress.total : 0}
@@ -87,7 +94,7 @@ export default function SendToContact() {
       {result ? (
         <Stack>
           <Notice tone="ok">
-            {result.route === "live" ? `Delivered directly to ${contact.displayName}'s device.` : `Delivered to ${contact.displayName}'s inbox. Their devices are notified; it stays for up to 30 days.`}
+            {result.route === "live" ? `Delivered directly to ${contact.displayName}'s device.` : `Queued in ${contact.displayName}'s inbox for up to 30 days.`}
           </Notice>
           <Row>
             <Button title="Send more" onPress={() => setResult(null)} />

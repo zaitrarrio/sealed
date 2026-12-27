@@ -30,7 +30,7 @@ it("rejects deep links both at launch and when resumed, before parsing or stashi
   vi.stubEnv("EXPO_PUBLIC_SEALED_MANAGED", "1");
   const { redirectSystemPath } = await import("../app/+native-intent");
   for (const initial of [true, false]) {
-    for (const path of ["/send", "/acoustic/broadcast", "/broadcast", "/share", "/inbox", "https://example.org/k#key"]) {
+    for (const path of ["/send", "/public-broadcast", "/acoustic/broadcast", "/broadcast", "/share", "/inbox", "https://example.org/k#key"]) {
       expect(redirectSystemPath({ path, initial })).toBe("/");
     }
   }

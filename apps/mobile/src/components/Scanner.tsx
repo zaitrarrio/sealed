@@ -63,7 +63,10 @@ export function Scanner({ onCode, autoStart = true, label = "Point the camera at
       }
       const err = await onCodeRef.current(text);
       setMessage(err);
-      if (err === null) setAccepted(true);
+      if (err === null) {
+        setAccepted(true);
+        setPaste("");
+      }
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e));
     } finally {
@@ -86,7 +89,7 @@ export function Scanner({ onCode, autoStart = true, label = "Point the camera at
   });
 
   const outputs = useMemo(() => [output], [output]);
-  const cameraOn = hasPermission && device !== undefined && focused && appActive && !accepted && trustAsk === null;
+  const cameraOn = enabled && hasPermission && device !== undefined && focused && appActive && !accepted && trustAsk === null;
 
   const trustAndContinue = (ask: { text: string; origin: string }) => {
     setTrustAsk(null);
@@ -108,7 +111,11 @@ export function Scanner({ onCode, autoStart = true, label = "Point the camera at
           <View style={{ gap: 8 }}>
             <P>Sealed needs the camera to scan codes. Nothing is recorded or uploaded.</P>
             <Row>
-              <Button title="Allow camera" tone="primary" onPress={() => void requestPermission()} />
+              <Button title="Allow camera" tone="primary" onPress={() => {
+                void requestPermission().then(granted => {
+                  setMessage(granted ? null : "Camera permission denied. Allow access in device settings or enter the code below.");
+                }, () => setMessage("Camera permission unavailable. Enter the code below."));
+              }} />
             </Row>
           </View>
         </Notice>
@@ -143,9 +150,9 @@ export function Scanner({ onCode, autoStart = true, label = "Point the camera at
       <P tone="subtle">{label}</P>
       {busy ? <Spinner label="Checking the code…" /> : null}
       {message ? <Notice tone="danger">{message}</Notice> : null}
-      <Field label={pasteLabel} value={paste} onChangeText={setPaste} autoCapitalize="none" autoCorrect={false} placeholder="https://…" />
+      <Field testID="paste-code" label={pasteLabel} value={paste} onChangeText={setPaste} autoCapitalize="none" autoCorrect={false} placeholder="https://…" />
       <Row>
-        <Button title="Use pasted code" disabled={!paste.trim() || busy} onPress={() => void handle(paste.trim(), false)} />
+        <Button title="Use pasted code" testID="use-code" disabled={!paste.trim() || busy} onPress={() => void handle(paste.trim(), false)} />
         <Button
           title="Paste from clipboard"
           tone="ghost"
@@ -154,8 +161,8 @@ export function Scanner({ onCode, autoStart = true, label = "Point the camera at
               if (t) {
                 setPaste(t);
                 void handle(t.trim(), false);
-              }
-            });
+              } else setMessage("The clipboard is empty.");
+            }, () => setMessage("Clipboard unavailable. Enter the code manually."));
           }}
         />
       </Row>

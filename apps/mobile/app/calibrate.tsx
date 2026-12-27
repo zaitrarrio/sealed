@@ -166,7 +166,7 @@ export default function Calibrate() {
       {phase === "done" ? (
         <Stack>
           <Notice tone="ok">Open screen sends will use {savedLabel}, the fastest protocol the recording could read.</Notice>
-          <Button title="Send" tone="primary" onPress={() => router.push("/send")} />
+          <Button title="Send" tone="primary" onPress={() => router.push("/public-broadcast")} />
           <Button title="Lab" tone="ghost" onPress={() => router.push("/lab")} />
         </Stack>
       ) : null}

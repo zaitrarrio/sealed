@@ -183,7 +183,7 @@ export function CalibratePage() {
       {phase === "done" ? (
         <>
           <Notice tone="ok">Open screen sends will use {savedLabel}, the fastest protocol the recording could read.</Notice>
-          <Link to="/send" className="btn primary">
+          <Link to="/public-broadcast" className="btn primary">
             Send
           </Link>
           <Link to="/lab" className="btn ghost">
