@@ -1,3 +1,4 @@
+import { useActivity } from "../lib/activity";
 /** Pinned contacts with presence and notice of changes to verified devices. */
 import { activeDevices } from "@sealed/core";
 import { useEffect, useMemo, useState } from "react";
@@ -13,6 +14,9 @@ import { DirectoryNav, NewDirectory } from "./directory-nav";
 export function ContactsPage() {
   const s = useSession();
   const location = useLocation();
+  const person = new URLSearchParams(location.search).get("person");
+  const [query, search] = useState("");
+  const { history } = useActivity();
   const paired = (location.state as { paired?: string } | null)?.paired;
   const [contacts, setContacts] = useState<ContactRecord[] | null>(null);
   const [online, setOnline] = useState<Map<string, number>>(new Map());
@@ -65,7 +69,9 @@ export function ContactsPage() {
   if (!s.profile.fingerprint) return <NewDirectory />;
   const present = rows.filter(r => r.count > 0);
   const attention = rows.filter(r => r.attention);
-  const visible = filter === "all" ? rows : filter === "online" ? present : attention;
+  const visible = (filter === "all" ? rows : filter === "online" ? present : attention)
+    .filter(({ c }) => (c.displayName + " " + c.id).toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => Number(b.c.id === person) - Number(a.c.id === person));
 
   async function update(c: ContactRecord, action: "dismiss" | "remove") {
     setBusy(true); setError(null);
@@ -97,6 +103,7 @@ export function ContactsPage() {
         <Fingerprint value={s.profile.fingerprint} />
         <div className="dir-actions">
           <Link to="/pair" className="btn primary" data-testid="pair-new">Pair with someone</Link>
+          <Link to="/invite" className="btn">Share invitation</Link>
           <Link to="/devices/add" className="btn">Add my device</Link>
         </div>
       </section>
@@ -112,6 +119,7 @@ export function ContactsPage() {
     <section className="dir-list">
       <div className="dir-bar">
         <h2>Paired contacts</h2>
+        <input className="signal-search" type="search" aria-label="Search contacts" placeholder="Search contacts" value={query} onChange={e => search(e.target.value)} />
         <div className="dir-tabs" role="group" aria-label="Filter contacts">
           {([["all", "All", rows.length], ["online", "Online", present.length], ["attention", "Changes", attention.length]] as const)
             .map(([key, label, count]) => <button type="button" key={key} aria-pressed={filter === key}
@@ -135,13 +143,15 @@ export function ContactsPage() {
               {c.notice && <div className="dir-warning">{c.notice}{" "}
                 <button type="button" className="dir-link" disabled={busy} onClick={() => update(c, "dismiss")}>Dismiss</button>
               </div>}
-              <details><summary>Fingerprint &amp; devices</summary>
+              <details open={person === c.id}><summary>Fingerprint, devices & activity</summary>
+                {history.filter(event => event.peer === c.id).slice(0, 5).map(event =>
+                  <small key={event.direction + event.id}>{new Date(event.at).toLocaleString()} · {event.direction} · {event.status}</small>)}
                 <Fingerprint value={c.id} />
                 {devices.map(d => <small key={d.addedSeq}>{d.label}</small>)}
               </details>
             </div>
             {remove === c.id ? <div className="dir-confirm">
-              <p>Remove {c.displayName} from this browser? You’ll need to pair again in person.</p>
+              <p>Remove {c.displayName} from this browser? You’ll need to pair again.</p>
               <div className="dir-actions">
                 <button type="button" className="btn danger" disabled={busy} onClick={() => update(c, "remove")}>Confirm removal</button>
                 <button type="button" className="dir-link" disabled={busy} onClick={() => setRemove("")}>Cancel</button>

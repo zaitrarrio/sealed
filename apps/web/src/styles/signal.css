@@ -1,0 +1,116 @@
+/* Loaded exclusively by standard.tsx. The managed reader owns its own layout. */
+@font-face {
+  font-family: Manrope;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/signal/manrope-latin-wght-normal.woff2") format("woff2");
+}
+html.signal {
+  --font-display: Manrope, system-ui, sans-serif;
+  --font-body: var(--font-display);
+  --line: #253441;
+  --workspace-inset: 0px;
+  --bar-height: 78px;
+  --gutter: clamp(1rem, 4.5vw, 3.75rem);
+}
+.signal .main { margin: 0 auto; width: min(1100px, 100% - var(--gutter) * 2); padding-block: 3rem }
+.signal :is(.signal-bar, .signal-home, .signal-splash) a { text-decoration: none }
+.signal :is(h1,h2) { letter-spacing: -.045em }
+.signal .btn { font-weight: 700; border-radius: 12px; min-height: 48px }
+.signal-bar, .signal-nav, .signal-nav a, .signal-brand, .signal-tools, .signal-hello, .signal-card > div:first-child,
+.signal-faces, .signal-slide, .signal-row, .signal-dots, .signal-drawer > header { display: flex; align-items: center }
+.signal-bar { border-bottom: 1px solid var(--line); padding: 0 var(--gutter); min-height: var(--bar-height); justify-content: space-between }
+.signal-brand { font-size: 1.5rem; line-height: 1; font-weight: 800; letter-spacing: -.045em; color: var(--text); gap: .6rem }
+.signal-brand svg { width: 30px; height: 30px; color: var(--mint) }
+.signal-nav { gap: .5rem }
+.signal-nav a { position: relative; justify-content: center; min-height: 44px; gap: .6rem; padding: .5rem clamp(.5rem,1.3vw,1.15rem); color: var(--subtle); font-size: .9rem; font-weight: 700; border-radius: 11px }
+.signal-nav a:is(:hover,[aria-current=page]), .signal-avatar, .signal-nav .workspace-count { color: var(--mint); background: #153031 }
+.signal-tools { gap: .5rem }
+.signal-avatar, .signal-security { border: 0; cursor: pointer; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font: 700 .85rem var(--font-display) }
+.signal-security { color: var(--text) }
+.signal-security span { display: none }
+.signal-splash { min-height: calc(100dvh - var(--bar-height) - var(--workspace-inset) - 6rem); display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 1rem; text-align: center; margin: auto; padding: 1rem; background: radial-gradient(ellipse 55% 55% at 50% 32%, #103132, transparent) }
+.signal-splash img { width: min(240px, 35dvh, 80%); margin: 0 auto }
+.signal-splash h1 { font-size: clamp(2.5rem, 8vw, 4rem); font-weight: 800 }
+.signal-splash p { color: var(--text-muted); font-size: 1.1rem; max-width: 26ch }
+.signal-splash .btn { width: min(352px, 100%) }
+.signal-splash a { display: grid; align-items: center; min-height: 44px }
+.signal-hello { justify-content: space-between; gap: 1rem; margin-bottom: 2.4rem }
+.signal-hello h1 { font-size: clamp(1.75rem, 3.05vw, 2.6rem); font-weight: 800 }
+.signal-hello p, .signal-card p { color: var(--subtle); font-size: .94rem; margin: .6rem 0 0 }
+.signal-hello a { min-width: 148px }
+.signal-grid { display: grid; grid-template-columns: minmax(0,1.23fr) minmax(0,1fr); gap: 22px }
+.signal-grid > * { min-width: 0 }
+.signal-card, .signal-deck { background: var(--bg-raised); border: 1px solid var(--line); border-radius: 20px; padding: 1.5rem }
+.signal-card > div:first-child { justify-content: space-between; gap: .5rem; margin-bottom: 1rem }
+.signal-card h2 { margin: 0; font-size: 1.3rem }
+.signal-card > div:first-child a { font-size: .83rem; font-weight: 700; padding-block: .5rem }
+.signal-card.first .row { margin-top: 1rem }
+.signal-faces { justify-content: space-between; gap: .5rem; flex-wrap: wrap }
+.signal-faces a { color: var(--text); display: grid; gap: .65rem; justify-items: center; font-size: .88rem; font-weight: 700; max-width: 7ch }
+.signal-faces span { display: grid; place-items: center; height: 58px; width: 58px; background: #9ed6ca; border-radius: 100%; font-size: 1rem; color: #172431 }
+.signal-faces a:nth-child(2n) span { background: #bdb8f3 }
+.signal-faces a:nth-child(3n) span { background: #f3c49f }
+.signal-faces a:nth-child(4n) span { background: #a6c7ef }
+.signal-faces a:nth-child(5n) span { background: #ecb4c5 }
+.signal-deck { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: .3rem .65rem; background: radial-gradient(ellipse at 15% 40%,#163735,#11232a 78%); border-color: #29494e; touch-action: pan-y }
+.signal-slide { color: var(--text); min-height: 140px; gap: 1.25rem; padding: .75rem 1rem; font-size: 1.4rem }
+.signal-slide img { width: min(22%, 92px); height: auto }
+.signal-slide span, .signal-row > :nth-child(2) { flex: 1; min-width: 0 }
+.signal-slide strong { letter-spacing: -.04em }
+.signal-slide small, .signal-row small { display: block; font-size: .9rem; color: #bbd0d4; margin-top: .15rem }
+.signal-dots { gap: .25rem; padding: 0 0 .15rem }
+.signal-dots > div { display: flex; align-items: center; overflow-x: auto; flex: 1 }
+.signal-dots button { display: grid; place-items: center; padding: 0; flex: none; min-width: 44px; height: 44px; cursor: pointer; font-size: 1.6rem; color: #cbe6e6; background: transparent; border: 0 }
+.signal-dots small { color: var(--text-muted) }
+.signal-dots span { background: #77969d; width: 7px; height: 7px; border-radius: 10px }
+.signal-dots [aria-pressed=true] span { width: 16px; background: var(--mint) }
+.signal-row { border-bottom: 1px solid var(--line); color: var(--text); gap: .9rem; min-height: 82px; padding-block: .5rem }
+.signal-row:last-child { border: none }
+.signal-row time,.signal-row small { color: var(--text-muted); font-size: .82rem }
+.signal-row:hover strong, .signal-slide:hover strong { color: var(--mint) }
+.file-icon, .folder-icon { display: grid; place-items: center; background: #29242b; color: #fa998d; font-size: 1.4rem; border-radius: 12px; width: 44px; height: 44px }
+.folder-icon { height: 30px; background: linear-gradient(165deg,#a4ffe9,#419e99); border-radius: 6px; box-shadow: -3px -4px #23736e; transform: skew(-6deg) }
+.signal-drawer { position: fixed; inset: 0 0 0 auto; border: none; border-left: 1px solid var(--line); width: min(100%, 510px); height: 100dvh; max-width: 100%; max-height: 100dvh; overflow: auto; overscroll-behavior: contain; margin: 0; background: var(--bg); color: var(--text); padding: 0 clamp(1rem,4vw,2rem) max(1.5rem,env(safe-area-inset-bottom)); overflow-wrap: anywhere }
+.signal-drawer::backdrop { background: #03090ec9 }
+.signal-drawer > header { gap: .6rem; padding: max(.8rem,env(safe-area-inset-top)) 0 .8rem; margin-bottom: 1.5rem; position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); z-index: 3 }
+.signal-drawer > header h2 { margin: 0; flex: 1 }
+.signal-drawer > header button { font-size: 1.5rem; padding: .35rem; min-width: 44px }
+.signal-drawer > div > a { display: flex; align-items: center; min-height: 44px; color: var(--mint) }
+html:has(.signal-drawer[open]) { overflow: hidden }
+.signal .phone-only { display: none }
+.signal .qr-frame:not(.small) { width: min(100%, 26rem); max-width: 100%; margin-inline: auto }
+.signal .qr-frame svg { width: 100%; height: auto; aspect-ratio: 1 }
+.signal .list li { flex-wrap: wrap }
+.signal .signal-search { width: min(24rem, 100%) }
+@media (max-width: 930px) {
+  html.signal { --gutter: clamp(1rem, 5.6vw, 2rem); --bar-height: 62px; --workspace-inset: calc(67px + env(safe-area-inset-bottom)) }
+  .signal .main { padding-block: 2rem }
+  .signal-brand { font-size: 1.3rem }
+  .signal-brand svg { width: 26px; height: 26px }
+  .signal-tools { gap: 0 }
+  .signal-nav { position: fixed; inset: auto 0 0; z-index: 12; background: var(--bg-raised); padding: .22rem .2rem calc(.22rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 0 }
+  .signal-nav a { flex-direction: column; min-width: 0; padding: .4rem 0; gap: .2rem; font-size: clamp(.65rem, 2.8vw, .78rem); overflow-wrap: anywhere; min-height: 58px }
+  .signal-nav a[aria-current=page] { background: transparent }
+  .signal-nav .workspace-count { position: absolute; top: 0; right: 12% }
+  .signal .wide-only, .signal-hello .btn,.signal-hello p,.signal-people:not(.first) { display: none }
+  .signal .phone-only { display: block }
+  .signal-card.first { grid-row: 2 }
+  .signal-card.first p { margin: .35rem 0 }
+  .signal-card.first .row { margin-top: .6rem }
+  .signal-card.first a { min-height: 44px; display: flex; align-items: center }
+  .signal-hello { margin-bottom: 1.6rem }
+  .signal-grid { grid-template-columns: minmax(0,1fr); gap: 1.7rem }
+  .signal-slide { min-height: 125px; font-size: 1.18rem; padding-inline: .45rem; gap: .85rem }
+  .signal-slide img { width: min(24%,72px) }
+  .signal-card { padding: 0; background: transparent; border: 0 }
+  .signal-card > div:first-child { margin: 0 }
+  .signal-recent { grid-row: 2 }
+  .signal-splash { padding: 0; gap: .5rem }
+  .signal-splash img { width: min(210px,28dvh) }
+  .signal-drawer { width: 100%; border: 0 }
+  .signal .tx-home { margin-top: -1rem }
+}
+@media (prefers-reduced-motion: reduce) {
+  .signal *, .signal *::before, .signal *::after { scroll-behavior: auto; animation: none; transition: none }
+}

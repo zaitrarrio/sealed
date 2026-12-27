@@ -12,6 +12,7 @@ const PROFILE = "profile";
 const SETTINGS = "settings";
 
 export interface Profile {
+  displayName?: string;
   label: string;
   /** base64url identity fingerprint; absent until the browser creates or joins an identity. */
   fingerprint?: string;
@@ -29,7 +30,7 @@ export interface Settings {
   trustedCodeOrigins?: string[];
   /** How this browser draws QR streams when sending offline (set from the Benchmark; ADR-0020). */
   qrStream?: { symbolSize: number; codesPerScreen: 1 | 2 | 4; holdRefreshes60: number };
-  /** Last way the user chose to send. Missing means an open screen stream. */
+  /** Last way the user chose to send. Missing defaults to private optical. */
   sendMode?: SendModeChoice;
   /** Pinned open-screen protocol. Null or absent uses the calibration ranking, or T1 at FEC-1. */
   sendProtocolId?: string | null;

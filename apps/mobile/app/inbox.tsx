@@ -5,22 +5,24 @@
  * stores the files encrypted at rest on this phone.
  */
 import type { MailboxItem, Manifest } from "@sealed/core";
-import { useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { DirectReceive } from "../src/components/direct-receive";
 import { ReceivedFiles } from "../src/components/ReceivedFiles";
 import { formatBytes } from "../src/lib/bytes";
-import { getContact } from "../src/lib/contacts-store";
+import { getContact, listContacts } from "../src/lib/contacts-store";
 import { useOnUnmount } from "../src/lib/hooks";
 import { claimArrival, dismissLive, refreshInbox, removeInboxItem, useInbox } from "../src/lib/inbox";
 import { openInboxItem } from "../src/lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../src/lib/received";
 import { useSession } from "../src/lib/session";
-import { listInvitations } from "../src/lib/hybrid-store";
+import { archiveDelivery, recordReceived, useActivity } from "../src/lib/activity";
+import { useTasks } from "../src/lib/tasks";
+import { listReceived } from "../src/lib/received";
 import { lastPlacementId } from "../src/lib/place-share";
-import { kvGet, kvSet } from "../src/lib/storage";
-import { B, Badge, Button, Card, Notice, P, Progress, Row, Screen, Spinner, Title, errorMessage } from "../src/ui/kit";
+import { kvGet } from "../src/lib/storage";
+import { B, Badge, Button, Card, Field, Notice, P, Progress, Row, Screen, Spinner, Title, errorMessage } from "../src/ui/kit";
 
 interface Opened {
   manifest: Manifest | null;
@@ -32,15 +34,36 @@ interface Opened {
 
 export default function Inbox() {
   const s = useSession();
-  const { listen } = useLocalSearchParams<{ listen?: string }>();
+  const { listen, item: selected } = useLocalSearchParams<{ listen?: string; item?: string }>();
   const inbox = useInbox();
   const [names, setNames] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
   const [sinks] = useState(() => new Map<string, ReceiveSink>());
   const completed = useRef(new Set<string>());
   const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
-  const [sent, setSent] = useState<string[]>([]);
-  const [archived, setArchived] = useState<string[]>([]);
+  const [query, search] = useState("");
+  const [peers, setPeers] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState("");
+  const [legacy, setLegacy] = useState<string[]>([]);
+  const [placement, setPlacement] = useState<string | null>(null);
+  const { history, error } = useActivity();
+  const tasks = useTasks();
+  const [reopened, setReopened] = useState<Record<string, ReceivedFile[]>>({});
+  const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
+  const report = (e: unknown) => setFailure(errorMessage(e));
+  const reply = (peer?: string) => peer && peers[peer] ?
+    <Button title="Reply" onPress={() => router.push({ pathname: "/send", params: { contact: peer } })} /> : null;
+  const archive = (id: string, archived: boolean) =>
+    <Button title={archived ? "Move to Inbox" : "Archive delivery"} onPress={() => {
+      void archiveDelivery(id, !archived).catch(report);
+    }} />;
+  useEffect(() => {
+    void Promise.all([listContacts(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")]).then(([contacts, last, ids]) => {
+      setPeers(Object.fromEntries(contacts.filter(c => !c.blocked).map(c => [c.id, c.displayName])));
+      setPlacement(last ?? null);
+      setLegacy(ids ?? []);
+    }).catch(report);
+  }, []);
   useOnUnmount(() => {
     // Only unfinished receives are discarded; completed ones are already stored.
     for (const [id, sink] of sinks) if (!completed.current.has(id)) void sink.discard();
@@ -80,7 +103,8 @@ export default function Inbox() {
   }, [inbox.arrivals, inbox.items]);
 
   const open = (item: MailboxItem) => {
-    if (!s.keys) return;
+    if (!s.keys || sinks.has(item.transfer_id)) return;
+    if (item.expires_at * 1000 <= Date.now()) { setFailure("This delivery expired. Ask for a new copy."); return; }
     const sink = new ReceiveSink(s.keys.agreement, names[item.sender_fp]);
     sinks.set(item.transfer_id, sink);
     let manifest: Manifest | null = null;
@@ -97,11 +121,10 @@ export default function Inbox() {
       .then((m) => {
         completed.current.add(item.transfer_id);
         setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: m, done: 1, total: 1, files: [...sink.files] } }));
-        void kvGet<string[]>("signal-inbox-archive").then(async (cur) => {
-          await kvSet("signal-inbox-archive", [...new Set([...(cur ?? []), item.transfer_id])]);
-        });
+        void recordReceived(item.transfer_id, item.sender_fp, false, sink.files.map(file => file.id)).catch(report);
       })
       .catch((e: unknown) => {
+        sinks.delete(item.transfer_id);
         void sink.discard();
         setOpened((o) => ({ ...o, [item.transfer_id]: { manifest, done: 0, total: 0, error: errorMessage(e) } }));
       });
@@ -111,21 +134,39 @@ export default function Inbox() {
   return (
     <Screen>
       <Title eyebrow="Inbox">Files sent to you</Title>
+      <Field label="Search Inbox" value={query} onChangeText={search} />
       <Row>
-        <Button small title="Inbox" onPress={() => setFolder("inbox")} />
-        <Button small title="Sent" onPress={() => {
-          setFolder("sent");
-          void Promise.all([listInvitations(), lastPlacementId()]).then(([invites, placement]) => {
-            setSent([...invites.map((i) => `Invitation ${i.record.toAddress ?? i.id}`), ...(placement ? [`Placed ciphertext ${placement}`] : [])]);
-          });
-        }} />
-        <Button small title="Archive" onPress={() => {
-          setFolder("archive");
-          void kvGet<string[]>("signal-inbox-archive").then((v) => setArchived(v ?? []));
-        }} />
+        {(["inbox", "sent", "archive"] as const).map(tab =>
+          <Button small key={tab} title={tab[0]!.toUpperCase() + tab.slice(1)} tone={folder === tab ? "primary" : "default"} onPress={() => setFolder(tab)} />)}
       </Row>
-      {folder === "sent" ? (sent.length ? sent.map((item) => <P key={item}>{item}</P>) : <P>No invitations or placements from this phone yet.</P>) : null}
-      {folder === "archive" ? (archived.length ? archived.map((item) => <P key={item}>{item}</P>) : <P>Opened deliveries appear here.</P>) : null}
+      {error || failure || (s.active && tasks.error) ? <Notice tone="danger">{error || failure || tasks.error}</Notice> : null}
+      {folder === "sent" && placement && <P>Last ciphertext placement · {placement}</P>}
+      {folder === "archive" && legacy.filter(id => !history.some(r => r.id === id) && matches(id)).map(id =>
+        <P key={id}>Earlier delivery · {id}</P>)}
+      {folder === "inbox" && tasks.items.filter(task => matches(task.title + task.detail)).map(task =>
+        <Card key={task.id}><P>{task.detail}</P><Button title={task.title} onPress={() => router.push(task.url as never)} /></Card>)}
+      {history.filter(entry => folder === (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox"))
+        .filter(entry => matches([entry.id, entry.status, peers[entry.peer ?? ""]].join(" ")))
+        .filter(entry => folder !== "inbox" || (!opened[entry.id] && !inbox.live.some(l => l.id === entry.id)))
+        .sort((a,b) => Number(b.id === selected) - Number(a.id === selected))
+        .map(entry => <Card key={entry.id}>
+          <B>{entry.peer ? peers[entry.peer] ?? "Former contact" : "One-time transfer"}</B>
+          <P>{entry.status} · {new Date(entry.at).toLocaleString()}</P>
+          {entry.direction === "received" && <>
+            {reopened[entry.id] ? <ReceivedFiles files={reopened[entry.id]!}/> :
+              <Button title="Open local copy" onPress={() => {
+                void listReceived().then(async list => {
+                  const files = list.filter(f => entry.files?.includes(f.id));
+                  if (!files.length) throw new Error("No local copy. Check Received files or ask the sender to share again.");
+                  await recordReceived(entry.id, entry.peer);
+                  setReopened(current => ({ ...current, [entry.id]: files }));
+                }).catch(report);
+              }} />}
+            {reply(entry.peer)}
+            {archive(entry.id, !!entry.archived)}
+          </>}
+        </Card>)}
+      {folder === "inbox" && !history.length && !inbox.items.length && !tasks.items.length && !inbox.live.length && !inbox.loading && <P>No deliveries yet.</P>}
       {folder !== "inbox" ? null : <>
       <DirectReceive autoStart={listen === "1"} />
       {inbox.error && !/fetch|network|Failed to fetch/i.test(inbox.error) ? <Notice tone="danger">{`Could not load saved deliveries: ${inbox.error}`}</Notice> : null}
@@ -134,7 +175,7 @@ export default function Inbox() {
         {s.presence?.status === "open" ? <Button small title={inbox.loading ? "Refreshing…" : "Refresh"} onPress={() => void refreshInbox()} disabled={inbox.loading} /> : null}
       </Row>
 
-      {inbox.live.map((l) => (
+      {inbox.live.filter(l => matches(l.senderLabel) && !history.some(r => r.id === l.id && r.archived)).map((l) => (
         <Card key={l.id}>
           <Row between>
             <B>{`Direct from ${l.senderLabel}`}</B>
@@ -143,11 +184,16 @@ export default function Inbox() {
           {l.status === "failed" ? <Notice tone="danger">{`The direct connection ended: ${l.error}. If the sender's app switched to stored delivery, the files appear below.`}</Notice> : null}
           {l.status === "connecting" || l.status === "receiving" ? <Progress fraction={l.totalBytes ? l.bytesDone / l.totalBytes : 0} label={l.status === "connecting" ? "Connecting" : "Receiving directly"} /> : null}
           {l.status === "done" && inbox.liveFiles[l.id] ? <ReceivedFiles files={inbox.liveFiles[l.id]!} /> : null}
+          {l.status === "done" && <>
+            {reply(l.fromFp)}{archive(l.id, false)}
+            <Button title="Mark read" onPress={() => void recordReceived(l.id, l.fromFp).catch(report)} />
+          </>}
           {l.status === "done" || l.status === "failed" ? <Button small tone="ghost" title="Dismiss" onPress={() => dismissLive(l.id)} /> : null}
         </Card>
       ))}
 
-      {inbox.items.map((item) => {
+      {inbox.items.filter(i => matches(names[i.sender_fp] ?? "") && !history.some(r => r.direction === "received" && r.id === i.transfer_id))
+        .sort((a,b) => Number(b.transfer_id === selected) - Number(a.transfer_id === selected)).map((item) => {
         const o = opened[item.transfer_id];
         return (
           <Card key={item.transfer_id}>
@@ -158,13 +204,13 @@ export default function Inbox() {
             {!o && !inbox.arrivals.some((a) => a.id === item.transfer_id) ? <Button title="Open" tone="primary" onPress={() => open(item)} testID="open-inbox-item" /> : null}
             {!o && inbox.arrivals.some((a) => a.id === item.transfer_id) ? <Progress fraction={0} label="Opening" /> : null}
             {o && !o.files && !o.error ? <Progress fraction={o.total ? o.done / o.total : 0} label={o.manifest ? `${o.manifest.files.length} files · ${formatBytes(o.total)}` : "Verifying sender and unwrapping"} /> : null}
-            {o?.error ? <Notice tone="danger">{o.error}</Notice> : null}
+            {o?.error ? <><Notice tone="danger">{o.error}</Notice><Button title="Retry" onPress={() => open(item)} /></> : null}
           </Card>
         );
       })}
 
       {Object.entries(opened)
-        .filter(([id, o]) => o.files && !inbox.items.some((i) => i.transfer_id === id))
+        .filter(([id, o]) => o.files && !inbox.items.some((i) => i.transfer_id === id) && !history.some(r => r.id === id && r.archived) && matches(o.files.map(f => f.path).join(" ")))
         .map(([id, o]) => (
           <Card key={id}>
             <Row between>
@@ -172,6 +218,8 @@ export default function Inbox() {
               <Badge tone="ok">verified</Badge>
             </Row>
             <ReceivedFiles files={o.files!} />
+            {reply(history.find(r => r.id === id && r.direction === "received")?.peer)}
+            {history.some(r => r.id === id && r.direction === "received") && archive(id, false)}
           </Card>
         ))}
 

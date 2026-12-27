@@ -16,10 +16,12 @@ import {
   recoverWithPaperKey,
   revokeDevice,
   verifyChain,
+  toB64url,
   type ChainState,
   type NewDeviceOffer,
   type ParsedCode,
 } from "@sealed/core";
+import { verifyOperation } from "./verify-operation";
 import { session } from "./session";
 
 function requireKeys() {
@@ -82,6 +84,7 @@ export function approveScannedDevice(code: Extract<ParsedCode, { kind: "add-devi
   return session.withChainLock(async () => {
     const keys = requireKeys();
     const chain = await session.refreshOwnChain();
+    await verifyOperation("add-device:" + toB64url(compress(code.signingPublicKey)) + ":" + toB64url(compress(code.agreementPublicKey)));
     await approveNewDevice(session.getSnapshot().client, chain, keys.signing, code);
     return session.refreshOwnChain();
   });
@@ -92,6 +95,7 @@ export function revokeOwnDevice(target: Uint8Array, reason: string): Promise<Cha
     const keys = requireKeys();
     if (ctEqual(compress(target), compress(keys.signing.publicKey))) throw new Error("Use another device or your paper key to revoke this browser.");
     const chain = await session.refreshOwnChain();
+    await verifyOperation("revoke-device:" + toB64url(compress(target)));
     await revokeDevice(session.getSnapshot().client, chain, keys.signing, target, reason);
     return session.refreshOwnChain();
   });

@@ -268,14 +268,18 @@ test("reduced motion: the stream waits behind a flashing-content confirmation", 
 });
 
 test("add a device: new browser shows its code, existing device approves via the camera scanner, new browser joins", async () => {
-  // Existing device with an identity (no passkey needed for chain operations).
+  // The existing device must authorize the specific add and revoke operations.
   const existing = await browser.newContext({ baseURL: APP, permissions: ["camera"] });
   const ep = await existing.newPage();
+  const cdp = await existing.newCDPSession(ep);
+  await cdp.send("WebAuthn.enable", { enableUI: false });
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal",
+    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   await ep.goto("/welcome");
   await ep.getByTestId("device-label").fill("Desk computer");
   await ep.getByTestId("create-identity").click();
   await ep.getByTestId("confirm-create").click();
-  await ep.getByRole("button", { name: "Later" }).click();
+  await ep.getByTestId("register-passkey").click();
   await ep.getByRole("button", { name: "Skip for now" }).click();
   await ep.getByTestId("finish-onboarding").click();
 
@@ -303,6 +307,14 @@ test("add a device: new browser shows its code, existing device approves via the
   await np.goto("/devices");
   await expect(np.getByTestId("device-row")).toHaveCount(2);
   await expect(np.getByText("this browser")).toBeVisible();
+  await ep.goto("/devices");
+  const row = ep.getByTestId("device-row").filter({ hasText: "Travel laptop" });
+  await row.getByRole("button", { name: "Revoke" }).click();
+  await row.getByRole("button", { name: "Confirm revocation" }).click();
+  await expect(row).toContainText("Revoked");
+  await np.reload();
+  await expect(np.getByRole("heading", { name: "Device access revoked" })).toBeVisible();
+  await expect(np.getByTestId("device-row")).toHaveCount(0);
   await existing.close();
   await fresh.close();
 });
