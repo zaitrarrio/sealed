@@ -2,9 +2,21 @@
 
 Review base [68672e9](https://github.com/zaitrarrio/sealed/commit/68672e91b957e2a1fbf63009dad9c04e2a7db39f), PR 8. [Design archive](https://github.com/zaitrarrio/sealed/tree/2d927dd/docs/designs/08-signal-implementation) at 2d927dd. The implementation brief governs the interaction differences below. This register describes the code and its intended checks. A test link does not certify a run. See the [verification record](signal-verification.md) for results, visual evidence and remaining risks.
 
-The first implementation merged at [0b5b084](https://github.com/zaitrarrio/sealed/commit/0b5b0846f0c2f75aeb9764798078105609ed3b1b). The [startup fix](https://github.com/zaitrarrio/sealed/commit/3c1416fd9547b1847724ba60b87fff5d3c375238) adds an [optimized browser check](../apps/web/e2e/built-web.mjs). Device routing and protected management describe the subsequent branch. See [rollout order](signal-release.md#upgrade-sequence-and-rollback) before testing with different client versions.
+**Connected preview** · [a2c1e28](https://github.com/zaitrarrio/sealed/commit/a2c1e2896bab0a5837a295f02433d591d4f9c1b3) merged linked-device delivery and protected vault management into `main`. The [web app](https://sealed-preview.gialabs.sh) and [relay](https://sealed-relay-preview.gialabs.sh/v1/health) serve that revision. Preview D1 is through [0007](../services/relay/migrations/0007_signal_devices.sql). See [deployment checks](signal-verification.md#preview-deployment) and [rollout order](signal-release.md#upgrade-sequence-and-rollback) for mixed client versions.
 
-**Browser verification** · All 33 tests in nine files passed in the final local development run. This includes the linked-device, protected retirement and five-profile policy journeys. The [verification record](signal-verification.md#linked-delivery-and-protected-management) reports the optimized build and separate rerun, native export and remaining device checks.
+## Optimized browser results
+
+All **33 tests in nine source files passed** on a2c1e28 in one [optimized Chromium run](signal-verification.md#linked-delivery-and-protected-management) with no skips or retries. The suite used a disposable local relay through 0007. All seven [merge CI jobs](https://github.com/zaitrarrio/sealed/actions/runs/52121170337) also passed.
+
+| Coverage | Passed | Evidence |
+| --- | ---: | --- |
+| Setup, lock, private mode, method selection and pairing | 6/6 | [Workspace](../apps/web/e2e/workspace.e2e.ts), [transfer controls](../apps/web/e2e/transfer-v3.ts), [invitations](../apps/web/e2e/pairing.e2e.ts) |
+| Direct, Inbox, Live, fallback, Room and reply | 13/13 | [Web client](../apps/web/e2e/sealed.e2e.ts), [Send](../apps/web/e2e/send.e2e.ts) |
+| Linked delivery, independent acknowledgments, sender copy and revocation | 1/1 | [Four profiles](../apps/web/e2e/multi-device.e2e.ts) |
+| Personal files, protected removal, retirement, access and policy changes | 4/4 | [Vaults](../apps/web/e2e/vaults.e2e.ts), [five-profile policy change](../apps/web/e2e/vault-policy.e2e.ts) |
+| Optical transfer, simulated camera, reduced motion and device enrollment | 9/9 | [Optical tests](../apps/web/e2e/optical.e2e.ts), [independent decoder](../apps/web/e2e/optical-receiver.ts) |
+
+These counts cover browser tests. [Physical device checks](signal-verification.md#native-and-external-gates) remain open, including OS app links, push, biometric prompts and physical camera capture.
 
 ## How to read the register
 

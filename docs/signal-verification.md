@@ -1,12 +1,24 @@
 # Signal verification record
 
-This local review build has open release gates. See the [control register](signal-parity.md), [commands and rollback](signal-release.md) and [device lab](../apps/mobile/README.md#signal-device-lab).
+The [connected preview](https://sealed-preview.gialabs.sh) runs the merged Signal follow-up. See the [control register](signal-parity.md), [commands and rollback](signal-release.md) and [device lab](../apps/mobile/README.md#signal-device-lab).
+
+## Preview deployment
+
+On 2026-12-27, [a2c1e28](https://github.com/zaitrarrio/sealed/commit/a2c1e2896bab0a5837a295f02433d591d4f9c1b3) merged `feat/signal-followup` into `main`. Both preview Workers serve 100% of their traffic on that revision. The deployment retained all 18 relay bindings and five web bindings. Production was unchanged.
+
+| UTC | Preview change | Verification |
+| --- | --- | --- |
+| 14:16:43 | Applied [0007_signal_devices.sql](../services/relay/migrations/0007_signal_devices.sql) to `sealed-meta-preview` after recording a D1 recovery point. The ledger already included 0005 and 0006. | One entry for 0007. Verified `hybrid_associations`, `claimed_by`, both mailbox device columns, `acknowledged` with default 0 and all four indexes. D1 `quick_check` returned `ok`. Both [local upgrade tests](../tools/signal/migrations.test.mjs) passed. |
+| 14:16:58 | Activated `sealed-relay-preview` version `468f94b0-1dbb-4912-bf6e-fe02987e2ab5`. | Health returned HTTP 200 with the preview origin allowed. Unsigned device roster, invitation feed and vault event reads returned HTTP 401 for a missing device signature. |
+| 14:17:14 | Activated `sealed-workspace-preview` version `90e421bf-c98d-4341-859f-6295a6a515a8`. | [Chromium](../apps/web/e2e/preview-ready.mjs) verified the full commit and preview relay in the scripts and the short revision in Security & devices. Both `/` and `/invite` served the built entry point. The anonymous session was configured, signed out and marked private with caching disabled. |
+
+The Apple association served JSON with the invitation path. Android served an empty list pending the release signing digest. The hosted checks used anonymous reads. Sign-in, transfers and push delivery on the hosted service remain unverified.
 
 ## Linked delivery and protected management
 
 The [first merge](https://github.com/zaitrarrio/sealed/commit/0b5b0846f0c2f75aeb9764798078105609ed3b1b) passed [all seven jobs](https://github.com/zaitrarrio/sealed/actions/runs/52110208819). Opening those optimized preview assets locally exposed a blank page. The session instantiated its relay client before the shared chunk finished loading. [3c1416f](https://github.com/zaitrarrio/sealed/commit/3c1416fd9547b1847724ba60b87fff5d3c375238) defers that construction and adds an [offline Chromium startup gate](../apps/web/e2e/built-web.mjs). The rebuilt app reached onboarding and displayed the expected revision. The preview asset check also matched the full SHA and preview relay in the JavaScript. [Release CI](https://github.com/zaitrarrio/sealed/actions/runs/52112379442) passed all seven jobs on that release revision.
 
-The changes below extend that release on `feat/signal-followup`. Tests use disposable local accounts, browser authenticators and relay databases. They do not exercise hosted sign-in, physical devices, OS message delivery or hardware-backed keys.
+The [merge CI run](https://github.com/zaitrarrio/sealed/actions/runs/52121170337) passed all seven jobs, including Chromium and simulated camera checks. The follow-up tests use disposable local accounts, virtual authenticators and relay databases. Physical devices, OS message delivery and hardware keys require the [device lab](#native-and-external-gates).
 
 | Check | Evidence |
 | --- | --- |
@@ -15,12 +27,12 @@ The changes below extend that release on `feat/signal-followup`. Tests use dispo
 | TypeScript and local suites | All five workspaces typechecked. The Signal, identity and enterprise vault selection passed 59 tests. The complete web and mobile suites passed 97 and 65. JavaScript tools passed 41 tests across migrations, enterprise and preview identity. |
 | Relay and self-host | All 69 relay tests passed. The [self-hosted HTTP smoke test](../services/relay/test-selfhost/direct.e2e.ts) transferred a synthetic 3 MB file on an isolated loopback Worker with all seven migrations. Upgrade tests retain earlier mail, ciphertext and keys and reject hybrid key aliasing. |
 | Web and Expo | The Expo export produced both iOS and Android bundles. Separately built managed verify, hardware and export profiles passed. Two verify manifests compared byte-for-byte. Hardware policy refusal is a software check. |
-| Browser | **All 33 Chromium journeys passed in one development run in 9.6 minutes with three workers and no skips or retries.** That run includes the corrected optical receiver and the new policy test. An earlier single-worker run passed all 32 then-discovered tests in 14.5 minutes. The five-profile test independently passed against optimized assets. The first optimized run passed 31 of 32 in 14.1 minutes. One optical test tried to load the development server’s `/@fs` route, which is absent in production. The [independent receiver](../apps/web/e2e/optical-receiver.ts) now runs from a test-only module. A focused rerun on the same optimized assets verified the original bytes, name and check code. There was no second all-in-one optimized run. |
-| Release boundary | The release preview Workers were staged for 3c1416f. The connected preview still needed migrations 0005 and 0006 before activation. The per-device migration 0007 was exercised locally only. No production deployment, hosted test accounts or real messages were involved. |
+| Optimized browser suite | **33 of 33 passed in 6.8 minutes** on a2c1e28 after preview activation. Three Chromium workers ran all nine source files against a fresh local relay with migrations through 0007. No skips, retries or failures. See the [breakdown by workflow](signal-parity.md#optimized-browser-results). |
+| Earlier browser runs | All 33 development tests passed in 9.6 minutes. The earlier optimized run passed 31 of 32 because the optical send test loaded a development-only `/@fs` path. The [independent receiver](../apps/web/e2e/optical-receiver.ts) now runs from a test-only module. Both the focused rerun and the full optimized suite verified the bytes, filename and check code. |
 
 ### Follow-up commands
 
-Use the prerequisites in the [release guide](signal-release.md). The two Chromium commands now discover 33 tests in nine files and provision separate databases. E2E output and synthetic screenshots were written outside the checkout. The local Worker logged intermittent socket disconnects, including an interrupted identity PUT during the parallel run. The independent reads, acknowledgments and revocation checks passed. No reliability claim is made for unreliable networks. Do not share traces or raw relay logs.
+Use the prerequisites in the [release guide](signal-release.md). The two Chromium commands provision separate databases. E2E output and synthetic screenshots were written outside the checkout. The optimized run logged six local Worker socket disconnects. All browser assertions passed, including independent reads, acknowledgments and revocation. A prior parallel run also logged an interrupted identity PUT. These tests do not establish reliability on unstable networks. Keep traces and raw relay logs private.
 
 ```sh
 pnpm -r --workspace-concurrency=1 typecheck
@@ -31,12 +43,12 @@ pnpm --filter @sealed/relay exec vitest run --maxWorkers=1 --testTimeout=180000
 node --test tools/signal/*.test.mjs tools/enterprise/*.test.mjs deploy/preview/identity.test.mjs
 pnpm --filter @sealed/mobile export --max-workers 1
 pnpm --filter @sealed/web e2e --trace=off --timeout=420000 --workers=3
-pnpm --filter @sealed/web e2e:built --trace=off --timeout=420000
+pnpm --filter @sealed/web e2e:built --trace=off --timeout=420000 --workers=3
 bash deploy/preview/build.sh
 pnpm --filter @sealed/web exec node e2e/built-web.mjs
 ```
 
-The earlier baseline and run notes below document development history. The follow-up table supersedes their limits on device count, policy changes, retirement and browser coverage.
+The earlier baseline and run notes below document development history. The preview deployment and follow-up results above supersede their limits on migration status, device count, policy changes, retirement and browser coverage.
 
 ## Original review baseline
 
@@ -58,11 +70,11 @@ See [browser tests](../apps/web/e2e) and [relay integration](../services/relay/t
 | S06–07 | [Independent profiles](../apps/web/e2e/sealed.e2e.ts) exercise offline mailbox, Live, fallback and history. Compare multiple files, reopen encrypted bytes, save to Personal, archive, search, restore, and reply with a verified byte-for-byte return transfer. [Four profiles](../apps/web/e2e/multi-device.e2e.ts) cover independent acknowledgment, a sender copy, reload, revocation and another delivery. | Simultaneous push and vault reviews on actual devices |
 | S08 | [Vault browser](../apps/web/e2e/vaults.e2e.ts) creates folders, uploads, reloads, searches, previews, compares bytes, sorts, filters, edits a bulk selection and deletes. [Core](../packages/core/test/signal/vault-index.test.ts) exercises interrupted upgrades, concurrency, invalid selections, drafts, rotation, old-quorum enforcement, staged edits and retirement blockers. The protected browser journey uses separate approvals for removal and retirement and checks retained history on both installations. | Imports from real phones, near-quota devices and larger rosters |
 | S09 | Core uses separate devices with a three-of-five policy, owner checks, revocation, retry, single use, denial, withdrawal, stale events and holds. [Five independent browser profiles](../apps/web/e2e/vault-policy.e2e.ts) change a three-of-five policy and vote from Inbox. A separate two-profile workflow uses signed read-only approvals. | Renewal, hold and expiry after backgrounding and restart on phones |
-| S10 | Private Send stays separate on reload. Public and private optical, self-host, preview identity and isolated profiles have separate checks. | Preview traffic activation, physical app links and mixed-version fleet rehearsal |
+| S10 | Private Send stays separate on reload. Public and private optical, self-host, preview identity and isolated profiles have separate checks. See [hosted verification](#preview-deployment) for preview activation. | Physical app links, interactive hosted sign-in and mixed-version fleet rehearsal |
 
 ## Visual evidence
 
-The separate `Signal-followup-review.zip` includes 28 development browser captures of file selection, recipient choice, send review, Personal, deletion, creation and protected file changes. It also includes sanitized test summaries and the list of files changed since 3c1416f. Open `Signal-followup-review/index.html` after extraction.
+The separate `Signal-0007-review.zip` contains the results and 28 selected screenshots from the full optimized run on a2c1e28. Open `Signal-0007-review/index.html` after extraction to compare file selection, recipient choice, send review, Personal, deletion, creation and protected file changes at 320, 393, 820 and 1360 pixels. These are browser viewport sizes. The earlier `Signal-followup-review.zip` covers the development build.
 
 The earlier `Signal-review.zip` contains a local HTML comparison viewer with 48 paired screen sizes, nine additional browser frames and original-size PNGs. Open `Signal-review/index.html` after extraction. The reference uses the offline, script-enabled prototype without its scenario controls. All six scenarios were exercised, including both people, the requester, the custodian and the one-time recipient. The offline walkthrough was rerun with a longer click wait. Thirty reference frames were captured from the prototype and eighteen came from its walkthroughs at matching dimensions.
 
