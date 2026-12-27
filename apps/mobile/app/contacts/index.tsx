@@ -5,7 +5,7 @@ import { color } from "@sealed/tokens";
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, View } from "react-native";
-import { cachedChain, listContacts, removeContact, saveContact, type ContactRecord } from "../../src/lib/contacts-store";
+import { cachedChain, listContacts, removeContact, replaceContact, type ContactRecord } from "../../src/lib/contacts-store";
 import { watchContacts } from "../../src/lib/inbox";
 import { ContactBlocked, refreshContact } from "../../src/lib/paired";
 import { useSession } from "../../src/lib/session";
@@ -91,7 +91,7 @@ export default function Contacts() {
                       title="Dismiss"
                       onPress={() => {
                         const { notice: _n, ...rest } = c;
-                        void saveContact(rest).then(load);
+                        void replaceContact(c, rest).then(() => load());
                       }}
                     />
                   </Row>

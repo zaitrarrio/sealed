@@ -1,7 +1,7 @@
 import { SoftwareAgreementKey, contactFromPeer, createIdentity, fromB64url, randomBytes, toB64url, verifyChain } from "@sealed/core";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it } from "vitest";
-import { cachedChain, getContact, listContacts, recordFromContact, removeContact, saveContact, toContact } from "../src/lib/contacts-store";
+import { cachedChain, getContact, listContacts, recordFromContact, removeContact, replaceContact, saveContact, toContact } from "../src/lib/contacts-store";
 import { defaultDeviceLabel, encodeChainLinks, loadOrCreateDeviceKeys, loadProfile, saveProfile, verifyCachedChain } from "../src/lib/device-store";
 import { closeDb } from "../src/lib/idb";
 import { IdbPrekeyStore } from "../src/lib/prekey-store";
@@ -103,7 +103,12 @@ describe("contacts store", () => {
     expect(toB64url(c.fingerprint)).toBe(ana.id);
     expect(c.pinnedSeq).toBe(0);
     expect(verifyChain(ana.chainLinks.map(fromB64url), c.fingerprint).seq).toBe(0);
+    const blocked = { ...ana, blocked: { at: Date.now(), reason: "changed" } };
+    expect(await replaceContact(ana, blocked)).toBe(true);
+    expect(await replaceContact(ana, ana)).toBe(false);
+    expect((await getContact(ana.id))?.blocked).toEqual(blocked.blocked);
     await removeContact(ana.id);
+    expect(await replaceContact(blocked, ana)).toBe(false);
     expect(await getContact(ana.id)).toBeUndefined();
     expect(await listContacts()).toHaveLength(1);
   });

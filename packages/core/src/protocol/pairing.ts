@@ -95,14 +95,17 @@ export function decodeContacts(b: Uint8Array): Contact[] {
  * Refreshes a contact's chain from the relay. Every new link must extend the pinned history; a fork or a
  * chain that no longer contains the pinned head throws, and the UI must block sending (ADR-0006).
  */
-export async function refreshContactChain(client: RelayClient, contact: Contact, cached?: ChainState): Promise<{ chain: ChainState; changedDevices: boolean }> {
+export async function refreshContactChain(client: RelayClient, contact: Contact, cached?: ChainState): Promise<{ chain: ChainState; links: Uint8Array[]; changedDevices: boolean }> {
   const { links } = await client.getChain(contact.fingerprint);
   const chain = verifyChain(links, contact.fingerprint);
   const pinned = chain.hashes[contact.pinnedSeq];
   if (!pinned || !ctEqual(pinned, contact.pinnedHead)) throw new Error("contact identity forked from the pinned history");
-  if (cached) extendChain(cached, links);
+  if (cached) {
+    if (chain.seq < cached.seq) throw new Error("contact identity is older than the verified history");
+    extendChain(cached, links);
+  }
   const changedDevices = !cached || cached.seq !== chain.seq;
-  return { chain, changedDevices };
+  return { chain, changedDevices, links };
 }
 
 // ------------------------------------------------------------------ adding devices

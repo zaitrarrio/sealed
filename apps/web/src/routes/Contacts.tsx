@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { DirectoryAvatar, Fingerprint } from "../components/directory";
 import { Notice, Spinner, errorMessage } from "../components/ui";
-import { cachedChain, getContact, listContacts, removeContact, saveContact, type ContactRecord } from "../lib/contacts-store";
+import { cachedChain, getContact, listContacts, removeContact, replaceContact, type ContactRecord } from "../lib/contacts-store";
 import { watchContacts } from "../lib/inbox";
 import { ContactBlocked, refreshContact } from "../lib/paired";
 import { useSession } from "../lib/session";
@@ -85,7 +85,7 @@ export function ContactsPage() {
         const latest = await getContact(c.id);
         if (latest && latest.notice === c.notice) {
           const { notice: _n, ...rest } = latest;
-          await saveContact(rest);
+          await replaceContact(latest, rest);
         }
       }
       setContacts(await listContacts());

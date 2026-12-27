@@ -167,8 +167,8 @@ export class EncryptedStorage {
     return next;
   }
 
-  compareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
-    return this.mutate("kv", table => {
+  compareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T, store: StoreName = "kv"): Promise<boolean> {
+    return this.mutate(store, table => {
       if (!accepts(table[key] as T | undefined)) return false;
       table[key] = next;
       return true;
@@ -251,6 +251,10 @@ export function clearStore(store: StoreName): Promise<void> {
   return storage().clear(store);
 }
 
+
+export function compareAndSet<T>(store: StoreName, key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
+  return storage().compareAndSet(key, accepts, next, store);
+}
 
 export function kvCompareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
   return storage().compareAndSet(key, accepts, next);

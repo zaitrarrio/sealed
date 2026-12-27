@@ -103,20 +103,25 @@ export async function clearStore(store: StoreName): Promise<void> {
 
 /** Read, compare and publish under one IDB write lock, including across tabs. */
 export async function kvCompareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
+  return compareAndSet("kv", key, accepts, next);
+}
+
+export async function compareAndSet<T>(table: StoreName, key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
   const db = await openDb();
   return new Promise<boolean>((resolve, reject) => {
-    const t = db.transaction("kv", "readwrite");
-    const store = t.objectStore("kv");
+    const t = db.transaction(table, "readwrite");
+    const store = t.objectStore(table);
     const read = store.get(key);
     let changed = false;
     read.onsuccess = () => {
       try {
         if (!accepts(read.result as T | undefined)) return;
-        store.put(next, key);
+        if (table === "kv") store.put(next, key);
+        else store.put(next);
         changed = true;
       } catch (e) { t.abort(); reject(e); }
     };
     t.oncomplete = () => resolve(changed);
-    t.onabort = () => reject(t.error ?? new Error("Vault update aborted"));
+    t.onabort = () => reject(t.error ?? new Error("Local update aborted"));
   });
 }

@@ -7,7 +7,6 @@ import { requireStandardClient } from "./managed";
 import {
   ChainError,
   activeDevices,
-  extendChain,
   fromB64url,
   receivePaired,
   receiveHybridPaired,
@@ -19,7 +18,7 @@ import {
   type MailboxItem,
   type Manifest,
 } from "@sealed/core";
-import { cachedChain, getContact, saveContact, toContact, type ContactRecord } from "./contacts-store";
+import { cachedChain, getContact, replaceContact, toContact, type ContactRecord } from "./contacts-store";
 import { LiveStall, LiveUnconfirmed, sendLive } from "./live";
 import type { ReceiveSink } from "./received";
 import { session } from "./session";
@@ -40,20 +39,18 @@ export async function refreshContact(record: ContactRecord): Promise<{ record: C
   const { client } = session.getSnapshot();
   const cached = cachedChain(record) ?? undefined;
   let chain: ChainState;
+  let links: Uint8Array[];
   try {
-    ({ chain } = await refreshContactChain(client, toContact(record), cached));
+    ({ chain, links } = await refreshContactChain(client, toContact(record), cached));
   } catch (e) {
     if (e instanceof ChainError || (e instanceof Error && /fork|pinned/i.test(e.message))) {
       const reason = `${record.displayName}'s identity no longer matches what you verified in person. Sending is blocked until you pair again.`;
       const blocked: ContactRecord = { ...record, blocked: { reason, at: Date.now() } };
-      await saveContact(blocked);
+      await replaceContact(record, blocked);
       throw new ContactBlocked(reason);
     }
     throw e;
   }
-  const { links } = await client.getChain(chain.fingerprint);
-  // Re-check the fetched links against the chain we verified (the relay could answer differently twice).
-  if (cached) extendChain(cached, links);
   const before = cached ? activeDevices(cached).map((d) => d.label) : [];
   const after = activeDevices(chain).map((d) => d.label);
   const added = after.filter((l) => !before.includes(l));
@@ -62,7 +59,7 @@ export async function refreshContact(record: ContactRecord): Promise<{ record: C
     chainLinks: links.map(toB64url),
     ...(cached && added.length > 0 ? { notice: `${record.displayName} added ${added.length === 1 ? "a new device" : "new devices"}: ${added.join(", ")}` } : {}),
   };
-  await saveContact(next);
+  if (!await replaceContact(record, next)) throw new ContactBlocked("Contact changed during refresh. Check their identity and try again.");
   return { record: next, chain };
 }
 
