@@ -3,11 +3,12 @@
  * The relay still never holds a content key.
  */
 import {
+  VaultEvent, VAULT_EVENT_LIMIT,
   ASSISTED_CONTROL_MAX_BYTES,
-  CreateInvitationRequest,
+  ApproveRequest,
+  decodeHybridWrap,
   CreatePlacementRequest,
   HybridDeliverRequest,
-  InvitationActionRequest,
   RegisterDirectoryRequest,
   SignalLimits,
   SignalPaths,
@@ -15,13 +16,11 @@ import {
   packPlacedObjects,
   encodePlacement,
   fromB64url,
-  invitationSecretMatches,
   normalizeAddress,
   recoverPlacement,
   sha256,
   toB64url,
   verifyInvitation,
-  type InvitationRecord,
   type PlacementManifest,
   HARDWARE_PROTECTIONS,
   approvalAction,
@@ -32,13 +31,14 @@ import {
   missingShards,
   recoverPlacement as recoverPlacementCore,
 } from "@sealed/core";
+import { mountInvitations } from "./invitations";
 import type { Hono } from "hono";
 import { deviceAuth, hasDeviceSignature, jsonBody, rawBody, requireBearer, transferIdFromClaimToken, type AppContext, type AppEnv } from "./auth";
 import type { Env } from "./env";
 import { Errors, HttpError, unwrap } from "./http";
-import { FINGERPRINT_BYTES, TRANSFER_ID_BYTES, isB64Id, nowSeconds } from "./util";
+import { hashSecret, FINGERPRINT_BYTES, TRANSFER_ID_BYTES, isB64Id, nowSeconds } from "./util";
 import { relyingParty, verifyAssertion } from "./webauthn";
-import type { UvEvidence } from "@sealed/core";
+import { validatePublic, type PublicDevice } from "@sealed/core/enterprise/crypto";
 
 const OK = { ok: true } as const;
 
@@ -82,13 +82,26 @@ function identityStub(env: Env, fp: string) {
   return env.IDENTITY.getByName(fp);
 }
 
+function readPublicDevice(value: unknown): PublicDevice {
+  try {
+    const device = value as PublicDevice;
+    validatePublic(device);
+    return device;
+  } catch { throw Errors.badRequest("malformed hybrid device"); }
+}
+
 async function placementReadAuth(c: AppContext, id: string): Promise<void> {
   if (hasDeviceSignature(c)) {
-    await deviceAuth(c);
+    const auth = await deviceAuth(c);
+    const placement = await c.env.DB.prepare("SELECT owner_fp FROM placements WHERE transfer_id = ?").bind(id).first<{owner_fp: string}>();
+    if (auth.fp !== placement?.owner_fp) {
+      unwrap(await transferStub(c.env, id).authorizeDownload({ kind: "device", fp: auth.fp, device: auth.deviceId }, "manifest", 0));
+    }
     return;
   }
   const token = requireBearer(c);
   if (transferIdFromClaimToken(token) !== id) throw Errors.unauthorized("claim token is for a different transfer");
+  unwrap(await transferStub(c.env, id).authorizeDownload({ kind: "claim", tokenHash: hashSecret(token) }, "manifest", 0));
 }
 
 export function mountSignal(app: Hono<AppEnv>): void {
@@ -96,11 +109,12 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const auth = await deviceAuth(c);
     const body = jsonParse(RegisterDirectoryRequest, await jsonBody(c));
     const address = normalizeAddress(body.address);
-    await c.env.DB.prepare(
-      "INSERT INTO directory (address, fp, discoverable, hybrid_device, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO UPDATE SET fp = excluded.fp, discoverable = excluded.discoverable, hybrid_device = excluded.hybrid_device, updated_at = excluded.updated_at",
+    const written = await c.env.DB.prepare(
+      "INSERT INTO directory (address, fp, discoverable, hybrid_device, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO UPDATE SET fp = excluded.fp, discoverable = excluded.discoverable, hybrid_device = excluded.hybrid_device, updated_at = excluded.updated_at WHERE directory.fp = excluded.fp",
     )
       .bind(address, auth.fp, body.discoverable ? 1 : 0, JSON.stringify(body.hybrid_device), nowSeconds())
       .run();
+    if (!written.meta.changes) throw Errors.conflict("That address is taken.");
     return c.json({ address, discoverable: body.discoverable });
   });
 
@@ -116,79 +130,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
     return c.json({ address: row.address, fingerprint: row.fp, hybrid_device: JSON.parse(row.hybrid_device) });
   });
 
-  app.post(SignalPaths.invitations(), async (c) => {
-    const auth = await deviceAuth(c);
-    const body = jsonParse(CreateInvitationRequest, await jsonBody(c));
-    const record = body.record as InvitationRecord;
-    if (!record || record.from === undefined) throw Errors.badRequest("invitation record required");
-    try {
-      verifyInvitation(record, record.fromDevice);
-    } catch (e) {
-      throw Errors.badRequest(e instanceof Error ? e.message : "invitation signature");
-    }
-    const now = Date.now();
-    if (record.expiresAt <= now) throw Errors.badRequest("invitation already expired");
-    let toFp: string | null = null;
-    if (record.toAddress) {
-      const dest = await c.env.DB.prepare("SELECT fp, discoverable FROM directory WHERE address = ?")
-        .bind(record.toAddress)
-        .first<{ fp: string; discoverable: number }>();
-      if (dest?.discoverable) toFp = dest.fp;
-    }
-    await c.env.DB.prepare(
-      "INSERT INTO invitations (id, from_fp, to_address, to_fp, secret_hash, record, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
-    )
-      .bind(record.id, auth.fp, record.toAddress, toFp, record.linkSecretHash, JSON.stringify(record), Math.floor(record.createdAt / 1000), Math.floor(record.expiresAt / 1000))
-      .run();
-    return c.json({ id: record.id, expires_at: record.expiresAt }, 201);
-  });
-
-  app.get(SignalPaths.invitationInbox(), async (c) => {
-    const auth = await deviceAuth(c);
-    const now = nowSeconds();
-    const rows = await c.env.DB.prepare(
-      "SELECT record FROM invitations WHERE (to_fp = ? OR from_fp = ?) AND state = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 50",
-    )
-      .bind(auth.fp, auth.fp, now)
-      .all<{ record: string }>();
-    c.header("cache-control", "no-store");
-    return c.json({ invitations: rows.results.map((r) => JSON.parse(r.record)) });
-  });
-
-  app.get(SignalPaths.invitation(":id"), async (c) => {
-    const id = c.req.param("id") ?? "";
-    const row = await c.env.DB.prepare("SELECT record, expires_at, state FROM invitations WHERE id = ?")
-      .bind(id)
-      .first<{ record: string; expires_at: number; state: string }>();
-    if (!row) throw Errors.notFound();
-    if (row.expires_at <= nowSeconds() && row.state === "pending") {
-      await c.env.DB.prepare("UPDATE invitations SET state = 'expired' WHERE id = ?").bind(id).run();
-      throw new HttpError(410, "expired", "invitation expired");
-    }
-    c.header("cache-control", "no-store");
-    return c.json({ record: JSON.parse(row.record), state: row.state });
-  });
-
-  app.post(SignalPaths.invitation(":id"), async (c) => {
-    const id = c.req.param("id") ?? "";
-    const body = jsonParse(InvitationActionRequest, await jsonBody(c));
-    const row = await c.env.DB.prepare("SELECT record, secret_hash, state, from_fp, to_fp, expires_at FROM invitations WHERE id = ?")
-      .bind(id)
-      .first<{ record: string; secret_hash: string; state: string; from_fp: string; to_fp: string | null; expires_at: number }>();
-    if (!row) throw Errors.notFound();
-    if (row.expires_at <= nowSeconds()) throw new HttpError(410, "expired", "invitation expired");
-    const record = JSON.parse(row.record) as InvitationRecord;
-    if (body.action === "cancel") {
-      const auth = await deviceAuth(c);
-      if (auth.fp !== row.from_fp) throw Errors.forbidden();
-      record.state = "cancelled";
-    } else {
-      if (!body.secret || !invitationSecretMatches(record, body.secret)) throw Errors.forbidden("invitation secret mismatch");
-      record.state = body.action === "accept" ? "accepted" : "declined";
-    }
-    await c.env.DB.prepare("UPDATE invitations SET state = ?, record = ? WHERE id = ?").bind(record.state, JSON.stringify(record), id).run();
-    return c.json({ record });
-  });
+  mountInvitations(app);
 
   app.post(SignalPaths.hybridPrekeys(":fp"), async (c) => {
     const fp = c.req.param("fp") ?? "";
@@ -203,7 +145,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
       const expires = (prekey as { expires?: number }).expires;
       if (!id || !expires) throw Errors.badRequest("malformed hybrid prekey");
       await c.env.DB.prepare(
-        "INSERT OR REPLACE INTO hybrid_prekeys (fp, device, prekey_id, bundle, expires_at, claimed) VALUES (?, ?, ?, ?, ?, 0)",
+        "INSERT OR IGNORE INTO hybrid_prekeys (fp, device, prekey_id, bundle, expires_at, claimed) VALUES (?, ?, ?, ?, ?, 0)",
       )
         .bind(fp, body.device, id, encoded, Math.floor(expires / 1000))
         .run();
@@ -215,14 +157,11 @@ export function mountSignal(app: Hono<AppEnv>): void {
     await deviceAuth(c);
     const fp = c.req.param("fp") ?? "";
     const row = await c.env.DB.prepare(
-      "SELECT device, prekey_id, bundle FROM hybrid_prekeys WHERE fp = ? AND claimed = 0 AND expires_at > ? LIMIT 1",
+      "UPDATE hybrid_prekeys SET claimed = 1 WHERE rowid = (SELECT rowid FROM hybrid_prekeys WHERE fp = ? AND claimed = 0 AND expires_at > ? LIMIT 1) RETURNING device, prekey_id, bundle",
     )
       .bind(fp, nowSeconds())
       .first<{ device: string; prekey_id: string; bundle: string }>();
     if (!row) throw Errors.notFound("no hybrid prekeys");
-    await c.env.DB.prepare("UPDATE hybrid_prekeys SET claimed = 1 WHERE fp = ? AND device = ? AND prekey_id = ?")
-      .bind(fp, row.device, row.prekey_id)
-      .run();
     return c.json({ device: row.device, prekey: JSON.parse(row.bundle) });
   });
 
@@ -277,6 +216,43 @@ export function mountSignal(app: Hono<AppEnv>): void {
     return c.json(OK);
   });
 
+  app.post(SignalPaths.vaultRecipient(":fp"), async (c) => {
+    const auth = await deviceAuth(c, { maxBody: VAULT_EVENT_LIMIT + 16384 });
+    const fp = c.req.param("fp") ?? "";
+    if (!isB64Id(fp, FINGERPRINT_BYTES)) throw Errors.notFound();
+    const message = jsonParse(VaultEvent, await jsonBody(c));
+    const now = Date.now();
+    if (message.expiresAt <= now || message.expiresAt > now + 31 * 60_000) throw Errors.badRequest("Invalid event expiry");
+    const peer = identityStub(c.env, fp);
+    if (!(await peer.activeDeviceIds())?.length) throw Errors.notFound();
+    const packet = JSON.stringify(message.packet);
+    const result = await c.env.DB.prepare(
+      "INSERT OR IGNORE INTO signal_vault_events (sender, device, recipient, id, packet, expires) " +
+      "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM signal_vault_events WHERE sender = ? AND expires > ?) < 128"
+    ).bind(auth.fp, auth.deviceId, fp, message.id, packet, message.expiresAt, auth.fp, now).run();
+    if (!result.meta.changes) {
+      const previous = await c.env.DB.prepare("SELECT recipient, packet, expires FROM signal_vault_events WHERE sender = ? AND id = ?")
+        .bind(auth.fp, message.id).first<{ recipient: string; packet: string; expires: number }>();
+      if (!previous) throw Errors.rateLimited(60);
+      if (previous.recipient !== fp || previous.packet !== packet || previous.expires !== message.expiresAt) throw Errors.conflict();
+    }
+    await peer.nudgeMailbox(message.id);
+    return c.json(OK);
+  });
+
+  app.get(SignalPaths.vaultEvents(), async (c) => {
+    const auth = await deviceAuth(c);
+    const after = Number(c.req.query("after") ?? 0);
+    if (!Number.isSafeInteger(after) || after < 0) throw Errors.badRequest("Invalid event cursor");
+    const { results } = await c.env.DB.prepare(
+      "SELECT e.seq, e.sender, e.device, e.id, e.packet, e.expires FROM signal_vault_events e " +
+      "JOIN devices d ON d.fp = e.sender AND d.dsk_id = e.device AND d.status = 'active' " +
+      "WHERE e.recipient = ? AND e.expires > ? AND e.seq > ? ORDER BY e.seq LIMIT 8"
+    ).bind(auth.fp, Date.now(), after).all<{ seq: number; sender: string; device: string; id: string; packet: string; expires: number }>();
+    c.header("cache-control", "no-store");
+    return c.json({ events: results.map(({ packet, expires, ...row }) => ({ ...row, expiresAt: expires, packet: JSON.parse(packet) })) });
+  });
+
   app.post(SignalPaths.placements(), async (c) => {
     const auth = await deviceAuth(c);
     const body = jsonParse(CreatePlacementRequest, await jsonBody(c));
@@ -324,8 +300,8 @@ export function mountSignal(app: Hono<AppEnv>): void {
   });
 
   app.get(SignalPaths.shard(":id", ":slot" as unknown as number), async (c) => {
-    await deviceAuth(c);
     const id = c.req.param("id") ?? "";
+    await placementReadAuth(c, id);
     const slot = Number(c.req.param("slot"));
     const placement = await c.env.DB.prepare("SELECT access_expires, hold, manifest FROM placements WHERE transfer_id = ?")
       .bind(id)
@@ -380,7 +356,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const auth = await deviceAuth(c);
     if (auth.fp !== fp) throw Errors.forbidden();
     const body = (await jsonBody(c)) as { hybrid_device?: unknown };
-    if (!body.hybrid_device) throw Errors.badRequest("hybrid device required");
+    readPublicDevice(body.hybrid_device);
     await c.env.DB.prepare(
       "INSERT INTO hybrid_devices (fp, hybrid_device, updated_at) VALUES (?, ?, ?) ON CONFLICT(fp) DO UPDATE SET hybrid_device = excluded.hybrid_device, updated_at = excluded.updated_at",
     )
@@ -400,10 +376,10 @@ export function mountSignal(app: Hono<AppEnv>): void {
   app.put(SignalPaths.senderHybrid(":id"), async (c) => {
     const id = c.req.param("id") ?? "";
     const token = requireBearer(c);
-    void token;
+    unwrap(await transferStub(c.env, id).authorizeUpload(token));
     const body = (await jsonBody(c)) as { hybrid_device?: unknown };
-    if (!body.hybrid_device) throw Errors.badRequest("hybrid device required");
-    await c.env.DB.prepare("INSERT OR REPLACE INTO transfer_hybrid (transfer_id, hybrid_device) VALUES (?, ?)").bind(id, JSON.stringify(body.hybrid_device)).run();
+    readPublicDevice(body.hybrid_device);
+    await c.env.DB.prepare("INSERT OR IGNORE INTO transfer_hybrid (transfer_id, hybrid_device) VALUES (?, ?)").bind(id, JSON.stringify(body.hybrid_device)).run();
     return c.json(OK);
   });
 
@@ -419,20 +395,24 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const cid = c.req.param("cid") ?? "";
     const token = requireBearer(c);
     if (transferIdFromClaimToken(token) !== id) throw Errors.unauthorized("claim token is for a different transfer");
+    const state = unwrap(await transferStub(c.env, id).claimStatus(cid, hashSecret(token), 0));
+    if (state.status !== "pending") throw Errors.conflict("claim is no longer pending");
     const body = (await jsonBody(c)) as { hybrid_device?: unknown };
-    if (!body.hybrid_device) throw Errors.badRequest("hybrid device required");
-    await c.env.DB.prepare(
-      "INSERT INTO claim_hybrid (transfer_id, claim_id, hybrid_device, wrap) VALUES (?, ?, ?, NULL) ON CONFLICT(transfer_id, claim_id) DO UPDATE SET hybrid_device = excluded.hybrid_device",
+    readPublicDevice(body.hybrid_device);
+    const bound = await c.env.DB.prepare(
+      "INSERT INTO claim_hybrid (transfer_id, claim_id, hybrid_device, wrap) VALUES (?, ?, ?, NULL) ON CONFLICT(transfer_id, claim_id) DO UPDATE SET hybrid_device = excluded.hybrid_device WHERE claim_hybrid.hybrid_device = excluded.hybrid_device",
     )
       .bind(id, cid, JSON.stringify(body.hybrid_device))
       .run();
+    if (!bound.meta.changes) throw Errors.conflict("claim already bound to a different device");
     return c.json(OK);
   });
 
   app.get(SignalPaths.claimHybrid(":id", ":cid"), async (c) => {
-    await deviceAuth(c);
+    const auth = await deviceAuth(c);
     const id = c.req.param("id") ?? "";
     const cid = c.req.param("cid") ?? "";
+    unwrap(await transferStub(c.env, id).status(auth.fp));
     const row = await c.env.DB.prepare("SELECT hybrid_device FROM claim_hybrid WHERE transfer_id = ? AND claim_id = ?")
       .bind(id, cid)
       .first<{ hybrid_device: string }>();
@@ -444,7 +424,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const id = c.req.param("id") ?? "";
     const cid = c.req.param("cid") ?? "";
     const auth = await deviceAuth(c);
-    const body = (await jsonBody(c)) as { wrap?: string; uv?: UvEvidence };
+    const body = jsonParse(ApproveRequest, await jsonBody(c));
     if (!body.wrap || !body.uv) throw Errors.badRequest("wrap and uv required");
     let wrap: Uint8Array;
     try {
@@ -454,13 +434,21 @@ export function mountSignal(app: Hono<AppEnv>): void {
     }
     if (wrap.length <= 1024) throw Errors.badRequest("classical wraps cannot carry a hybrid transfer");
     if (wrap.length > SignalLimits.maxHybridWrapBytes) throw Errors.tooLarge("hybrid wrap too large");
+    const mode = unwrap(await transferStub(c.env, id).status(auth.fp)).mode;
+    const claim = await c.env.DB.prepare("SELECT hybrid_device FROM claim_hybrid WHERE transfer_id = ? AND claim_id = ?")
+      .bind(id, cid).first<{ hybrid_device: string }>();
+    if (!claim) throw Errors.notFound("incompatible-recipient");
+    const device = readPublicDevice(JSON.parse(claim.hybrid_device));
+    let parsed;
+    try { parsed = decodeHybridWrap(wrap); }
+    catch { throw Errors.badRequest("invalid hybrid wrap"); }
+    if (parsed.transferId !== id || parsed.mode !== mode || parsed.recipient !== device.id) throw Errors.badRequest("wrap does not match claim");
     if (body.uv.kind === "device") {
       if (!HARDWARE_PROTECTIONS.includes(auth.protection)) throw Errors.forbidden("device user verification requires a hardware-protected key; use a passkey");
     } else {
       await verifyAssertion(c.env, relyingParty(c.env, c.req.url), auth.fp, approvalAction(id, cid, wrap), body.uv);
     }
-    unwrap(await transferStub(c.env, id).approve(auth.fp, cid, toB64url(utf8(HYBRID_WRAP_MARKER))));
-    await c.env.DB.prepare("UPDATE claim_hybrid SET wrap = ? WHERE transfer_id = ? AND claim_id = ?").bind(body.wrap, id, cid).run();
+    unwrap(await transferStub(c.env, id).approve(auth.fp, cid, body.wrap, true));
     return c.json(OK);
   });
 
@@ -469,6 +457,13 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const cid = c.req.param("cid") ?? "";
     const token = requireBearer(c);
     if (transferIdFromClaimToken(token) !== id) throw Errors.unauthorized("claim token is for a different transfer");
+    const { wrap } = unwrap(await transferStub(c.env, id).getWrap(cid, hashSecret(token), true));
+    c.header("cache-control", "no-store");
+    if (wrap !== toB64url(utf8(HYBRID_WRAP_MARKER))) {
+      if (fromB64url(wrap).length <= 1024) throw Errors.notFound();
+      return c.json({ wrap });
+    }
+    // Earlier deployments recorded a marker in the claim and the full bytes in D1.
     const row = await c.env.DB.prepare("SELECT wrap FROM claim_hybrid WHERE transfer_id = ? AND claim_id = ?").bind(id, cid).first<{ wrap: string | null }>();
     if (!row?.wrap) throw Errors.notFound();
     c.header("cache-control", "no-store");
@@ -482,6 +477,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
     const body = ((await jsonBody(c).catch(() => ({}))) ?? {}) as { device_consent?: boolean };
     if (body.device_consent === false) throw Errors.forbidden("2-of-3 recovery needs a consenting device shard");
     if (!c.env.BUCKET_D) throw Errors.forbidden("consenting device shard storage is not configured");
+    unwrap(await transferStub(c.env, id).status(auth.fp));
     const keys: string[] = [];
     let cursor: string | undefined;
     do {
