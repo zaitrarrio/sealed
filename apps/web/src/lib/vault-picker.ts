@@ -84,6 +84,6 @@ export async function listVaultTasks() {
     if (incoming && (status !== "Waiting" || s.votes.some(v => v.voter === index.owner))) return [];
     if (!incoming && !["Waiting", "Ready", "Denied"].includes(status)) return [];
     return [{ id: item.id, title: (incoming ? "Review " : "") + item.name, incoming,
-      detail: [s.request.action, status, s.votes.filter(v => v.approved).length + " of " + s.vault.threshold + " approvals"].join(" · ") }];
+      detail: [s.request.change?.kind ?? s.request.action, status, s.votes.filter(v => v.approved).length + " of " + s.vault.threshold + " approvals"].join(" · ") }];
   });
 }

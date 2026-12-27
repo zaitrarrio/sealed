@@ -83,37 +83,41 @@ test("S08 personal nested folders, upload, reload, search, preview, download and
   await expect(p.getByText("Empty folder")).toBeVisible();
 });
 
+async function setupProtectedVault(a: Page, b: Page) {
+  await enroll(a, "Owner");
+  await enroll(b, "Custodian");
+  await Promise.all([a.goto("/pair"), b.goto("/pair")]);
+  const [linkA, linkB] = await Promise.all([a, b].map(p => p.getByTestId("pairing-code").getAttribute("data-code")));
+  for (const [p, link] of [[a, linkB], [b, linkA]] as const) {
+    await p.getByTestId("pair-scan-tab").click();
+    await p.getByTestId("paste-code").fill(link!);
+    await button(p, "Use this code").click();
+  }
+  await expect(a.getByTestId("pair-sas")).toHaveText((await b.getByTestId("pair-sas").textContent())!);
+  for (const p of [a, b]) {
+    await p.getByTestId("confirm-pair").click();
+    await expect(p.getByTestId("contact-row")).toHaveCount(1);
+  }
+  await a.goto("/vaults");
+  await button(a, "Manage vaults").click();
+  await a.getByRole("button", { name: /Create vault/ }).click();
+  await a.getByLabel("Vault name").fill("Survey records");
+  await expect(button(a, "Create vault")).toBeDisabled();
+  await a.getByRole("checkbox", { name: "Custodian" }).check();
+  await inspect(a, "create");
+  await button(a, "Create vault").click();
+  await expect(a.getByText(/Empty local draft/)).toBeVisible();
+  await expect(button(a, "Add Files")).toBeEnabled();
+  await a.getByLabel("Select files for vault").setInputFiles(fixture);
+  await expect(button(a, "Request access")).toBeVisible();
+  await b.goto("/vaults");
+}
+
 test("S09 independent paired custodian and requester exchange signed votes, consume once and deny", async ({ browser, page: a }) => {
   test.setTimeout(300000);
   const b = await browser.newPage({ baseURL: process.env.SEALED_E2E_APP_URL ?? "http://localhost:5173" });
   try {
-    await enroll(a, "Owner");
-    await enroll(b, "Custodian");
-    await Promise.all([a.goto("/pair"), b.goto("/pair")]);
-    const [linkA, linkB] = await Promise.all([a, b].map(p => p.getByTestId("pairing-code").getAttribute("data-code")));
-    for (const [p, link] of [[a, linkB], [b, linkA]] as const) {
-      await p.getByTestId("pair-scan-tab").click();
-      await p.getByTestId("paste-code").fill(link!);
-      await button(p, "Use this code").click();
-    }
-    await expect(a.getByTestId("pair-sas")).toHaveText((await b.getByTestId("pair-sas").textContent())!);
-    for (const p of [a, b]) {
-      await p.getByTestId("confirm-pair").click();
-      await expect(p.getByTestId("contact-row")).toHaveCount(1);
-    }
-    await a.goto("/vaults");
-    await button(a, "Manage vaults").click();
-    await a.getByRole("button", { name: /Create vault/ }).click();
-    await a.getByLabel("Vault name").fill("Survey records");
-    await expect(button(a, "Create vault")).toBeDisabled();
-    await a.getByRole("checkbox", { name: "Custodian" }).check();
-    await inspect(a, "create");
-    await button(a, "Create vault").click();
-    await expect(a.getByText(/Empty local draft/)).toBeVisible();
-    await expect(button(a, "Add Files")).toBeEnabled();
-    await a.getByLabel("Select files for vault").setInputFiles(fixture);
-    await expect(button(a, "Request access")).toBeVisible();
-    await b.goto("/vaults");
+    await setupProtectedVault(a, b);
     for (const decision of ["Approve", "Deny"]) {
       await button(a, "Request access").click();
       await a.getByLabel("Purpose").fill("Survey quality check");
@@ -138,6 +142,49 @@ test("S09 independent paired custodian and requester exchange signed votes, cons
         await expect(a.getByRole("heading", { name: /Data · Denied/ })).toBeVisible();
         await expect(button(a, "Open read-only")).toHaveCount(0);
       }
+    }
+  } finally { await b.close(); }
+});
+
+test("S08 independent approval for protected removal and a separate empty-vault retirement", async ({ browser, page: a }) => {
+  test.setTimeout(360000);
+  const b = await browser.newPage({ baseURL: process.env.SEALED_E2E_APP_URL ?? "http://localhost:5173" });
+  try {
+    await setupProtectedVault(a, b);
+    await button(a, "Vault settings").click();
+    await expect(button(a, "Retire vault")).toBeDisabled();
+    await button(a, "Change files").click();
+    await a.getByLabel("Remove paths, one per line").fill(fixture.name);
+    await a.getByLabel("Purpose").fill("Remove the last survey file");
+    await inspect(a, "protected-change");
+    await button(a, "Request file changes").click();
+    await button(a, "Approve").click();
+    await expect(button(a, "Apply file changes")).toHaveCount(0);
+    await b.getByRole("button", { name: /Survey records/ }).click();
+    await expect(b.getByText(/File changes · 0 additions · 1 removal/)).toBeVisible();
+    await expect(b.getByText(fixture.name)).toHaveCount(0);
+    await button(b, "Approve").click();
+    await button(a, "Apply file changes").click();
+    await expect(a.getByRole("heading", { name: /Data · Restricted/ })).toBeVisible();
+
+    await button(a, "Vault settings").click();
+    await button(a, "Retire vault").click();
+    await a.getByLabel("Purpose").fill("Close the completed survey");
+    await button(a, "Request retirement").click();
+    await button(a, "Approve").click();
+    await expect(button(a, "Confirm retirement")).toHaveCount(0);
+    await expect(b.getByText(/Permanently retire this empty vault/)).toBeVisible();
+    await button(b, "Approve").click();
+    await button(a, "Confirm retirement").click();
+    for (const p of [a, b]) {
+      await expect(p.getByRole("heading", { name: /Data · Retired/ })).toBeVisible();
+      await expect(button(p, "Request access")).toHaveCount(0);
+      await p.reload();
+      await expect(p.getByRole("button", { name: /Survey records/ })).toHaveCount(0);
+      await button(p, "Manage vaults").click();
+      await p.getByRole("dialog").getByRole("button", { name: /Survey records.*Retired/ }).click();
+      await expect(button(p, "History")).toBeVisible();
+      await expect(button(p, "Open vault")).toHaveCount(0);
     }
   } finally { await b.close(); }
 });

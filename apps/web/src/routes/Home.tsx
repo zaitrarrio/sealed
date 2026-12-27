@@ -45,7 +45,7 @@ function Dashboard() {
     void vaultRepository().then(repo => repo.read()).then(index => {
       if (current) setVaults([
         { id: "", title: "Personal", detail: (index.personal?.library.entries.length ?? 0) + " files" },
-        ...index.items.map(item => ({ id: item.id, title: item.name, detail: item.state ? item.kind + " · " + item.threshold + " approvals" : "Draft" })),
+        ...index.items.filter(item => !item.state?.vault.retired).map(item => ({ id: item.id, title: item.name, detail: item.state ? item.kind + " · " + item.threshold + " approvals" : "Draft" })),
       ]);
     }).catch(() => { if (current) setContactError("Open Vaults to check the library index."); });
     void listContacts().then(list => { if (current) setPeople(list); }, () => { if (current) setContactError("Could not load contacts."); });
