@@ -100,3 +100,23 @@ export async function allRecords<T>(store: Exclude<StoreName, "kv">): Promise<T[
 export async function clearStore(store: StoreName): Promise<void> {
   await tx(store, "readwrite", (s) => s.clear());
 }
+
+/** Read, compare and publish under one IDB write lock, including across tabs. */
+export async function kvCompareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
+  const db = await openDb();
+  return new Promise<boolean>((resolve, reject) => {
+    const t = db.transaction("kv", "readwrite");
+    const store = t.objectStore("kv");
+    const read = store.get(key);
+    let changed = false;
+    read.onsuccess = () => {
+      try {
+        if (!accepts(read.result as T | undefined)) return;
+        store.put(next, key);
+        changed = true;
+      } catch (e) { t.abort(); reject(e); }
+    };
+    t.oncomplete = () => resolve(changed);
+    t.onabort = () => reject(t.error ?? new Error("Vault update aborted"));
+  });
+}

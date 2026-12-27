@@ -147,9 +147,12 @@ export class EncryptedStorage {
     return p;
   }
 
-  private persist(store: StoreName, table: Table): Promise<void> {
+  /** Serialize the read, comparison, durable replace and cache publish as one mutation. */
+  private mutate(store: StoreName, change: (draft: Table) => boolean): Promise<boolean> {
     const prev = this.queues.get(store) ?? Promise.resolve();
     const next = prev.then(async () => {
+      const table = { ...await this.load(store) };
+      if (!change(table)) return false;
       const key = await this.storageKey();
       const nonce = randomBytes(12);
       const ct = await aesGcmSeal(key, nonce, serialize(table), utf8(AAD_PREFIX + store));
@@ -157,9 +160,19 @@ export class EncryptedStorage {
       out.set(nonce, 0);
       out.set(ct, 12);
       await this.files.write(store, out);
+      this.cache.set(store, Promise.resolve(table));
+      return true;
     });
-    this.queues.set(store, next.catch(() => undefined));
+    this.queues.set(store, next.then(() => undefined, () => undefined));
     return next;
+  }
+
+  compareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
+    return this.mutate("kv", table => {
+      if (!accepts(table[key] as T | undefined)) return false;
+      table[key] = next;
+      return true;
+    });
   }
 
   async get<T>(store: StoreName, id: string): Promise<T | undefined> {
@@ -167,16 +180,15 @@ export class EncryptedStorage {
   }
 
   async put(store: StoreName, id: string, value: unknown): Promise<void> {
-    const table = await this.load(store);
-    table[id] = value;
-    await this.persist(store, table);
+    await this.mutate(store, table => { table[id] = value; return true; });
   }
 
   async delete(store: StoreName, id: string): Promise<void> {
-    const table = await this.load(store);
-    if (!(id in table)) return;
-    delete table[id];
-    await this.persist(store, table);
+    await this.mutate(store, table => {
+      if (!(id in table)) return false;
+      delete table[id];
+      return true;
+    });
   }
 
   async all<T>(store: StoreName): Promise<T[]> {
@@ -184,8 +196,12 @@ export class EncryptedStorage {
   }
 
   async clear(store: StoreName): Promise<void> {
-    this.cache.set(store, Promise.resolve({}));
-    await this.files.remove(store);
+    const next = (this.queues.get(store) ?? Promise.resolve()).then(async () => {
+      await this.files.remove(store);
+      this.cache.set(store, Promise.resolve({}));
+    });
+    this.queues.set(store, next.catch(() => undefined));
+    await next;
   }
 }
 
@@ -233,4 +249,9 @@ export function allRecords<T>(store: Exclude<StoreName, "kv">): Promise<T[]> {
 
 export function clearStore(store: StoreName): Promise<void> {
   return storage().clear(store);
+}
+
+
+export function kvCompareAndSet<T>(key: string, accepts: (value: T | undefined) => boolean, next: T): Promise<boolean> {
+  return storage().compareAndSet(key, accepts, next);
 }

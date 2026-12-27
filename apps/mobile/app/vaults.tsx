@@ -1,162 +1,313 @@
-/** Native Personal / Data / Circle libraries. Storage and approval counts stay separate. */
 import {
-  canAuthorize,
-  createAccessGrant,
-  openPersonalFile,
-  parseOpenedLibrary,
-  placementCounts,
-  searchLibrary,
-  verifyAccessGrant,
+  LIBRARY_FILE_MAX, LIBRARY_MAX_FILES, randomBytes, toB64url, toggleVaultChoice, vaultFilters, vaultSorts,
+  type VaultBrowser, type VaultFile,
 } from "@sealed/core";
-import type { PublicDevice } from "@sealed/core/enterprise/crypto";
-import { openVault, requestVault, setVaultHold, voteVault, withdrawVault } from "@sealed/core/enterprise/vault";
-import * as DocumentPicker from "expo-document-picker";
-import { useEffect, useState } from "react";
-import { lastPlacementId } from "../src/lib/place-share";
-import { listContacts } from "../src/lib/contacts-store";
-import {
-  loadOrCreateHybridDevice,
-  loadPersonalLibrary,
-  loadSharedLibrary,
-  lookupContactHybrid,
-  savePersonalFiles,
-  saveSharedLibrary,
-  saveSharedLibraryState,
-} from "../src/lib/hybrid-store";
-import { appendReceipt } from "../src/lib/receipts-store";
+import { color } from "@sealed/tokens";
+import { Directory, File, Paths } from "expo-file-system";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
+import { useEffect } from "react";
+import { AppState, Image, KeyboardAvoidingView, Modal, Platform, Pressable, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { pickDocuments } from "../src/lib/files";
 import { useSession } from "../src/lib/session";
-import { Button, Field, Notice, P, Screen, Title } from "../src/ui/kit";
+import { recoverCiphertext, useVaultBrowser } from "../src/lib/use-vault-browser";
+import { Button, Card, Field, H2, Notice, P, Row, Screen, Spinner, Stack, Tile, Title } from "../src/ui/kit";
+
+async function pick() {
+  const files = await pickDocuments();
+  try {
+    if (files.length > LIBRARY_MAX_FILES || files.some(f => f.size > LIBRARY_FILE_MAX)) throw new Error("Choose up to 256 files of 16 MiB each.");
+    return await Promise.all(files.map(async f => ({ path: f.path, mediaType: f.mediaType, bytes: new Uint8Array(await new File(f.uri).bytes()) })));
+  } finally {
+    for (const file of files) {
+      // DocumentPicker created a disposable cache copy. Never delete the provider's original.
+      const copy = new File(file.uri);
+      if (copy.uri.startsWith(Paths.cache.uri.replace(/\/+$/, "") + "/") && copy.exists) copy.delete();
+    }
+  }
+}
+
+async function save(file: VaultFile) {
+  if (!(await Sharing.isAvailableAsync())) throw new Error("This phone does not support the system share sheet.");
+  const dir = new Directory(Paths.cache, "export", toB64url(randomBytes(16)));
+  dir.create({ intermediates: true });
+  const name = file.path.split("/").pop()!;
+  try {
+    const tmp = new File(dir, name);
+    tmp.create();
+    await tmp.write(file.bytes);
+    await Sharing.shareAsync(tmp.uri, { mimeType: file.mediaType, dialogTitle: name });
+  } finally {
+    // iOS resolves on presentation. Match the received-file cache's consumer grace period.
+    setTimeout(() => { if (dir.exists) dir.delete(); }, 60_000);
+  }
+}
+
+function Choice({ label, checked, onChange }: { label: string; checked: boolean; onChange(): void }) {
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked }}
+    onPress={onChange} style={{ minHeight: 48, justifyContent: "center", borderBottomWidth: 1, borderColor: color.line }}>
+    <P tone={checked ? "ok" : "default"}>{checked ? "☑" : "☐"}  {label}</P>
+  </Pressable>;
+}
+
+function Policy({ b }: { b: VaultBrowser }) {
+  const rotate = b.screen === "Replace custodians";
+  const rename = b.screen === "Rename vault";
+  return <>
+    {!rotate && <Field label="Vault name" maxLength={180} value={b.name} onChangeText={name => b.change(() => b.name = name)}/>}
+    {rename ? <P>The new name is local. The signed policy stays the same.</P> : <>
+      {!rotate && <Row>{(["data", "circle"] as const).map(kind => <Button key={kind}
+        title={kind === "data" ? "Data Vault" : "Circle Vault"} tone={b.kind === kind ? "primary" : "default"}
+        onPress={() => b.change(() => { b.kind = kind; b.threshold = b.minimum; })}/>)}</Row>}
+      <P>{b.kind === "circle" ? "Circle requires at least three approvals including the owner. The lease lasts four hours." :
+        "At least two approvals. Policy changes also require the owner."}</P>
+      <H2>Custodians</H2>
+      <P tone="ok">✓ This device · Owner</P>
+      {b.contacts.map(c => <Choice key={c.id} label={c.name} checked={b.holders.includes(c.id)}
+        onChange={() => b.change(() => b.holders = toggleVaultChoice(b.holders, c.id))}/>)}
+      {!b.contacts.length && <Notice>Pair contacts to verify custodian devices. Earlier contacts may need to pair again.</Notice>}
+      <Field label="Approvals required" keyboardType="number-pad" maxLength={2} editable={!rotate}
+        value={String(b.threshold || "")} onChangeText={value => b.change(() => b.threshold = Number(value))}/>
+      {rotate ? <>
+        <P>Current custodians must authorize the new roster. The signed threshold stays fixed.</P>
+        <Field label="Purpose" maxLength={160} value={b.purpose} onChangeText={text => b.change(() => b.purpose = text)}/>
+      </> : <P>This creates a draft. Protection begins when you add the first set of files.</P>}
+    </>}
+    <Button title={rotate ? "Request replacement" : b.screen === "Create vault" ? "Create vault" : "Save changes"}
+      tone="primary" disabled={b.busy || (rename ? !b.name.trim() : !b.validPolicy) || (rotate && !b.purpose.trim())}
+      onPress={() => void (rename ? b.rename() : b.save())}/>
+    <Button title="Cancel" tone="ghost" onPress={() => b.close(true)}/>
+  </>;
+}
+
+function Preview({ b }: { b: VaultBrowser }) {
+  const router = useRouter();
+  const file = b.preview!;
+  const image = /^image\/(png|jpeg|webp|gif)$/.test(file.mediaType) && file.bytes.length <= 1024 * 1024;
+  const text = /^(text\/|application\/json$)/.test(file.mediaType) && file.bytes.length <= 1024 * 1024;
+  return <>
+    <H2>{file.path}</H2>
+    <P>{file.bytes.length} bytes · {b.personal ? "Personal" : "Read only"}</P>
+    {text ? <P tone="default" selectable={b.personal}>{new TextDecoder().decode(file.bytes)}</P> :
+      image ? <Image accessibilityLabel={file.path} resizeMode="contain" style={{ width: "100%", height: 280 }}
+        source={{ uri: "data:" + file.mediaType + ";base64," + toB64url(file.bytes).replace(/-/g, "+").replace(/_/g, "/") }}/> :
+        <Notice>Private previews support text and images up to 1 MiB. Other formats require export permission.</Notice>}
+    {b.personal && <>
+      <Button title="Save or share" disabled={b.busy} onPress={() => void b.exportFile(save)}/>
+      <Button title="Send file" tone="primary" onPress={() => { b.close(); router.push({ pathname: "/send", params: { vaultFile: file.id } }); }}/>
+    </>}
+  </>;
+}
+
+function Details({ b }: { b: VaultBrowser }) {
+  const screen = b.screen;
+  const item = b.item;
+  if (!screen) return null;
+  const remove = screen === "Delete items";
+  const choices = remove || screen === "Review deletion" ? b.rows.filter(row =>
+    row.empty && (remove ? b.list.matches.some(r => r.id === row.id) : b.checked.includes(row.id))) : [];
+  return <Modal visible presentationStyle="fullScreen" onRequestClose={() => b.close(true)}>
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: color.bg }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <Row between style={{ paddingHorizontal: 16 }}>
+          {b.stack.length > 1 && <Button title="Back" tone="ghost" onPress={() => b.close(true)}/>}
+          <Button title="Close" tone="ghost" onPress={() => b.close()}/>
+        </Row>
+        <Screen key={screen}>
+          <Title>{screen}</Title>
+          {!!b.error && <Notice tone="danger">{b.error}</Notice>}
+          {b.busy && <Spinner label="Working…"/>}
+          {screen === "Manage vaults" && <Button title="Create vault" tone="primary" onPress={() => b.show("Create vault")}/>}
+          {(screen === "Choose vault" || screen === "Manage vaults") && b.libraryNames.map(lib => <Tile key={lib.id}
+            title={lib.name} desc={lib.detail} onPress={() => {
+              b.choose(lib.id);
+              if (screen === "Manage vaults") { b.show("Manage vaults"); b.show("Vault settings"); }
+            }}/>)}
+          {screen === "Choose vault" && <Button title="Manage vaults" onPress={() => b.show("Manage vaults")}/>}
+          {screen === "Vault settings" && <>
+            <H2>{b.title}</H2>
+            {item ? <>
+              <P>{item.kind} · {b.status} · {item.threshold} of {item.holders.length} approvals required</P>
+              {item.holders.map(h => <P key={h.id}>{b.label(h.id)}{h.id === (b.state?.vault.owner.id ?? b.index?.owner) && " · Owner"}</P>)}
+              {!b.state ? <>
+                <Button title="Edit draft" onPress={() => b.show("Edit draft")}/>
+                <Button title="Delete vault" tone="danger" onPress={() => b.show("Delete vault")}/>
+              </> : <>
+                {b.owner && <>
+                  <Button title="Rename vault" onPress={() => b.show("Rename vault")}/>
+                  <Button title="Replace custodians" disabled={b.pending || b.state.vault.hold}
+                    onPress={() => { b.purpose = ""; b.show("Replace custodians"); }}/>
+                  <Button title={b.state.vault.hold ? "Release hold" : "Place hold"} disabled={b.busy || b.pending}
+                    onPress={() => void b.run((x, i) => x.hold(i, b.selected, !b.state!.vault.hold))}/>
+                </>}
+                <P>Only empty drafts can be deleted. Resolve active requests before changing a hold or roster.</P>
+              </>}
+            </> : <P>Personal belongs to this device. It cannot be deleted.</P>}
+            <Button title="History" onPress={() => b.show("History")}/>
+            <Button title="Open vault" tone="primary" onPress={() => b.close()}/>
+          </>}
+          {screen === "History" && <>
+            {b.index?.log.filter(e => e.id === b.selected).reverse().map((e, i) =>
+              <P key={i}>{new Date(e.at).toLocaleString()} · {e.action}</P>)}
+            {!b.index?.log.some(e => e.id === b.selected) && <P>No recorded policy changes.</P>}
+          </>}
+          {screen === "Delete vault" && <>
+            <P>Remove the empty local draft “{b.title}”? History remains. Previously delivered copies cannot be erased.</P>
+            <Button title="Confirm deletion" tone="danger" disabled={b.busy || !!b.state || b.personal} onPress={() => void b.discard()}/>
+            <Button title="Cancel" onPress={() => b.close(true)}/>
+          </>}
+          {["Create vault", "Edit draft", "Replace custodians", "Rename vault"].includes(screen) && <Policy b={b}/>}
+          {screen === "Request access" && <>
+            <P>{b.title} · {b.action === "open" ? "One read-only session for all files. The deadline starts when you submit." :
+              b.action === "renew" ? "Renew four-hour lease" : "Five-minute emergency read"}</P>
+            <Field label="Purpose" value={b.purpose} maxLength={160} onChangeText={text => b.change(() => b.purpose = text)}/>
+            {b.action === "open" && <Row>{([5, 15, 30] as const).map(n => <Button title={n + " min"} key={n}
+              tone={b.minutes === n ? "primary" : "default"} onPress={() => b.change(() => b.minutes = n)}/>)}</Row>}
+            <Button title="Verify and submit" tone="primary" disabled={b.busy || !b.purpose.trim()}
+              onPress={() => void b.run((x, i) => x.request(i, b.selected, b.purpose, b.action, b.minutes))}/>
+          </>}
+          {screen === "Add Folder" && <>
+            <Field label="Folder name" value={b.name} maxLength={180} onChangeText={text => b.change(() => b.name = text)}/>
+            <Button title="Create folder" tone="primary" disabled={b.busy || !b.name.trim()} onPress={() => void b.createFolder()}/>
+          </>}
+          {(remove || screen === "Review deletion") && <>
+            <P>{remove ? "Select files or empty folders in Personal." : "Remove these items from this device?"}</P>
+            {choices.map(row => remove ? <Choice key={row.id} label={row.path} checked={b.checked.includes(row.id)}
+              onChange={() => b.change(() => b.checked = toggleVaultChoice(b.checked, row.id))}/> : <P key={row.id}>{row.path}</P>)}
+            {!choices.length && <P>No files or empty folders here.</P>}
+            {remove ? <Button title={"Review " + b.checked.length + " selected"} tone="primary" disabled={!b.checked.length}
+              onPress={() => b.show("Review deletion")}/> : <>
+              <Button title="Confirm deletion" tone="danger" disabled={b.busy || !b.checked.length || choices.length !== b.checked.length}
+                onPress={() => void b.remove()}/>
+              <Button title="Edit selection" onPress={() => b.close(true)}/>
+            </>}
+            <Button title="Cancel" tone="ghost" onPress={() => b.close()}/>
+          </>}
+          {screen === "Preview" && b.preview && b.readable && <Preview b={b}/>}
+          {screen === "Search" && <>
+            <Field label={"Search " + b.title} value={b.query} onChangeText={text => b.change(() => b.query = text)}/>
+            {!!b.query && !b.list.matches.length && <P>No matches.</P>}
+            {!!b.query && b.list.matches.map(r => <Tile key={r.id} title={r.path} desc={r.type}
+              onPress={() => { b.close(); void b.open(r); }}/>)}
+            <Button title="Clear search" onPress={() => { b.query = ""; b.close(); }}/>
+          </>}
+          {(screen === "Sort" || screen === "Filter") && (screen === "Sort" ? vaultSorts : ["", ...vaultFilters]).map(value =>
+            <Button key={value} title={value || "All items"} tone={(screen === "Sort" ? b.sort : b.filter) === value ? "primary" : "default"}
+              onPress={() => { if (screen === "Sort") b.sort = value; else b.filter = value; b.close(); }}/>)}
+        </Screen>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  </Modal>;
+}
+
+function Access({ b }: { b: VaultBrowser }) {
+  const { vault, request, votes } = b.state!;
+  return <Card>
+    <H2>{vault.circle ? "Circle" : "Data"} · {b.status}</H2>
+    <P>{votes.filter(v => v.approved).length} of {vault.threshold} approvals · {vault.holders.length} custodians
+      {(vault.circle || (request && request.action !== "open")) && " · Owner required"}</P>
+    {vault.leaseUntil !== null && <P>Lease ends {new Date(vault.leaseUntil).toLocaleString()}</P>}
+    {request && <>
+      <P>{b.label(request.requester.id)} requested {request.action === "open" ? "read-only access to all files" : request.action}. {request.purpose}</P>
+      <P>Deadline {new Date(request.expiresAt).toLocaleString()} · revision {vault.revision}</P>
+      {request.rotation && <P>Replacement roster · {request.rotation.holders.map(h => b.label(h.id)).join(", ")}</P>}
+      {votes.map(v => <P key={v.voter}>{b.label(v.voter)} · {v.approved ? "Approved" : "Denied"}</P>)}
+      {b.canVote && <Row>
+        <Button title="Approve" tone="primary" disabled={b.busy} onPress={() => void b.run((x, i) => x.decide(i, b.selected, true))}/>
+        <Button title="Deny" disabled={b.busy} onPress={() => void b.run((x, i) => x.decide(i, b.selected, false))}/>
+      </Row>}
+    </>}
+    {b.owner && !vault.hold && (!b.pending ? <>
+      <Button title="Request access" tone="primary" onPress={() => b.request("open")}/>
+      {vault.circle && <Button title="Request renewal" onPress={() => b.request("renew")}/>}
+      {vault.emergency && <Button title="Emergency read" onPress={() => b.request("recover")}/>}
+    </> : <>
+      {b.status === "Ready" && <Button title={request?.action === "renew" ? "Renew lease" : request?.action === "rotate" ?
+        "Apply replacement" : "Open read-only"} tone="primary" disabled={b.busy} onPress={() => void b.complete()}/>}
+      <Button title="Withdraw" disabled={b.busy} onPress={() => void b.run((x, i) => x.withdraw(i, b.selected))}/>
+    </>)}
+    <Button title="Vault settings" onPress={() => b.show("Vault settings")}/>
+  </Card>;
+}
 
 export default function Vaults() {
-  const s = useSession();
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("Loading library…");
-  const [error, setError] = useState<string | null>(null);
-  const [kind, setKind] = useState<"personal" | "data" | "circle">("personal");
-  const [contacts, setContacts] = useState<{ id: string; name: string }[]>([]);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [preview, setPreview] = useState("");
-  const [counts, setCounts] = useState({ storageHave: 0, storageNeed: 2, storageTotal: 3, approvalsHave: 1, approvalsNeed: 1, ownerRequired: false, ownerPresent: true });
-
-  async function refresh(nextKind: "personal" | "data" | "circle") {
-    const shared = await loadSharedLibrary();
-    let storageHave = 0;
-    const placementId = await lastPlacementId();
-    if (placementId) {
-      try {
-        const placed = (await s.client.getPlacement(placementId)) as { manifest: never; have: number[] };
-        storageHave = placementCounts(placed.manifest, placed.have).have;
-      } catch {
-        storageHave = 0;
-      }
-    }
-    setCounts({
-      storageHave,
-      storageNeed: 2,
-      storageTotal: 3,
-      approvalsHave: nextKind === "personal" ? 1 : (shared?.votes.filter((v) => v.approved).length ?? 0),
-      approvalsNeed: nextKind === "circle" ? 3 : nextKind === "data" ? 2 : 1,
-      ownerRequired: nextKind === "circle",
-      ownerPresent: nextKind !== "circle" || Boolean(shared?.votes.some((v) => v.approved && v.voter === shared.vault.owner.id)),
-    });
-  }
-
+  const { active } = useSession();
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const b = useVaultBrowser(id ?? "");
+  const router = useRouter();
   useEffect(() => {
-    void (async () => {
-      const shared = await loadSharedLibrary();
-      const nextKind = shared?.kind ?? kind;
-      if (shared) setKind(shared.kind);
-      await refresh(nextKind);
-      setContacts((await listContacts()).map((c) => ({ id: c.id, name: c.displayName })));
-      const lib = await loadPersonalLibrary();
-      setStatus(lib ? `${searchLibrary(lib.library, query).length} matching files` : "No files yet.");
-    })().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, [query, s.client, s.profile.fingerprint, kind]);
-
-  async function addFiles() {
-    try {
-      const picked = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
-      if (picked.canceled) return;
-      const files = await Promise.all(picked.assets.map(async (asset) => {
-        const bytes = new Uint8Array(await (await fetch(asset.uri)).arrayBuffer());
-        return { path: asset.name, mediaType: asset.mimeType || "application/octet-stream", bytes };
-      }));
-      if (kind === "personal") {
-        const created = await savePersonalFiles(files);
-        openPersonalFile(await loadOrCreateHybridDevice(), created.library, created.files[0]!);
-        await appendReceipt("open", created.library.entries[0]!.id);
-        setStatus("Personal library updated.");
-        return;
-      }
-      const need = kind === "circle" ? 4 : 1;
-      if (selected.length < need) throw new Error(kind === "circle" ? "Circle needs four paired custodians besides you." : "Data needs at least one paired custodian besides you.");
-      const holders: PublicDevice[] = [(await loadOrCreateHybridDevice()).public];
-      for (const fp of selected) holders.push(await lookupContactHybrid(s.client, fp));
-      await saveSharedLibrary(kind, holders, files);
-      await refresh(kind);
-      setStatus(`${kind === "circle" ? "Circle" : "Data"} library created from verified hybrid identities.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  const release = canAuthorize(counts);
-  return (
-    <Screen>
-      <Title eyebrow="Vaults">Libraries and shared control</Title>
-      <P>Storage {counts.storageHave} of {counts.storageTotal}. Approvals {counts.approvalsHave} of {counts.approvalsNeed}.</P>
-      <P>{release.ok ? "Ready to open." : `Waiting: ${release.reason}. Circle also requires the owner.`}</P>
-      {!s.profile.fingerprint ? <Notice>Set up this phone to keep a library. Pairing never grants vault access.</Notice> : null}
-      {error ? <Notice tone="danger">{error}</Notice> : null}
-      <Field label="Search" value={query} onChangeText={setQuery} />
-      <P>{status}</P>
-      <Button title="Personal" onPress={() => setKind("personal")} />
-      <Button title="Data" onPress={() => setKind("data")} />
-      <Button title="Circle" onPress={() => setKind("circle")} />
-      {kind !== "personal" && contacts.map((c) => (
-        <Button key={c.id} title={`${selected.includes(c.id) ? "Selected" : "Select"} ${c.name}`} onPress={() => setSelected((cur) => (cur.includes(c.id) ? cur.filter((id) => id !== c.id) : [...cur, c.id]))} />
-      ))}
-      <Button title="Add files" tone="primary" onPress={() => void addFiles()} />
-      <Button title="Recover ciphertext" onPress={() => void lastPlacementId().then(async (id) => {
-        if (!id) throw new Error("no placement yet");
-        const packed = (await s.client.recoverPlacement(id)) as Uint8Array;
-        await appendReceipt("delivery", id);
-        setStatus(`Recovered ${packed.length} ciphertext bytes. Opening still needs the approval count.`);
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} />
-      {kind !== "personal" ? <Button title="Request access" onPress={() => void loadSharedLibrary().then(async (shared) => {
-        if (!shared) throw new Error("no shared library");
-        const request = requestVault(shared.vault, await loadOrCreateHybridDevice(), "Open the shared library");
-        await saveSharedLibraryState({ ...shared, request, votes: [] });
-        setStatus("Access requested.");
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} /> : null}
-      {kind !== "personal" ? <Button title="Approve" onPress={() => void loadSharedLibrary().then(async (shared) => {
-        if (!shared?.request) throw new Error("no pending request");
-        const device = await loadOrCreateHybridDevice();
-        const vote = voteVault(shared.vault, shared.request, shared.request.requester, device, true);
-        verifyAccessGrant(device.public, createAccessGrant(device, { vaultId: shared.vault.id, requestId: shared.request.id, requester: shared.request.requester, permission: "read", purpose: shared.request.purpose }));
-        await saveSharedLibraryState({ ...shared, votes: [...shared.votes.filter((v) => v.voter !== vote.voter), vote] });
-        await refresh(kind);
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} /> : null}
-      {kind !== "personal" ? <Button title="Open shared library" onPress={() => void loadSharedLibrary().then(async (shared) => {
-        if (!shared?.request) throw new Error("request access first");
-        if (!canAuthorize(counts).ok) throw new Error("insufficient quorum");
-        const opened = await openVault(shared.vault, shared.request, await loadOrCreateHybridDevice(), shared.votes, shared.withdrawals ?? []);
-        setPreview(new TextDecoder().decode(parseOpenedLibrary(opened)[0]!.bytes.subarray(0, 400)));
-        await appendReceipt("open", shared.vault.id);
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} /> : null}
-      {kind !== "personal" ? <Button title="Withdraw" onPress={() => void loadSharedLibrary().then(async (shared) => {
-        if (!shared?.request) throw new Error("no pending request");
-        const withdrawal = withdrawVault(shared.vault, shared.request, await loadOrCreateHybridDevice());
-        await saveSharedLibraryState({ ...shared, withdrawals: [...(shared.withdrawals ?? []), withdrawal] });
-        setStatus("Request withdrawn.");
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} /> : null}
-      {kind !== "personal" ? <Button title="Hold" onPress={() => void loadSharedLibrary().then(async (shared) => {
-        if (!shared) throw new Error("no shared library");
-        await saveSharedLibraryState({ ...shared, vault: setVaultHold(shared.vault, await loadOrCreateHybridDevice(), true) });
-        setStatus("Legal hold is on.");
-      }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))} /> : null}
-      {preview ? <P>{preview}</P> : null}
-      <P>Data Vaults need at least two custodians. Circle needs three including the owner. Hardware-backed classical keys are reported separately from software post-quantum keys.</P>
-    </Screen>
-  );
+    const sub = AppState.addEventListener("change", state => {
+      if (state === "active") { b.expire(); void b.refresh(); }
+      else if (b.reader || b.preview) b.endReader();
+    });
+    return () => sub.remove();
+  }, [b]);
+  if (!active) return <Screen><Title>Vaults</Title><P>Set up this device first. Pairing never grants vault access.</P>
+    <Button title="Set up this device" onPress={() => router.push("/welcome")}/></Screen>;
+  if (!b.index) return <Screen>{b.error ? <><Notice tone="danger">{b.error}</Notice>
+    <Button title="Retry" onPress={() => void b.refresh()}/></> : <Spinner label="Opening vaults…"/>}</Screen>;
+  const { matches, total } = b.list;
+  return <Screen>
+    <Row between>
+      <Pressable accessibilityLabel="Choose vault" accessibilityRole="button" style={{ flex: 1, minHeight: 48, justifyContent: "center" }}
+        onPress={() => b.show("Choose vault")}><H2>{b.title}  ⌄</H2></Pressable>
+      {b.readable && <Button title="Search" tone="ghost" onPress={() => b.show("Search")}/>}
+    </Row>
+    {!!b.error && !b.screen && <Notice tone="danger">{b.error}</Notice>}
+    {!!b.message && <Notice tone="ok">{b.message}</Notice>}
+    {(!!b.warning || b.index.outbox.length > 0) && <>
+      <Notice>{b.warning || "Signed updates queued for delivery."}</Notice><Button title="Retry" onPress={() => void b.refresh()}/>
+    </>}
+    {b.busy && !b.screen && <Spinner label="Working…"/>}
+    {b.reader && <>
+      <Notice>Read only until {new Date(b.reader.expiresAt).toLocaleTimeString()}</Notice>
+      <Button title="Close reader" onPress={() => b.endReader()}/>
+    </>}
+    {b.personal && <Row gap={6}>
+      {["Add Folder", "Add Files", "Delete"].map((action, i) => {
+        const disabled = b.busy || (i === 2 && !matches.some(r => r.empty));
+        return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} key={action}
+          style={{ flex: 1, minHeight: 50, borderWidth: 1, borderRadius: 12, borderColor: color.line, justifyContent: "center",
+            backgroundColor: i === 1 ? color.amber : color.bg, opacity: disabled ? 0.5 : 1 }}
+          onPress={() => i === 0 ? b.show("Add Folder") : i === 1 ? void b.add(pick) : b.show("Delete items")}>
+          <Text style={{ color: i === 2 ? color.danger : i === 1 ? color.ink : color.text, fontWeight: "700", fontSize: 13,
+            textAlign: "center" }}>{action}</Text>
+        </Pressable>;
+      })}
+    </Row>}
+    {!b.personal && !b.state && <>
+      <Notice>Empty local draft. Add files together to protect this vault. Shared contents are read only after creation. The encrypted review packet must fit within 480 KiB including the roster.</Notice>
+      <Button title="Add Files" tone="primary" disabled={b.busy} onPress={() => void b.add(pick)}/>
+      <Button title="Vault settings" onPress={() => b.show("Vault settings")}/>
+    </>}
+    {b.state && !b.reader && <Access b={b}/>}
+    {b.readable && <>
+      {!!b.folder && <Row>
+        <Button title={b.title} tone="ghost" onPress={() => b.enter("")}/>
+        {b.folder.split("/").map((part, i, parts) => <Button key={i} title={part} tone="ghost" onPress={() => b.enter(parts.slice(0, i + 1).join("/"))}/>)}
+      </Row>}
+      <Row between>
+        <P>{matches.length}{matches.length !== total && " of " + total} {total === 1 ? "item" : "items"}</P>
+        <Row gap={4}>
+          {["Grid view", "Sort", "Filter"].map((name, i) =>
+            <Pressable accessibilityLabel={i === 0 && b.grid ? "List view" : name} accessibilityRole="button" key={name}
+              style={{ minWidth: 45, minHeight: 45, alignItems: "center", justifyContent: "center" }}
+              onPress={() => i === 0 ? b.change(() => b.grid = !b.grid) : b.show(i === 1 ? "Sort" : "Filter")}>
+              <P tone="default">{i === 0 ? b.grid ? "List" : "Grid" : name}</P>
+            </Pressable>)}
+        </Row>
+      </Row>
+      {(!!b.query || !!b.filter) && <Button title="Clear filters and search" onPress={() => b.enter(b.folder)}/>}
+      <Stack style={b.grid ? { flexDirection: "row", flexWrap: "wrap" } : undefined}>
+        {matches.map(row => <View key={row.id} style={b.grid ? { width: "47%" } : undefined}>
+          <Tile title={b.query ? row.path : row.name} desc={row.type === "Folder" ? row.empty ? "Empty folder" : "Folder" :
+            row.size.toLocaleString() + " bytes"} onPress={() => void b.open(row)}/>
+        </View>)}
+      </Stack>
+      {!matches.length && <P>{total ? "No matching items." : b.folder ? "This folder is empty." : "Add a folder or files here."}</P>}
+    </>}
+    <Button title="Recover last transfer ciphertext" tone="ghost" onPress={() => void b.run(async () => { b.message = await recoverCiphertext(); })}/>
+    <Details b={b}/>
+  </Screen>;
 }
