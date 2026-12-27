@@ -23,11 +23,14 @@ async function check() {
       }
     });
     await page.goto(site, { timeout: 30_000 });
-    await page.getByTestId("action-receive").waitFor({ timeout: 15_000 });
+    const scan = page.getByTestId("scan-qr");
+    if (!await scan.waitFor({ timeout: 15_000 }).then(() => true, () => false)) return false;
+    await page.getByRole("button", { name: "Identity and devices" }).click();
+    const version = await page.getByRole("dialog", { name: "Security & devices" }).innerText();
     assert.equal(new URL(page.url()).origin, site);
     const files = await Promise.all(scripts);
     return files.some(s => s.includes(revision) && s.includes(relay)) &&
-      (await page.locator("footer").innerText()).includes(revision.slice(0, 7));
+      version.includes(revision.slice(0, 7));
   } finally {
     await page.close();
   }

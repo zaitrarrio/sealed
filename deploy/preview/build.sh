@@ -13,3 +13,10 @@ export VITE_SEALED_SSO=1 VITE_SEALED_CARD_EXCHANGE=1
 bash tools/build-facet-wasm.sh
 pnpm --filter @sealed/web build
 test -s apps/web/dist/assets/sealed_facet-*.wasm
+# Never publish the Android development placeholder as a verified app link.
+links=apps/web/dist/.well-known/assetlinks.json
+if grep -q 'REPLACE:WITH:' "$links"; then
+  printf '%s\n' '[]' > "$links"
+fi
+# Cloudflare serves the extensionless Apple association file as JSON.
+printf '\n/.well-known/apple-app-site-association\n  Content-Type: application/json\n' >> apps/web/dist/_headers
