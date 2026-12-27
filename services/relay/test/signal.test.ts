@@ -24,6 +24,8 @@ describe("Signal relay", () => {
     const recipient = await makeIdentity("browser", "Recipient");
     const hybridSender = createHybridDevice();
     const hybridRecipient = createHybridDevice();
+    await sender.client.publishHybridDevice(sender.fp, hybridSender.public);
+    await recipient.client.publishHybridDevice(recipient.fp, hybridRecipient.public);
 
     const put = await signed(recipient, "PUT", SignalPaths.myDirectory(), {
       address: "@ada_lovelace",
@@ -160,6 +162,8 @@ describe("Signal relay", () => {
     const sender = await makeIdentity("browser", "Sender revoke");
     const hybridSender = createHybridDevice();
     const hybridRecipient = createHybridDevice();
+    await sender.client.publishHybridDevice(sender.fp, hybridSender.public);
+    await recipient.client.publishHybridDevice(recipient.fp, hybridRecipient.public);
     const paired = await sender.client.createTransfer({ mode: "paired", size_bucket: 65536, segments: 1, ttl_seconds: 3600 });
     const wrap = wrapHybridCek(hybridSender, hybridRecipient.public, randomBytes(32), {
       mode: "paired",
@@ -417,6 +421,7 @@ it("delivers authenticated hybrid files through Inbox once, without reclaiming a
   const sender = createHybridDevice();
   const recipient = createHybridDevice();
   const prekey = generateHybridPrekey(recipient);
+  await a.client.publishHybridDevice(a.fp, sender.public);
   await b.client.publishHybridDevice(b.fp, recipient.public);
   const publish = () => b.client.uploadHybridPrekeys(b.fp, recipient.public.id, [prekey.public]);
   await publish();
@@ -425,9 +430,9 @@ it("delivers authenticated hybrid files through Inbox once, without reclaiming a
     client: a.client, recipient: b.state, self: a.state,
     files: [file("one.bin", data)],
     sender: { keys: a.device, label: a.device.label, fingerprint: a.fingerprint },
-    hybrid: { sender, recipient: recipient.public, self: sender.public },
+    hybrid: { sender, recipientPin: recipient.public.id },
   });
-  expect(sent.recipients).toBe(2);
+  expect(sent.recipients).toBe(1);
   const { items } = await b.client.hybridMailbox() as {items: import("@sealed/core").HybridMailboxItem[]};
   expect(items).toHaveLength(1);
   const item = items[0]!;
@@ -451,4 +456,154 @@ it("delivers authenticated hybrid files through Inbox once, without reclaiming a
   expect(sink.bytes("one.bin")).toEqual(data);
   await expect(b.client.hybridMailbox()).resolves.toMatchObject({ items: [] });
   await expect(receiveHybridPaired({ ...args, handled: [item.transfer_id] })).rejects.toThrow();
+});
+
+describe("Hybrid delivery to identity-chain devices", () => {
+  it("requires the authenticated signer, rejects substitution and keeps a signed binding through legacy PUTs", async () => {
+    const { signHybridAssociation, verifyHybridAssociation } = await import("@sealed/core");
+    const id = await makeIdentity("browser", "Computer");
+    const sibling = await addSecondDevice(id);
+    const device = createHybridDevice();
+    const other = createHybridDevice();
+    const path = SignalPaths.identityDevice(id.fp);
+    const proof = await signHybridAssociation(id.fp, id.device.signing, device.public);
+    expect((await signed(sibling, "PUT", path, proof)).status).toBe(403);
+    expect((await signed(id, "PUT", path, { ...proof, hybrid_device: other.public })).status).toBe(400);
+    expect((await signed(id, "PUT", path, { ...proof, signature: null })).status).toBe(400);
+    expect((await signed(id, "PUT", path, { hybrid_device: device.public })).status).toBe(200);
+    expect(await id.client.lookupHybridDevices(id.fp)).toEqual({ devices: [] });
+    await id.client.publishHybridDevice(id.fp, device.public);
+    expect((await signed(id, "PUT", path, { hybrid_device: device.public })).status).toBe(200);
+    await expect(id.client.publishHybridDevice(id.fp, other.public)).rejects.toMatchObject({ status: 409 });
+    await expect(sibling.client.publishHybridDevice(id.fp, device.public)).rejects.toMatchObject({ status: 409 });
+    await sibling.client.publishHybridDevice(id.fp, other.public);
+    const { devices } = await id.client.lookupHybridDevices(id.fp);
+    expect(devices.map(d => d.hybrid_device.id)).toEqual([device.public.id, other.public.id]);
+    for (const d of devices) verifyHybridAssociation(d);
+    expect(await id.client.lookupHybridDevice(id.fp)).toEqual({ hybrid_device: device.public });
+  });
+
+  it("delivers distinct wraps to both contact devices and the sender's other device, with independent ACK and retry", async () => {
+    const { generateHybridPrekey, sendToContact, receiveHybridPaired } = await import("@sealed/core");
+    const { file, bytesOf, MemorySink } = await import("./helpers");
+    const sender = await makeIdentity("browser", "Desktop");
+    const sibling = await addSecondDevice(sender, "My phone");
+    const contact = await makeIdentity("browser", "Laptop");
+    const tablet = await addSecondDevice(contact);
+    const from = createHybridDevice(), own = createHybridDevice(), first = createHybridDevice(), second = createHybridDevice();
+    for (const [id, device] of [[sender, from], [sibling, own], [contact, first], [tablet, second]] as const) {
+      await id.client.publishHybridDevice(id.fp, device.public);
+    }
+    const prekey = generateHybridPrekey(second);
+    await expect(contact.client.uploadHybridPrekeys(contact.fp, second.public.id, [prekey.public])).rejects.toMatchObject({ status: 403 });
+    await expect(tablet.client.uploadHybridPrekeys(contact.fp, second.public.id, [{ ...prekey.public, id: toB64url(randomBytes(8)) }])).rejects.toMatchObject({ status: 400 });
+    await tablet.client.uploadHybridPrekeys(contact.fp, second.public.id, [prekey.public]);
+    await expect(sender.client.claimHybridPrekeys(contact.fp, first.public.id)).rejects.toMatchObject({ status: 404 });
+
+    const data = bytesOf(820, 41);
+    const sent = await sendToContact({
+      client: sender.client, self: sender.state, recipient: contact.state,
+      files: [file("archive.bin", data)],
+      sender: { keys: sender.device, label: sender.device.label, fingerprint: sender.fingerprint },
+      hybrid: { sender: from, recipientPin: second.public.id },
+    });
+    expect(sent.recipients).toBe(3);
+    sent.cek.fill(0);
+    await expect(sender.client.hybridMailbox()).resolves.toEqual({ items: [] });
+    await sender.client.ackHybridMailbox(sent.transferId);
+    const recipients = [[contact, first], [tablet, second], [sibling, own]] as const;
+    for (const [identity, key] of recipients) {
+      const { items } = await identity.client.hybridMailbox() as { items: import("@sealed/core").HybridMailboxItem[] };
+      expect(items).toHaveLength(1);
+      const item = items[0]!;
+      expect(item).toMatchObject({ transfer_id: sent.transferId, sender_device: toB64url(sender.device.signing.publicKey),
+        sender_fp: sender.fp, device: key.public.id, prekey_id: identity === tablet ? prekey.public.id : null });
+      const sink = new MemorySink();
+      const args = { client: identity.client, item, recipient: key, sender: from.public,
+        prekeyOpener: identity === tablet ? prekey.secret.device : undefined, device: identity.device, sink };
+      await expect(receiveHybridPaired({ ...args, requireSigner: sibling.device.signing.publicKey })).rejects.toThrow(/signer/);
+      await receiveHybridPaired({ ...args, requireSigner: sender.device.signing.publicKey });
+      expect(sink.bytes("archive.bin")).toEqual(data);
+      const retry = [{ device: item.device, wrap: item.wrap, prekey_id: item.prekey_id }];
+      await expect(sibling.client.deliverHybrid(identity.fp, sent.transferId, retry)).rejects.toMatchObject({ status: 403 });
+      await sender.client.deliverHybrid(identity.fp, sent.transferId, retry);
+      await expect(identity.client.hybridMailbox()).resolves.toEqual({ items: [] });
+    }
+  });
+
+  it("rejects a mixed batch atomically, restricts download grants and removes revoked destinations", async () => {
+    const sender = await makeIdentity();
+    const recipient = await makeIdentity();
+    const second = await addSecondDevice(recipient);
+    const from = createHybridDevice(), one = createHybridDevice(), two = createHybridDevice();
+    await sender.client.publishHybridDevice(sender.fp, from.public);
+    await recipient.client.publishHybridDevice(recipient.fp, one.public);
+    await second.client.publishHybridDevice(recipient.fp, two.public);
+    const { transfer_id: id } = await sender.client.createTransfer({ mode: "paired", size_bucket: 65536, segments: 1, ttl_seconds: 3600 });
+    const address = (device: typeof one) => ({
+      device: device.public.id, prekey_id: null,
+      wrap: toB64url(encodeHybridWrap(wrapHybridCek(from, device.public, randomBytes(32), {
+        mode: "paired", transferId: id, expires: Date.now() + 60_000,
+      }))),
+    });
+    const a = address(one), b = address(two);
+    await expect(sender.client.deliverHybrid(recipient.fp, id, [a, { ...b, device: one.public.id }])).rejects.toMatchObject({ status: 400 });
+    await expect(recipient.client.hybridMailbox()).resolves.toEqual({ items: [] });
+    await expect(recipient.client.downloadManifest(id, "device")).rejects.toMatchObject({ status: 403 });
+    await sender.client.deliverHybrid(recipient.fp, id, [b]);
+    await expect(recipient.client.downloadManifest(id, "device")).rejects.toMatchObject({ status: 403 });
+    await recipient.client.ackHybridMailbox(id);
+    await expect(second.client.hybridMailbox()).resolves.toMatchObject({ items: [{ transfer_id: id }] });
+    await recipient.client.appendLinks([await makeLink(recipient.state, recipient.device.signing, {
+      type: "revoke_device", signingPublicKey: second.device.signing.publicKey, reason: "lost",
+    })]);
+    await expect(second.client.hybridMailbox()).rejects.toMatchObject({ status: 401 });
+    await expect(second.client.ackHybridMailbox(id)).rejects.toMatchObject({ status: 401 });
+    await expect(second.client.downloadManifest(id, "device")).rejects.toMatchObject({ status: 401 });
+    await expect(sender.client.claimHybridPrekeys(recipient.fp, two.public.id)).rejects.toMatchObject({ status: 409 });
+    await expect(sender.client.deliverHybrid(recipient.fp, id, [b])).rejects.toMatchObject({ status: 409 });
+    const { devices } = await sender.client.lookupHybridDevices(recipient.fp);
+    expect(devices.map(d => d.hybrid_device.id)).toEqual([one.public.id]);
+  });
+
+  it("keeps pre-association singleton mail and legacy prekey addressing readable only by the owner", async () => {
+    const { generateHybridPrekey } = await import("@sealed/core");
+    const sender = await makeIdentity();
+    const receiver = await makeIdentity();
+    const from = createHybridDevice(), device = createHybridDevice(), other = createHybridDevice();
+    const key = generateHybridPrekey(device);
+    const id = toB64url(randomBytes(16));
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("INSERT INTO hybrid_devices VALUES (?, ?, ?)").bind(receiver.fp, JSON.stringify(device.public), now).run();
+    await env.DB.prepare("INSERT INTO hybrid_prekeys (fp, device, prekey_id, bundle, expires_at, claimed) VALUES (?, ?, ?, ?, ?, 1)")
+      .bind(receiver.fp, device.public.id, key.public.id, JSON.stringify(key.public), now + 60).run();
+    await env.DB.prepare("INSERT INTO hybrid_mailbox (transfer_id, recipient_fp, device, sender_fp, prekey_id, wrap, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, receiver.fp, key.public.deviceId, sender.fp, key.public.id, "bGVnYWN5IGJ5dGVz", now, now + 60).run();
+    await expect(receiver.client.lookupHybridDevice(receiver.fp)).resolves.toEqual({ hybrid_device: device.public });
+    await expect(receiver.client.lookupHybridDevices(receiver.fp)).resolves.toEqual({ devices: [] });
+    await expect(receiver.client.hybridMailbox()).resolves.toMatchObject({ items: [{ transfer_id: id, wrap: "bGVnYWN5IGJ5dGVz" }] });
+    await receiver.client.publishHybridDevice(receiver.fp, device.public);
+    const second = await addSecondDevice(receiver);
+    await second.client.publishHybridDevice(receiver.fp, other.public);
+    await second.client.ackHybridMailbox(id);
+    await expect(second.client.hybridMailbox()).resolves.toEqual({ items: [] });
+    await expect(receiver.client.hybridMailbox()).resolves.toMatchObject({ items: [{ transfer_id: id, wrap: "bGVnYWN5IGJ5dGVz" }] });
+    await receiver.client.ackHybridMailbox(id);
+    await expect(receiver.client.hybridMailbox()).resolves.toEqual({ items: [] });
+
+    const fresh = generateHybridPrekey(device);
+    await receiver.client.uploadHybridPrekeys(receiver.fp, device.public.id, [fresh.public]);
+    const claim = await sender.client.claimHybridPrekeys(receiver.fp) as { device: string };
+    expect(claim.device).toBe(device.public.id);
+    await sender.client.publishHybridDevice(sender.fp, from.public);
+    const transfer = await sender.client.createTransfer({ mode: "paired", size_bucket: 65536, segments: 1, ttl_seconds: 3600 });
+    const wrap = wrapHybridCek(from, fresh.secret.device.public, randomBytes(32), {
+      mode: "paired", transferId: transfer.transfer_id, expires: Date.now() + 60_000, prekeyId: fresh.public.id,
+    });
+    await sender.client.deliverHybrid(receiver.fp, transfer.transfer_id, [{
+      device: fresh.public.deviceId, prekey_id: fresh.public.id, wrap: toB64url(encodeHybridWrap(wrap)),
+    }]);
+    await expect(receiver.client.hybridMailbox()).resolves.toMatchObject({ items: [{ device: device.public.id, prekey_id: fresh.public.id }] });
+    await expect(second.client.hybridMailbox()).resolves.toEqual({ items: [] });
+  });
 });

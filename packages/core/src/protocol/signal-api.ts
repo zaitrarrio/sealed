@@ -22,6 +22,7 @@ export const SignalPaths = {
   placement: (id: string) => `/v2/placements/${id}`,
   shard: (id: string, slot: number) => `/v2/placements/${id}/shards/${slot}`,
   shardAck: (id: string, slot: number) => `/v2/placements/${id}/shards/${slot}/ack`,
+  identityDevices: (fp: string) => `/v2/identities/${fp}/devices`,
   identityDevice: (fp: string) => `/v2/identities/${fp}/device`,
   claimHybrid: (transferId: string, claimId: string) => `/v2/transfers/${transferId}/claims/${claimId}/hybrid`,
   hybridApprove: (transferId: string, claimId: string) => `/v2/transfers/${transferId}/claims/${claimId}/approve`,
@@ -45,14 +46,41 @@ export const RegisterDirectoryRequest = z.object({
   hybrid_device: z.unknown(),
 });
 
+/** The chain device signs the canonical hybrid public ID, which commits to all three keys. */
+export const HybridDeviceAssociation = z.object({
+  fp: b64.length(43),
+  signer: b64.length(87),
+  hybrid_device: z.object({
+    version: z.literal(2), id: b64.length(64), agreement: b64.length(87), kem: b64.length(2091), signing: b64.length(3456),
+  }).strict(),
+  signature: b64.length(86),
+}).strict();
+export type HybridDeviceAssociation = z.infer<typeof HybridDeviceAssociation>;
+export const HybridDeviceList = z.object({ devices: z.array(HybridDeviceAssociation).max(64) });
+export const HybridPrekeyClaim = z.object({ device: b64.length(64).optional() }).strict();
+
+const hybridWrapBase64 = b64.min(1).max(Math.ceil(HYBRID_WRAP_JSON_BYTES * 4 / 3));
+export const HybridMailboxResponse = z.object({
+  items: z.array(z.object({
+    transfer_id: b64.length(22),
+    sender_fp: b64.length(43),
+    sender_device: b64.length(87).nullish(),
+    device: b64.length(64),
+    prekey_id: b64.length(11).nullable(),
+    wrap: hybridWrapBase64,
+    created_at: z.number().int().optional(),
+    expires_at: z.number().int(),
+  })),
+});
+
 export const HybridDeliverRequest = z.object({
   transfer_id: b64,
   wraps: z
     .array(
       z.object({
-        device: b64,
-        prekey_id: b64.nullable(),
-        wrap: z.string().min(1),
+        device: b64.length(64),
+        prekey_id: b64.length(11).nullable(),
+        wrap: hybridWrapBase64,
       }),
     )
     .min(1)

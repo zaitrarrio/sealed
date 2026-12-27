@@ -5,8 +5,8 @@ The Sealed server-blind relay (spec §9, ADR-0012): Cloudflare Workers + Hono, o
 relay stores only ciphertext, hashes of secrets and public keys; it never holds a content key and imports no
 unwrap or decrypt function (a test enforces this).
 
-The wire contract is `packages/core/src/protocol/api.ts`. Every request body is validated against those zod
-schemas, and every route comes from `Paths`.
+The wire contracts live in `packages/core/src/protocol/api.ts` and `packages/core/src/protocol/signal-api.ts`.
+The typed client uses `Paths` and `SignalPaths` for the v1 and v2 routes.
 
 ## Layout
 
@@ -16,6 +16,7 @@ schemas, and every route comes from `Paths`.
 | `src/auth.ts` | Device-signed request verification entry, bearer tokens, bounded body reads |
 | `src/transfer-do.ts` | Claim race, approvals, claim expiry, upload bookkeeping, download authorization, sender/receiver sockets |
 | `src/identity-do.ts` | Verified sigchain + D1 mirror, nonce cache, prekey pools, mailbox, push tokens, WebAuthn challenges, presence/signaling |
+| `src/hybrid-delivery.ts` | Signed chain-device associations, device-specific prekeys, hybrid delivery and acknowledgement |
 | `src/webauthn.ts` | Passkey registration and action-bound assertions (`@simplewebauthn/server`) |
 | `src/push.ts` | Web Push (RFC 8291/8292), FCM HTTP v1, APNs |
 | `src/turn.ts` | Cloudflare Realtime TURN, coturn shared-secret credentials, STUN fallback |
@@ -71,6 +72,14 @@ core itself) so the relay checks against core's public types under Workers globa
 | POST | `/v1/devices/push` | device signature |
 | POST | `/v1/webauthn/register/options`, `/register/verify`, `/authenticate/options` | device signature |
 | POST | `/v1/reports` | claim token or device signature |
+| PUT | `/v2/identities/{fp}/device` | active device signature for this fingerprint and a signed hybrid association |
+| GET | `/v2/identities/{fp}/devices` | any active device signature, returns active signed associations |
+| GET | `/v2/identities/{fp}/device` | any active device signature, legacy single-key view |
+| POST | `/v2/identities/{fp}/prekeys` | authenticated owner of the key that signed each prekey |
+| POST | `/v2/identities/{fp}/prekeys/claim` | any active device signature, target a long-term hybrid ID with `{"device":"…"}` |
+| POST | `/v2/mailbox/{fp}` | originating device of this paired transfer |
+| GET | `/v2/mailbox` | authenticated recipient device, returns only that device's wraps |
+| DELETE | `/v2/mailbox/{transfer_id}` | authenticated recipient device, acknowledges only that device's copy |
 
 Errors are `{"error": ErrorCode, "message"?: string}` with the HTTP status codes the spec names
 (`409 claim_consumed`, `410 claim_window_closed`, `429 room_full`, `410 revoked`, `409 chain_invalid`, …).
@@ -91,6 +100,51 @@ Errors are `{"error": ErrorCode, "message"?: string}` with the HTTP status codes
   deletes R2 objects and marks the D1 row. Direct wraps are deleted 1 hour after the receiver confirms. Mailbox
   items expire with the transfer. The cron sweeper (`17 * * * *`) catches anything an alarm missed, including
   R2 objects whose `expires` metadata has passed.
+
+### Hybrid device enrollment and delivery
+
+Each installation publishes its public hybrid key with a domain-separated signature covering the identity
+fingerprint, chain signing key and hybrid ID. The ID commits to the agreement, KEM and signature keys.
+The Worker checks the signature against the authenticated active signer. A second device cannot take over
+a published ID or replace its own association with another key. Replacing a lost key requires revoking
+the old installation and enrolling a fresh chain device.
+
+A sender verifies the associations against the contact's signed identity chain and any existing hybrid pin.
+A missing pinned key requires contact verification. If an active contact device lacks a signed key, open
+the updated app on that device before sending. The client prepares one hybrid wrap per contact device and
+a separate batch for the sender's other enrolled devices. Each one-time prekey belongs to a single target
+device. An empty pool returns 404 and allows use of that device's long-term hybrid key. An unavailable
+target returns 409 and must be refreshed.
+
+A delivery addresses the long-term hybrid ID even when the encrypted packet names an ephemeral prekey.
+The Worker validates the batch before granting downloads to the addressed chain keys. D1 commits all
+wraps for one fingerprint in one batch. The grant in the transfer Durable Object and the separate
+sender-copy request are independent of that D1 transaction. If a response is lost, retry the same transfer
+and batch. The first row for each transfer and recipient device wins. Acknowledgement erases the wrap and
+retains its routing record until expiry, preventing a retry from recreating an Inbox item. A revoked
+device cannot fetch, acknowledge or download, including mail queued before revocation. Removal cannot
+recall plaintext already downloaded.
+
+### Upgrading a relay with existing mail
+
+1. Back up D1 and apply `0007_signal_devices.sql` through the migration runner before starting this Worker.
+   The migration adds a table, nullable routing fields, an acknowledgement flag and indexes. It preserves
+   the old singleton, prekeys and queued ciphertext. On interruption, rerun the migration runner after
+   checking `d1_migrations`. Test a restored copy with `node --test tools/signal/migrations.test.mjs`.
+2. Upgrade the Worker, then the clients. Each client signs its existing keys on first publication. Legacy
+   authenticated single-key PUTs can register an unsigned key but cannot erase an existing signature.
+   The signed list never contains unsigned keys. A historical singleton can serve legacy reads when the
+   chain has only ever had one device. With multiple devices, each installation needs to publish its
+   own key. Historical prekey-addressed mail uses the stored bundle to identify the receiving installation.
+   If neither the device ID nor a surviving bundle identifies the owner, the relay withholds that item.
+3. For rollback, preserve the upgraded schema and the device-aware Worker while reverting client changes.
+   Older Workers used fingerprint-wide mailbox reads and acknowledgements. Pause hybrid writes and
+   drain or export pending records before any Worker downgrade. Restoring an old snapshot alone loses
+   later enrollments and delivery records. Transfers created before this Worker lack a stored originating
+   device and retain the sender fingerprint check until expiry.
+
+Run `pnpm --filter @sealed/relay exec vitest run test/signal.test.ts test/paired.test.ts` for device binding,
+revocation, prekey targeting, independent ACKs, self-copies and compatible readers.
 
 ## Secrets and variables
 

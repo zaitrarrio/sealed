@@ -8,7 +8,6 @@ import {
   ApproveRequest,
   decodeHybridWrap,
   CreatePlacementRequest,
-  HybridDeliverRequest,
   RegisterDirectoryRequest,
   SignalLimits,
   SignalPaths,
@@ -31,6 +30,7 @@ import {
   missingShards,
   recoverPlacement as recoverPlacementCore,
 } from "@sealed/core";
+import { mountHybridDelivery } from "./hybrid-delivery";
 import { mountInvitations } from "./invitations";
 import type { Hono } from "hono";
 import { deviceAuth, hasDeviceSignature, jsonBody, rawBody, requireBearer, transferIdFromClaimToken, type AppContext, type AppEnv } from "./auth";
@@ -132,89 +132,7 @@ export function mountSignal(app: Hono<AppEnv>): void {
 
   mountInvitations(app);
 
-  app.post(SignalPaths.hybridPrekeys(":fp"), async (c) => {
-    const fp = c.req.param("fp") ?? "";
-    const auth = await deviceAuth(c);
-    if (auth.fp !== fp) throw Errors.forbidden();
-    const body = (await jsonBody(c)) as { device?: string; prekeys?: unknown[] };
-    if (!body.device || !Array.isArray(body.prekeys) || body.prekeys.length > 20) throw Errors.badRequest("prekeys required");
-    for (const prekey of body.prekeys) {
-      const encoded = JSON.stringify(prekey);
-      if (encoded.length > SignalLimits.maxHybridPrekeyBytes) throw Errors.badRequest("hybrid prekey too large");
-      const id = (prekey as { id?: string }).id;
-      const expires = (prekey as { expires?: number }).expires;
-      if (!id || !expires) throw Errors.badRequest("malformed hybrid prekey");
-      await c.env.DB.prepare(
-        "INSERT OR IGNORE INTO hybrid_prekeys (fp, device, prekey_id, bundle, expires_at, claimed) VALUES (?, ?, ?, ?, ?, 0)",
-      )
-        .bind(fp, body.device, id, encoded, Math.floor(expires / 1000))
-        .run();
-    }
-    return c.json({ uploaded: body.prekeys.length });
-  });
-
-  app.post(SignalPaths.hybridClaimPrekeys(":fp"), async (c) => {
-    await deviceAuth(c);
-    const fp = c.req.param("fp") ?? "";
-    const row = await c.env.DB.prepare(
-      "UPDATE hybrid_prekeys SET claimed = 1 WHERE rowid = (SELECT rowid FROM hybrid_prekeys WHERE fp = ? AND claimed = 0 AND expires_at > ? LIMIT 1) RETURNING device, prekey_id, bundle",
-    )
-      .bind(fp, nowSeconds())
-      .first<{ device: string; prekey_id: string; bundle: string }>();
-    if (!row) throw Errors.notFound("no hybrid prekeys");
-    return c.json({ device: row.device, prekey: JSON.parse(row.bundle) });
-  });
-
-  app.post(SignalPaths.hybridMailbox(":fp"), async (c) => {
-    const fp = c.req.param("fp") ?? "";
-    if (!isB64Id(fp, FINGERPRINT_BYTES)) throw Errors.notFound();
-    const auth = await deviceAuth(c);
-    const body = jsonParse(HybridDeliverRequest, await jsonBody(c));
-    if (!isB64Id(body.transfer_id, TRANSFER_ID_BYTES)) throw Errors.badRequest("transfer_id must be 16 bytes");
-    const t = transferStub(c.env, body.transfer_id);
-    const { expiresAt } = unwrap(await t.grant(auth.fp, fp, []));
-    const now = nowSeconds();
-    const mailboxExpires = Math.min(expiresAt, now + 30 * 86400);
-    for (const wrap of body.wraps) {
-      let bytes: Uint8Array;
-      try {
-        bytes = fromB64url(wrap.wrap);
-      } catch {
-        throw Errors.badRequest("wrap must be base64url");
-      }
-      if (bytes.length <= 1024) throw Errors.badRequest("classical wraps cannot carry a hybrid transfer");
-      if (bytes.length > SignalLimits.maxHybridWrapBytes) throw Errors.tooLarge("hybrid wrap too large");
-      await c.env.DB.prepare(
-        "INSERT OR REPLACE INTO hybrid_mailbox (transfer_id, recipient_fp, device, sender_fp, prekey_id, wrap, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-        .bind(body.transfer_id, fp, wrap.device, auth.fp, wrap.prekey_id, wrap.wrap, now, mailboxExpires)
-        .run();
-    }
-    const devices = await identityStub(c.env, fp).activeDeviceIds();
-    if (!devices) throw Errors.notFound("unknown recipient identity");
-    unwrap(await t.grant(auth.fp, fp, devices));
-    await identityStub(c.env, fp).nudgeMailbox(body.transfer_id);
-    return c.json(OK);
-  });
-
-  app.get(SignalPaths.myHybridMailbox(), async (c) => {
-    const auth = await deviceAuth(c);
-    const rows = await c.env.DB.prepare(
-      "SELECT transfer_id, device, sender_fp, prekey_id, wrap, expires_at FROM hybrid_mailbox WHERE recipient_fp = ? AND expires_at > ?",
-    )
-      .bind(auth.fp, nowSeconds())
-      .all<{ transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }>();
-    c.header("cache-control", "no-store");
-    return c.json({ items: rows.results });
-  });
-
-  app.delete(SignalPaths.myHybridMailboxItem(":transferId"), async (c) => {
-    const transferId = c.req.param("transferId") ?? "";
-    if (!isB64Id(transferId, TRANSFER_ID_BYTES)) throw Errors.notFound();
-    const auth = await deviceAuth(c);
-    await c.env.DB.prepare("DELETE FROM hybrid_mailbox WHERE recipient_fp = ? AND transfer_id = ?").bind(auth.fp, transferId).run();
-    return c.json(OK);
-  });
+  mountHybridDelivery(app);
 
   app.post(SignalPaths.vaultRecipient(":fp"), async (c) => {
     const auth = await deviceAuth(c, { maxBody: VAULT_EVENT_LIMIT + 16384 });
@@ -349,28 +267,6 @@ export function mountSignal(app: Hono<AppEnv>): void {
     } catch (e) {
       throw Errors.conflict(e instanceof Error ? e.message : "insufficient-shards");
     }
-  });
-
-  app.put(SignalPaths.identityDevice(":fp"), async (c) => {
-    const fp = c.req.param("fp") ?? "";
-    const auth = await deviceAuth(c);
-    if (auth.fp !== fp) throw Errors.forbidden();
-    const body = (await jsonBody(c)) as { hybrid_device?: unknown };
-    readPublicDevice(body.hybrid_device);
-    await c.env.DB.prepare(
-      "INSERT INTO hybrid_devices (fp, hybrid_device, updated_at) VALUES (?, ?, ?) ON CONFLICT(fp) DO UPDATE SET hybrid_device = excluded.hybrid_device, updated_at = excluded.updated_at",
-    )
-      .bind(fp, JSON.stringify(body.hybrid_device), nowSeconds())
-      .run();
-    return c.json(OK);
-  });
-
-  app.get(SignalPaths.identityDevice(":fp"), async (c) => {
-    await deviceAuth(c);
-    const fp = c.req.param("fp") ?? "";
-    const row = await c.env.DB.prepare("SELECT hybrid_device FROM hybrid_devices WHERE fp = ?").bind(fp).first<{ hybrid_device: string }>();
-    if (!row) throw Errors.notFound("incompatible-recipient");
-    return c.json({ hybrid_device: JSON.parse(row.hybrid_device) });
   });
 
   app.put(SignalPaths.senderHybrid(":id"), async (c) => {
