@@ -1,3 +1,4 @@
+import { AppState } from "react-native";
 import { VaultBrowser } from "@sealed/core";
 import { useEffect, useMemo, useReducer } from "react";
 import { listContacts } from "./contacts-store";
@@ -10,6 +11,7 @@ export function useVaultBrowser(initial: string) {
   const { active, presence, client } = useSession();
   const [, notify] = useReducer(n => n + 1, 0);
   const browser = useMemo(() => new VaultBrowser({
+    foreground: () => AppState.currentState === "active",
     exchange: vaultExchange, sync: syncVaults, receipt: appendReceipt,
     contacts: async () => (await listContacts()).flatMap(c => c.hybridDeviceId && !c.blocked ?
       [{ id: c.hybridDeviceId, name: c.displayName }] : []),
@@ -22,12 +24,17 @@ export function useVaultBrowser(initial: string) {
     const timer = setInterval(() => { void browser.refresh(); }, 15000);
     return () => { browser.dispose(); clearInterval(timer); off?.(); };
   }, [browser, active, presence]);
-  const expiry = browser.reader?.expiresAt ?? (browser.pending ? browser.state?.request?.expiresAt : undefined);
+  const reader = browser.reader;
+  const expiry = reader?.expiresAt ?? (browser.pending ? browser.state?.request?.expiresAt : undefined);
   useEffect(() => {
     if (!expiry) return;
-    const timer = setTimeout(() => browser.expire(), Math.max(0, expiry - Date.now()) + 1);
+    // A backward wall-clock adjustment cannot extend an existing read window.
+    const timer = setTimeout(() => {
+      if (reader && browser.reader === reader) browser.endReader();
+      else browser.expire();
+    }, Math.max(0, expiry - Date.now()) + 1);
     return () => clearTimeout(timer);
-  }, [expiry, browser]);
+  }, [expiry, browser, reader]);
   return browser;
 }
 

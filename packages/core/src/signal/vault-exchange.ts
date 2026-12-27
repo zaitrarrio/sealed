@@ -7,7 +7,7 @@ import {
   type Vault, type VaultRequest, type VaultVote, type VaultWithdrawal,
 } from "../enterprise/vault";
 import { VAULT_EVENT_LIMIT, type VaultDelivery } from "../protocol/signal-api";
-import { findVault, vaultName, type SharedState, type VaultIndex, type VaultItem, type VaultRepository } from "./vault-index";
+import { findVault, requireReviewableVault, vaultName, type SharedState, type VaultIndex, type VaultItem, type VaultRepository } from "./vault-index";
 import { parseOpenedLibrary, type VaultFile } from "./vault-library";
 
 export interface VaultPeer { fp: string; public: PublicDevice; activeDevices: string[] }
@@ -23,6 +23,15 @@ type Message =
   | { type: "withdrawal"; withdrawal: VaultWithdrawal };
 
 const context = (id: string, expiresAt: number) => "sealed/signal/vault-event/1/" + id + "/" + expiresAt;
+
+function readMessage(device: Device, sender: PublicDevice, event: VaultDelivery): Message {
+  const bytes = open(device, sender, context(event.id, event.expiresAt), event.packet);
+  try { return JSON.parse(fromUtf8(bytes)) as Message; }
+  finally { bytes.fill(0); }
+}
+
+/** Only invalid or unrelated protocol messages can be deferred. Storage failures must propagate. */
+class DeferredVaultMessage extends Error {}
 
 function queue(index: VaultIndex, sender: Device, to: PublicDevice, message: Message, expiresAt: number) {
   if (to.id === sender.public.id) return;
@@ -140,7 +149,6 @@ export class VaultExchange {
   constructor(readonly repo: VaultRepository, readonly transport: VaultTransport) {}
 
   async sync() {
-    const { device } = this.repo;
     let index = await this.repo.read();
     const delivered = new Set<string>();
     for (const entry of index.outbox) {
@@ -157,6 +165,11 @@ export class VaultExchange {
       await this.repo.update(index.generation, draft => { draft.outbox = draft.outbox.filter(e => !delivered.has(e.id)); });
       index = await this.repo.read();
     }
+    return this.reconcile(index);
+  }
+
+  private async reconcile(index: VaultIndex, release?: { vault: Vault; request: VaultRequest }) {
+    const { device } = this.repo;
     let after = 0;
     // Iterate in arrival order. Keep unprocessed IDs eligible for later reconciliation.
     for (;;) {
@@ -166,19 +179,40 @@ export class VaultExchange {
         after = event.seq;
         const key = event.sender + "/" + event.id;
         if (index.seen.includes(key) || event.packet.recipient !== device.public.id || event.expiresAt <= Date.now()) continue;
+        let sender: VaultPeer;
+        let message: Message;
+        let relevant = false;
         try {
-          const sender = await this.transport.resolve(event.packet.sender);
-          if (sender.fp !== event.sender || !sender.activeDevices.includes(event.device)) continue;
-          const bytes = open(device, sender.public, context(event.id, event.expiresAt), event.packet);
-          try {
-            const message = JSON.parse(fromUtf8(bytes)) as Message;
-            await this.repo.update(index.generation, draft => {
-              receive(draft, sender.public, event.device, message);
-              draft.seen = [...draft.seen, key].slice(-4096);
-            });
-          } finally { bytes.fill(0); }
-        } catch {
-          // An unrelated, stale or out-of-order packet cannot authorize access or suppress later packets.
+          // Before release, use the signed roster to authenticate a possible decision
+          // even when refreshing the contact fails. An unverified sender label alone
+          // must not let an unrelated packet block a read.
+          const holder = release?.vault.holders.find(h => h.id === event.packet.sender);
+          if (holder && release) {
+            message = readMessage(device, holder, event);
+            relevant = message?.type === "decision" && message.vote?.vaultId === release.vault.id &&
+              message.vote?.requestId === release.request.id;
+            sender = await this.transport.resolve(holder.id);
+            if (sender.public.id !== holder.id) throw new Error("Custodian changed");
+          } else {
+            sender = await this.transport.resolve(event.packet.sender);
+            message = readMessage(device, sender.public, event);
+          }
+          if (sender.fp !== event.sender || !sender.activeDevices.includes(event.device)) throw new Error("Unexpected signing device");
+        } catch (error) {
+          if (relevant) throw new Error("Could not verify a pending custodian decision. Refresh before opening.", { cause: error });
+          continue;
+        }
+        try {
+          await this.repo.update(index.generation, draft => {
+            try { receive(draft, sender.public, event.device, message); }
+            catch (error) {
+              if (relevant) throw error;
+              throw new DeferredVaultMessage("Unrelated, stale or out-of-order vault message", { cause: error });
+            }
+            draft.seen = [...draft.seen, key].slice(-4096);
+          });
+        } catch (error) {
+          if (!(error instanceof DeferredVaultMessage)) throw error;
         }
         index = await this.repo.read();
       }
@@ -261,11 +295,25 @@ export class VaultExchange {
           const peer = await this.transport.resolve(vote.voter);
           if (!peer.activeDevices.includes(votedBy?.[vote.voter] ?? "")) throw new Error("Verify the custodian again before opening.");
         }
+        if (request.action === "rotate") {
+          for (const holder of request.rotation!.holders) {
+            if (holder.id === device.public.id) continue;
+            const peer = await this.transport.resolve(holder.id);
+            if (!peer.activeDevices.length || hash(peer.public) !== hash(holder)) {
+              throw new Error("Verify replacement custodians again before applying the new roster.");
+            }
+          }
+        }
+        // User verification and chain refreshes may have taken time. Check for
+        // decisions delivered during those awaits before reconstructing any key.
+        const latest = await this.reconcile(await this.repo.read(), { vault, request });
+        if (latest.generation !== draft.generation) throw new Error("Review updated decisions before opening.");
         if (request.action === "renew" || request.action === "rotate") {
           this.repo.backend.writable();
           const next = request.action === "renew" ? await renewVault(vault, request, device, votes, withdrawals)
             : await rotateVault(vault, request, device, votes, request.rotation!.holders, withdrawals);
           verifyVault(next, device.public, vault);
+          requireReviewableVault(next);
           publishRevision(draft, device, entry, next);
         } else {
           const bytes = await openVault(vault, request, device, votes, withdrawals);

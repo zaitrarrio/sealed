@@ -15,6 +15,7 @@ export const toggleVaultChoice = (choices: string[], id: string) =>
 
 type Reader = Awaited<ReturnType<VaultExchange["complete"]>>;
 export interface VaultServices {
+  foreground?(): boolean;
   exchange(): Promise<VaultExchange>;
   sync(): Promise<VaultIndex>;
   contacts(): Promise<{ id: string; name: string }[]>;
@@ -264,7 +265,7 @@ export class VaultBrowser {
     const epoch = this.epoch;
     return this.run(async ({ repo }) => {
       const file = this.personal ? await repo.readFile(row.id) : this.reader?.files[Number(row.id)];
-      if (!file || !this.readable || epoch !== this.epoch || !this.alive) { file?.bytes.fill(0); throw new Error("Reader closed"); }
+      if (!file || !this.readable || this.services.foreground?.() === false || epoch !== this.epoch || !this.alive) { file?.bytes.fill(0); throw new Error("Reader closed"); }
       this.preview = { ...file, id: row.id };
       this.show("Preview");
       if (this.personal) await this.services.receipt("open", row.id);
@@ -281,15 +282,17 @@ export class VaultBrowser {
   }
   complete() {
     const epoch = this.epoch;
+    const target = this.selected;
     return this.run(async (exchange, index) => {
       if (this.warning) throw new Error("Reconnect and refresh before opening.");
       const current = await this.services.sync();
+      if (!this.alive || this.epoch !== epoch || target !== this.selected) return;
       if (current.generation !== index.generation) throw new Error("Review updated decisions before opening.");
-      const reader = await exchange.complete(index, this.selected);
+      const reader = await exchange.complete(index, target);
       if (reader) {
         try {
           await this.services.receipt("open", reader.request);
-          if (this.epoch !== epoch || !this.alive || Date.now() >= reader.expiresAt) throw new Error("Reader closed");
+          if (this.epoch !== epoch || !this.alive || this.services.foreground?.() === false || Date.now() >= reader.expiresAt) throw new Error("Reader closed");
           vaultRows(reader.files.map((f, i) => ({ ...f, size: f.bytes.length, id: String(i) })));
           this.reader = reader;
           this.enter("");

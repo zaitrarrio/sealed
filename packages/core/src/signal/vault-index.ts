@@ -185,6 +185,13 @@ function checkFiles(files: VaultFile[]) {
   }
 }
 
+/** Leave room for the signed request, sender key, name, purpose and AEAD tag. */
+export function requireReviewableVault(vault: Vault) {
+  if (utf8(JSON.stringify(vault)).length + 18 * 1024 > VAULT_EVENT_LIMIT * 3 / 4) {
+    throw new Error("The signed review packet would exceed 480 KiB. Choose fewer files or a smaller roster.");
+  }
+}
+
 export class VaultRepository {
   constructor(readonly device: Device, readonly backend: VaultBackend) {}
 
@@ -295,11 +302,7 @@ export class VaultRepository {
       if (item.state || item.history.length) throw new Error("Protected vaults are read only.");
       const created = await createSharedLibrary(this.device, item.holders, item.threshold, files, { circle: item.kind === "circle" });
       created.libraryKey.fill(0);
-      // Reserve room for the signed request, sender key, name, purpose and AEAD tag.
-      // Fail before replacing the draft if an ordinary read could never be delivered.
-      if (utf8(JSON.stringify(created.vault)).length + 18 * 1024 > VAULT_EVENT_LIMIT * 3 / 4) {
-        throw new Error("The signed review packet would exceed 480 KiB. Choose fewer or smaller files.");
-      }
+      requireReviewableVault(created.vault);
       item.id = vaultId = created.vault.id;
       item.state = { vault: created.vault, files: created.files, kind: item.kind, threshold: item.threshold, request: null, votes: [] };
       for (const log of index.log) if (log.id === id) log.id = vaultId;

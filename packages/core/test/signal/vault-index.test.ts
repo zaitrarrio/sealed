@@ -6,6 +6,7 @@ import {
   VaultRepository, browseVault, findVault, vaultRows, type VaultBackend, type SealedIndex,
 } from "../../src/signal/vault-index";
 import { VaultExchange, vaultStatus, type VaultTransport } from "../../src/signal/vault-exchange";
+import { VaultBrowser } from "../../src/signal/vault-browser";
 
 const file = (path = "sample.txt") => ({ path, bytes: new TextEncoder().encode("local synthetic content"), mediaType: "text/plain" });
 afterEach(() => { vi.useRealTimers(); });
@@ -129,7 +130,7 @@ function network(n: number) {
   const revoked = new Set<string>();
   let online = true;
   const clients = devices.map(device => {
-    const { repo, relaunch } = durable(device);
+    const { repo, relaunch, backing } = durable(device);
     const transport: VaultTransport = {
       async resolve(id) {
         const peer = devices.find(p => p.public.id === id)!;
@@ -144,10 +145,109 @@ function network(n: number) {
         return { events: events.filter(e => e.packet.recipient === device.public.id && e.seq > after && e.expiresAt > Date.now()).slice(0, 8) };
       },
     };
-    return { repo, x: new VaultExchange(repo, transport), restart: () => new VaultExchange(relaunch(), transport) };
+    return { repo, backing, x: new VaultExchange(repo, transport), restart: () => new VaultExchange(relaunch(), transport) };
   });
   return { clients, roster: devices.map(d => d.public), revoked, events, connect: (value: boolean) => { online = value; } };
 }
+
+/** Reach quorum with the owner and one peer, leaving any additional holders free to deny. */
+async function readyData(net: ReturnType<typeof network>, name: string, expansion = false) {
+  const { repo, x } = net.clients[0]!;
+  const peer = net.clients[1]!.x;
+  const roster = expansion ? net.roster.slice(0, 2) : net.roster;
+  const draft = await repo.draft((await repo.read()).generation, name, "data", roster, 2);
+  const data = expansion ? { ...file(), bytes: new Uint8Array(157 * 1024) } : file();
+  const id = await repo.protect((await repo.read()).generation, draft, [data]);
+  if (expansion) await x.request(await repo.read(), id, "new custodians", "rotate", 30, net.roster);
+  else await x.request(await repo.read(), id, "read");
+  await x.decide(await x.sync(), id, true);
+  await peer.decide(await peer.sync(), id, true);
+  await peer.sync();
+  const index = await x.sync();
+  expect(vaultStatus(findVault(index, id).state!)).toBe("Ready");
+  return { id, index };
+}
+
+it("S09 catches a denial sent during verification and fails closed on unresolved senders and write errors", async () => {
+  const net = network(3);
+  const { x, repo, backing } = net.clients[0]!;
+  const late = net.clients[2]!.x;
+  const { id, index } = await readyData(net, "Survey");
+  await late.decide(await late.sync(), id, false);
+  expect(vaultStatus(findVault(await x.sync(), id).state!)).toBe("Ready");
+
+  const confirm = repo.backend.confirm;
+  repo.backend.confirm = async operation => {
+    await confirm(operation);
+    await late.sync(); // The third custodian's signed denial arrives during the owner's prompt.
+  };
+  const resolve = x.transport.resolve;
+  x.transport.resolve = async key => {
+    if (key === late.repo.device.public.id) throw new Error("contact unavailable");
+    return resolve(key);
+  };
+  await expect(x.complete(index, id)).rejects.toThrow("pending custodian decision");
+  expect((await repo.read()).generation).toBe(index.generation);
+
+  repo.backend.confirm = confirm;
+  x.transport.resolve = resolve;
+  backing.fail = true;
+  await expect(x.sync()).rejects.toThrow("interrupted write");
+  await expect(x.complete(index, id)).rejects.toThrow("interrupted write");
+  backing.fail = false;
+  await expect(x.complete(index, id)).rejects.toThrow("Review updated decisions");
+  const final = findVault(await repo.read(), id).state!;
+  expect(vaultStatus(final)).toBe("Denied");
+  expect(final.consumed).toBeFalsy();
+}, 90000);
+
+it("S09 rejects inactive and changed replacements and roster growth that would make future reads undeliverable", async () => {
+  const net = network(4);
+  const { x, repo } = net.clients[0]!;
+  // The original two-person vault and its signed four-person proposal both fit.
+  // Encrypting two more shares would exceed the connected read packet limit.
+  const { id, index } = await readyData(net, "Field notes", true);
+  const joining = net.roster[3]!.id;
+  net.revoked.add(joining);
+  await expect(x.complete(index, id)).rejects.toThrow("replacement custodians");
+  net.revoked.clear();
+  const resolve = x.transport.resolve;
+  x.transport.resolve = key => resolve(key === joining ? net.roster[1]!.id : key);
+  await expect(x.complete(index, id)).rejects.toThrow("replacement custodians");
+  x.transport.resolve = resolve;
+  await expect(x.complete(index, id)).rejects.toThrow("480 KiB");
+  const original = await repo.read();
+  expect(original.generation).toBe(index.generation);
+  expect(findVault(original, id).holders).toEqual(net.roster.slice(0, 2));
+  expect(findVault(original, id).state!.vault.revision).toBe(1);
+}, 120000);
+
+it("S09 cannot redirect an open to a second ready vault while refreshing", async () => {
+  const net = network(2);
+  const { x, repo, backing } = net.clients[0]!;
+  const first = await readyData(net, "First");
+  const second = await readyData(net, "Second");
+  const approvals = backing.operations.length;
+  const browser: VaultBrowser = new VaultBrowser({
+    exchange: async () => x,
+    contacts: async () => [],
+    receipt: async () => { throw new Error("No file may open"); },
+    sync: async () => {
+      if (browser.selected === first.id) browser.choose(second.id);
+      return second.index;
+    },
+  }, () => {}, first.id);
+  browser.index = second.index;
+  await browser.complete();
+  browser.dispose();
+  expect(browser.selected).toBe(second.id);
+  expect(browser.error).toBe("");
+  expect(browser.reader).toBeNull();
+  expect(backing.operations).toHaveLength(approvals);
+  const after = await repo.read();
+  expect(after.generation).toBe(second.index.generation);
+  for (const { id } of [first, second]) expect(vaultStatus(findVault(after, id).state!)).toBe("Ready");
+}, 90000);
 
 it("S09 three of five requires owner, tracks revocation, survives retry and consumes a single read", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
