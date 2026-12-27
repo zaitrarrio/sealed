@@ -58,6 +58,9 @@ class Session {
   prekeys: IdbPrekeyStore | null = null;
 
   constructor() {
+    // The optimized standard entry can load this singleton before the shared
+    // protocol chunk finishes initialization. Resolve the client on first use.
+    let initialClient: RelayClient | undefined;
     this.state = {
       status: "loading",
       keys: null,
@@ -65,7 +68,9 @@ class Session {
       settings: {},
       chain: null,
       relayUrl: env.relayUrl,
-      client: new RelayClient({ baseUrl: env.relayUrl }),
+      get client() {
+        return initialClient ??= new RelayClient({ baseUrl: env.relayUrl });
+      },
       presence: null,
       active: false,
     };
