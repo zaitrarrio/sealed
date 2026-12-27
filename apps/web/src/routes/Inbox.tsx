@@ -1,5 +1,6 @@
 /** Stored contact deliveries and live transfers. Open broadcasts are a separate, explicit listener. */
 import type { FileActivity, MailboxItem, Manifest } from "@sealed/core";
+import { stagedReceive } from "@sealed/core/signal/receive-commit";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { DirectReceive } from "../components/direct-receive";
@@ -12,7 +13,7 @@ import { claimArrival, dismissLive, refreshInbox, removeInboxItem, useInbox } fr
 import type { IncomingLive } from "../lib/live";
 import { openInboxItem } from "../lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../lib/received";
-import { useSession } from "../lib/session";
+import { session, useSession } from "../lib/session";
 import { lastPlacementId } from "../lib/place-share";
 import { kvGet } from "../lib/idb";
 import { listContacts } from "../lib/contacts-store";
@@ -62,7 +63,7 @@ export function InboxPage() {
   const inbox = useInbox();
   const [names, setNames] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
-  const [sinks] = useState(() => new Map<string, ReceiveSink>());
+  const [sinks] = useState(() => new Map<string, ReturnType<typeof stagedReceive>>());
   const [now, setNow] = useState(Date.now);
   const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
   const { history, error } = useActivity();
@@ -84,7 +85,7 @@ export function InboxPage() {
     const timer = window.setInterval(() => setNow(Date.now()), 5000);
     return () => {
       clearInterval(timer);
-      for (const sink of sinks.values()) void sink.discard();
+      for (const job of sinks.values()) job.detach();
       sinks.clear();
     };
   }, [sinks]);
@@ -121,27 +122,42 @@ export function InboxPage() {
     if (sinks.has(id) || !inbox.items.includes(item)) return;
     if (item.expires_at * 1000 <= Date.now()) { setNow(Date.now()); return; }
     const sink = new ReceiveSink();
-    sinks.set(id, sink);
+    const job = stagedReceive(sink);
+    sinks.set(id, job);
+    const sameOwner = () => session.getSnapshot().profile.fingerprint === s.profile.fingerprint &&
+      session.getSnapshot().keys === s.keys && session.getSnapshot().active;
     let manifest: Manifest | null = null;
     function update(done: number, total: number, extra?: Partial<Opened>) {
-      if (sinks.get(id) === sink) setOpened(o => ({ ...o, [id]: { item, manifest, done, total, ...extra } }));
+      if (job.attached) setOpened(o => ({ ...o, [id]: { item, manifest, done, total, ...extra } }));
     }
     update(0, 0);
-    openInboxItem(item, sink, update, m => {
+    function progress(done: number, total: number) {
+      // Until verification completes it is safe to abort, leaving the mailbox intact.
+      job.assertAttached();
+      if (!sameOwner()) throw new Error("Device changed.");
+      update(done, total);
+    }
+    openInboxItem(item, sink, progress, m => {
       manifest = m;
-      update(0, m.files.reduce((a, f) => a + f.size, 0));
-    }).then(m => {
-      if (sinks.get(id) !== sink) { void sink.discard(); return; }
-      update(1, 1, { manifest: m, files: [...sink.files] });
+      progress(0, m.files.reduce((a, f) => a + f.size, 0));
+    }).then(async m => {
+      // The relay may already have deleted its copy. Finish retention even if
+      // navigation occurred while the acknowledgment was in flight.
+      if (!sameOwner()) return;
+      const files = [...sink.files];
+      update(1, 1, { manifest: m, files });
       removeInboxItem(id);
-      void persistDelivery(id, [...sink.files], item.sender_fp).then(cached => {
-        if (!cached) setMessage("Save these files before leaving. Local history keeps copies up to 8 MiB and 99 files per transfer.");
-      }).catch(() => setMessage("Could not retain a local copy. Save the files before leaving."));
-    }).catch((e: unknown) => {
+      try {
+        const cached = await persistDelivery(id, files, item.sender_fp, !job.attached);
+        if (job.attached && !cached) setMessage("Save these files before leaving. Local history keeps copies up to 8 MiB and 99 files per transfer.");
+      } catch {
+        if (job.attached) setMessage("Could not retain a local copy. Save the files before leaving.");
+      }
+    }, (e: unknown) => {
       update(0, 0, { error: errorMessage(e) });
-      sinks.delete(id);
-      void sink.discard();
-    });
+      if (sinks.get(id) === job) sinks.delete(id);
+      job.detach();
+    }).finally(job.finish);
   };
   openRef.current = open;
 

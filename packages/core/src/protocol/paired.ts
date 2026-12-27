@@ -18,6 +18,7 @@ import { downloadTransfer } from "./direct";
 import type { Device, PublicDevice } from "../enterprise/crypto";
 import { decodeHybridWrap, encodeHybridWrap, refuseHandledPackage, refuseInactiveDevice, wrapHybridCek } from "../signal/index";
 import { recipientFromPrekey } from "../signal/hybrid-device";
+import { commitHybridDownload } from "../signal/receive-commit";
 import type { HybridPrekeyPublic } from "../signal/contracts";
 
 /** Prekey id used when wrapping directly to a device agreement key (no prekey available). */
@@ -319,8 +320,7 @@ export async function receiveHybridPaired(o: {
       ...(o.onManifest ? { onManifest: o.onManifest } : {}),
       ...(o.onProgress ? { onProgress: (p) => o.onProgress!(p.bytesDone, p.totalBytes) } : {}),
     });
-    await o.client.ackHybridMailbox(o.item.transfer_id);
-    await o.onHandled?.(o.item.transfer_id);
+    await commitHybridDownload(o.item.transfer_id, o.onHandled, id => o.client.ackHybridMailbox(id));
     return manifest;
   } finally {
     cek.fill(0);

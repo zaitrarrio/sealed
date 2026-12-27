@@ -439,7 +439,15 @@ it("delivers authenticated hybrid files through Inbox once, without reclaiming a
   const args = { client: b.client, item, recipient, sender: sender.public, prekeyOpener: prekey.secret.device,
     device: b.device, sink, requireSigner: a.device.signing.publicKey };
   await expect(receiveHybridPaired({ ...args, item: {...item, transfer_id: toB64url(randomBytes(16))} })).rejects.toThrow();
-  await receiveHybridPaired(args);
+  const staged = new MemorySink();
+  await expect(receiveHybridPaired({
+    ...args, sink: staged, onHandled: async () => { throw new Error("replay storage full"); },
+  })).rejects.toThrow("replay storage full");
+  expect(staged.bytes("one.bin")).toEqual(data);
+  await expect(b.client.hybridMailbox()).resolves.toMatchObject({ items: [{ transfer_id: item.transfer_id }] });
+  const handled: string[] = [];
+  await receiveHybridPaired({ ...args, onHandled: id => { handled.push(id); } });
+  expect(handled).toEqual([item.transfer_id]);
   expect(sink.bytes("one.bin")).toEqual(data);
   await expect(b.client.hybridMailbox()).resolves.toMatchObject({ items: [] });
   await expect(receiveHybridPaired({ ...args, handled: [item.transfer_id] })).rejects.toThrow();

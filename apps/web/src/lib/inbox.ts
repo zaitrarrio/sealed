@@ -5,6 +5,8 @@
  */
 import { activityHistory } from "./activity";
 import { incomingDeliveries, RelayError, type MailboxItem } from "@sealed/core";
+import { liveDeliveryId, retryHybridAcknowledgements, stagedReceive } from "@sealed/core/signal/receive-commit";
+import { listHandledPackages } from "./hybrid-store";
 import { useSyncExternalStore } from "react";
 import { persistDelivery } from "./delivery-cache";
 import { getContact, listContacts } from "./contacts-store";
@@ -80,10 +82,13 @@ async function loadMailbox(): Promise<void> {
       }) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
     ]);
     if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const handled = hybrid.items.length ? await listHandledPackages() : [];
+    if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const committed = retryHybridAcknowledgements(hybrid.items, handled, id => s.client.ackHybridMailbox(id));
     const previous = new Map(state.items.map(item => [item.transfer_id, item.created_at]));
     const deliveries = [
-      ...classical,
-      ...hybrid.items.map((h) => ({
+      ...classical.filter(item => !committed.has(item.transfer_id)),
+      ...hybrid.items.filter(item => !committed.has(item.transfer_id)).map((h) => ({
         transfer_id: h.transfer_id,
         sender_fp: h.sender_fp,
         sender_device: h.device,
@@ -137,10 +142,18 @@ export function removeInboxItem(transferId: string): void {
   set({ items: state.items.filter((i) => i.transfer_id !== transferId) });
 }
 
+const retaining = new WeakMap<ReceiveSink, ReturnType<typeof stagedReceive>>();
+function releaseLiveSink(sink: ReceiveSink | undefined) {
+  if (!sink) return;
+  const job = retaining.get(sink);
+  if (job) job.detach();
+  else void sink.discard().catch(() => undefined);
+}
+
 export function dismissLive(id: string): void {
   const sink = liveSinks.get(id);
   liveSinks.delete(id);
-  void sink?.discard();
+  releaseLiveSink(sink);
   const liveFiles = { ...state.liveFiles };
   delete liveFiles[id];
   set({ live: state.live.filter((l) => l.id !== id), liveFiles });
@@ -185,13 +198,24 @@ export function attachInbox(suspended = false): void {
         return sink;
       },
       onUpdate: (t) => {
-        const others = state.live.filter((l) => l.id !== t.id);
-        const patch: Partial<InboxState> = { live: [t, ...others] };
+        if (attachedTo !== presence) return;
+        const id = liveDeliveryId(t);
+        const others = state.live.filter((l) => l.id !== t.id && l.id !== id);
+        const patch: Partial<InboxState> = { live: [{ ...t, id }, ...others] };
         if (t.status === "done") {
           const sink = liveSinks.get(t.id);
-          if (sink && !state.liveFiles[t.id]) {
-            patch.liveFiles = { ...state.liveFiles, [t.id]: [...sink.files] };
-            void persistDelivery(t.id, sink.files, t.fromFp, true).catch(() => set({ error: "Could not save this live transfer to history. Save the files now." }));
+          if (sink && !state.liveFiles[id]) {
+            liveSinks.delete(t.id);
+            liveSinks.set(id, sink);
+            patch.liveFiles = { ...state.liveFiles, [id]: [...sink.files] };
+            const job = stagedReceive(sink);
+            retaining.set(sink, job);
+            const warn = () => {
+              if (job.attached) set({ error: "Could not retain a local copy of this live transfer. Save the files now." });
+            };
+            void persistDelivery(id, [...sink.files], t.fromFp, true)
+              .then(cached => { if (!cached) warn(); }, warn)
+              .finally(job.finish);
           }
         }
         set(patch);
@@ -213,7 +237,7 @@ export async function watchContacts(): Promise<void> {
 function detach(): void {
   knownStored = null;
   claimedArrivals.clear();
-  for (const sink of liveSinks.values()) void sink.discard();
+  for (const sink of liveSinks.values()) releaseLiveSink(sink);
   liveSinks.clear();
   set({ items: [], arrivals: [], live: [], liveFiles: {}, error: null, loading: false });
   stopLive?.();

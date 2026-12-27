@@ -5,6 +5,8 @@
  */
 import { activityHistory } from "./activity";
 import { incomingDeliveries, RelayError, type MailboxItem } from "@sealed/core";
+import { liveDeliveryId, retryHybridAcknowledgements, releaseNativeSink } from "@sealed/core/signal/receive-commit";
+import { listHandledPackages } from "./hybrid-store";
 import { useSyncExternalStore } from "react";
 import { recordReceived } from "./activity";
 import { getContact, listContacts } from "./contacts-store";
@@ -80,10 +82,13 @@ async function loadMailbox(): Promise<void> {
       }) as Promise<{ items: { transfer_id: string; device: string; sender_fp: string; prekey_id: string | null; wrap: string; expires_at: number }[] }>,
     ]);
     if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const handled = hybrid.items.length ? await listHandledPackages() : [];
+    if (session.getSnapshot().client !== s.client || !session.getSnapshot().active) return;
+    const committed = retryHybridAcknowledgements(hybrid.items, handled, id => s.client.ackHybridMailbox(id));
     const previous = new Map(state.items.map(item => [item.transfer_id, item.created_at]));
     const deliveries = [
-      ...classical,
-      ...hybrid.items.map((h) => ({
+      ...classical.filter(item => !committed.has(item.transfer_id)),
+      ...hybrid.items.filter(item => !committed.has(item.transfer_id)).map((h) => ({
         transfer_id: h.transfer_id,
         sender_fp: h.sender_fp,
         sender_device: h.device,
@@ -140,7 +145,7 @@ export function removeInboxItem(transferId: string): void {
 export function dismissLive(id: string): void {
   const sink = liveSinks.get(id);
   liveSinks.delete(id);
-  void sink?.discard();
+  releaseNativeSink(sink, Boolean(state.liveFiles[id]));
   const liveFiles = { ...state.liveFiles };
   delete liveFiles[id];
   set({ live: state.live.filter((l) => l.id !== id), liveFiles });
@@ -187,13 +192,17 @@ export function attachInbox(suspended = false): void {
         return sink;
       },
       onUpdate: (t) => {
-        const others = state.live.filter((l) => l.id !== t.id);
-        const patch: Partial<InboxState> = { live: [t, ...others] };
+        if (attachedTo !== presence) return;
+        const id = liveDeliveryId(t);
+        const others = state.live.filter((l) => l.id !== t.id && l.id !== id);
+        const patch: Partial<InboxState> = { live: [{ ...t, id }, ...others] };
         if (t.status === "done") {
           const sink = liveSinks.get(t.id);
-          if (sink && !state.liveFiles[t.id]) {
-            patch.liveFiles = { ...state.liveFiles, [t.id]: [...sink.files] };
-            void recordReceived(t.id, t.fromFp, true, sink.files.map(file => file.id)).catch(() => set({ error: "Could not save this live transfer to history. Save the files now." }));
+          if (sink && !state.liveFiles[id]) {
+            liveSinks.delete(t.id);
+            liveSinks.set(id, sink);
+            patch.liveFiles = { ...state.liveFiles, [id]: [...sink.files] };
+            void recordReceived(id, t.fromFp, true, sink.files.map(file => file.id)).catch(() => set({ error: "Could not save this live transfer to history. Save the files now." }));
           }
         }
         set(patch);
@@ -215,7 +224,7 @@ export async function watchContacts(): Promise<void> {
 function detach(): void {
   knownStored = null;
   claimedArrivals.clear();
-  for (const [id, sink] of liveSinks) if (!state.liveFiles[id]) void sink.discard();
+  for (const [id, sink] of liveSinks) releaseNativeSink(sink, Boolean(state.liveFiles[id]));
   liveSinks.clear();
   set({ items: [], arrivals: [], live: [], liveFiles: {}, error: null, loading: false });
   stopLive?.();

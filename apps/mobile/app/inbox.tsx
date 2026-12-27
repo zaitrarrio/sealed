@@ -12,11 +12,11 @@ import { DirectReceive } from "../src/components/direct-receive";
 import { ReceivedFiles } from "../src/components/ReceivedFiles";
 import { formatBytes } from "../src/lib/bytes";
 import { getContact, listContacts } from "../src/lib/contacts-store";
-import { useOnUnmount } from "../src/lib/hooks";
+import { useUnmountSignal } from "../src/lib/hooks";
 import { claimArrival, dismissLive, refreshInbox, removeInboxItem, useInbox } from "../src/lib/inbox";
 import { openInboxItem } from "../src/lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../src/lib/received";
-import { useSession } from "../src/lib/session";
+import { session, useSession } from "../src/lib/session";
 import { archiveDelivery, recordReceived, useActivity } from "../src/lib/activity";
 import { useTasks } from "../src/lib/tasks";
 import { listReceived } from "../src/lib/received";
@@ -39,7 +39,7 @@ export default function Inbox() {
   const [names, setNames] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
   const [sinks] = useState(() => new Map<string, ReceiveSink>());
-  const completed = useRef(new Set<string>());
+  const unmounted = useUnmountSignal();
   const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
   const [query, search] = useState("");
   const [peers, setPeers] = useState<Record<string, string>>({});
@@ -64,10 +64,6 @@ export default function Inbox() {
       setLegacy(ids ?? []);
     }).catch(report);
   }, []);
-  useOnUnmount(() => {
-    // Only unfinished receives are discarded; completed ones are already stored.
-    for (const [id, sink] of sinks) if (!completed.current.has(id)) void sink.discard();
-  });
 
   useEffect(() => {
     void refreshInbox();
@@ -107,26 +103,37 @@ export default function Inbox() {
     if (item.expires_at * 1000 <= Date.now()) { setFailure("This delivery expired. Ask for a new copy."); return; }
     const sink = new ReceiveSink(s.keys.agreement, names[item.sender_fp]);
     sinks.set(item.transfer_id, sink);
+    const sameOwner = () => session.getSnapshot().profile.fingerprint === s.profile.fingerprint &&
+      session.getSnapshot().keys === s.keys && session.getSnapshot().active;
+    const checkActive = () => {
+      if (unmounted.aborted || !sameOwner()) throw new Error("Receive cancelled.");
+    };
     let manifest: Manifest | null = null;
     setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: null, done: 0, total: 0 } }));
     openInboxItem(
       item,
       sink,
-      (done, total) => setOpened((o) => ({ ...o, [item.transfer_id]: { manifest, done, total } })),
+      (done, total) => {
+        checkActive();
+        setOpened((o) => ({ ...o, [item.transfer_id]: { manifest, done, total } }));
+      },
       (m) => {
+        checkActive();
         manifest = m;
         setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: m, done: 0, total: m.files.reduce((a, f) => a + f.size, 0) } }));
       },
     )
       .then((m) => {
-        completed.current.add(item.transfer_id);
-        setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: m, done: 1, total: 1, files: [...sink.files] } }));
-        void recordReceived(item.transfer_id, item.sender_fp, false, sink.files.map(file => file.id)).catch(report);
-      })
-      .catch((e: unknown) => {
+        // Native files were encrypted and indexed before ACK. Changing screens
+        // during ACK must not revoke those files or lose their history entry.
+        if (!sameOwner()) return;
+        removeInboxItem(item.transfer_id);
+        if (!unmounted.aborted) setOpened((o) => ({ ...o, [item.transfer_id]: { manifest: m, done: 1, total: 1, files: [...sink.files] } }));
+        void recordReceived(item.transfer_id, item.sender_fp, unmounted.aborted, sink.files.map(file => file.id)).catch(report);
+      }, (e: unknown) => {
         sinks.delete(item.transfer_id);
-        void sink.discard();
-        setOpened((o) => ({ ...o, [item.transfer_id]: { manifest, done: 0, total: 0, error: errorMessage(e) } }));
+        void sink.discard().catch(report);
+        if (!unmounted.aborted) setOpened((o) => ({ ...o, [item.transfer_id]: { manifest, done: 0, total: 0, error: errorMessage(e) } }));
       });
   };
   openRef.current = open;
@@ -223,20 +230,9 @@ export default function Inbox() {
           </Card>
         ))}
 
-      {Object.entries(opened).map(([id, o]) => (o.files && inbox.items.some((i) => i.transfer_id === id) ? <AckOnOpen key={id} id={id} /> : null))}
-
       {inbox.loading && inbox.items.length === 0 && s.presence?.status === "open" ? <Spinner label="Loading…" /> : null}
       </>}
       <View />
     </Screen>
   );
 }
-
-/** Once an item is opened (and acknowledged by receivePaired), drop it from the pending list. */
-function AckOnOpen({ id }: { id: string }) {
-  useEffect(() => {
-    removeInboxItem(id);
-  }, [id]);
-  return null;
-}
-
