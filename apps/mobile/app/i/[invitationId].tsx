@@ -8,6 +8,7 @@ import { Linking, Platform, Share } from "react-native";
 import { QrCode } from "../../src/components/QrCode";
 import { fromStdB64 } from "../../src/lib/b64";
 import { peekCode, takeCode } from "../../src/lib/code-stash";
+import { openInvitationComposer } from "../../src/lib/invitation-composer";
 import { useInvitation } from "../../src/lib/pairing-inbox";
 import { useSession } from "../../src/lib/session";
 import { Button, CheckCode, Notice, P, Screen, Segmented, Spinner, Title } from "../../src/ui/kit";
@@ -68,8 +69,8 @@ function Review({ id, reference }: { id: string; reference?: string }) {
               await Clipboard.setStringAsync(link);
               setStatus("Link copied. Share it privately.");
             })} />
-            <Button title="Text message" disabled={busy} onPress={() => void run(() => Linking.openURL("sms:" + (Platform.OS === "ios" ? "&" : "?") + "body=" + encodeURIComponent(message)))} />
-            <Button title="Email" disabled={busy} onPress={() => void run(() => Linking.openURL("mailto:?subject=Pair%20in%20Sealed&body=" + encodeURIComponent(message)))} />
+            <Button title="Text message" disabled={busy} onPress={() => void run(() => openInvitationComposer("sms", message, Platform.OS === "ios", (url) => Linking.openURL(url)))} />
+            <Button title="Email" disabled={busy} onPress={() => void run(() => openInvitationComposer("email", message, Platform.OS === "ios", (url) => Linking.openURL(url)))} />
             {status ? <Notice>{status}</Notice> : null}
           </>}
           <P>Only share with the person you intend to pair with.</P>

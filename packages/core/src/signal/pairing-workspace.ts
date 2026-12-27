@@ -23,6 +23,7 @@ interface Workspace {
   remember(peer: ScannedPeer): Promise<void>;
   read<T>(key: string): Promise<T | undefined>;
   write<T>(key: string, value: T): Promise<void>;
+  compareAndSet<T>(key: string, accepts: (current: T | undefined) => boolean, next: T): Promise<boolean>;
   remove(key: string): Promise<void>;
 }
 
@@ -159,10 +160,15 @@ export class PairingWorkspace {
       await this.app.verify(`pair/${id}/${exchange.sender?.signature}/${exchange.recipient?.signature}`);
       // A request may have succeeded before its response was lost. Keep the same
       // local proof across retries so a second tab cannot displace an accepted one.
-      const existing = await this.app.read<string>(confirmation(id));
-      const proof = existing ?? await signPairingConfirmation(exchange, review.role, signer);
+      const key = confirmation(id);
+      let proof = await this.app.read<string>(key);
+      if (!proof) {
+        const candidate = await signPairingConfirmation(exchange, review.role, signer);
+        const won = await this.app.compareAndSet(key, (prior) => prior === undefined, candidate);
+        proof = won ? candidate : await this.app.read<string>(key);
+      }
+      if (!proof) throw new Error("Pairing changed on another screen. Refresh the invitation.");
       checkPairingConfirmation(exchange, review.role, proof);
-      if (!existing) await this.app.write(confirmation(id), proof);
       await client.actOnInvitation(id, { action, confirmation: proof });
     } else {
       await client.actOnInvitation(id, { action });
@@ -180,7 +186,16 @@ export class PairingWorkspace {
       for (const item of items) {
         const { id, state, sender, confirmed } = item;
         if (state !== "pending" && await this.app.read(reference(id))) await this.forget(id);
-        if (state === "paired" && await this.app.read(confirmation(id))) await this.load(id);
+        if (state === "paired" && await this.app.read(confirmation(id))) {
+          try {
+            await this.load(id);
+          } catch {
+            // A blocked contact or an unavailable chain must not hide other invitations.
+            // Keep the proof. Opening this item retries verification and shows the specific error.
+            notices.push({ id, title: "Review pairing", detail: "Contact could not be saved. Open to retry.", actionable: true });
+            continue;
+          }
+        }
         if (state !== "accepted" && state !== "paired" && state !== "pending" && await this.app.read(confirmation(id))) await this.app.remove(confirmation(id));
         const compare = state === "accepted" && !confirmed;
         notices.push({

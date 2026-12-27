@@ -2,9 +2,22 @@ import { invitationCode, randomBytes, toB64url } from "@sealed/core";
 import { describe, expect, it, vi } from "vitest";
 import { inAppRouteFor, peekCode, takeCode } from "../src/lib/code-stash";
 import { redirectSystemPath } from "../app/+native-intent";
+import { openInvitationComposer } from "../src/lib/invitation-composer";
 import { codeOrigin } from "../src/lib/config";
 
 describe("invitation handoff", () => {
+  it("never displays a rejected native composer URI with the invitation secret", async () => {
+    const link = invitationCode(codeOrigin(), toB64url(randomBytes(16)), randomBytes(16));
+    for (const channel of ["sms", "email"] as const) {
+      const result = await openInvitationComposer(channel, link, false, async (url) => {
+        throw new Error("Could not open URL " + url);
+      }).catch((e: Error) => e.message);
+      expect(result).toContain("Copy the pairing link");
+      expect(result).not.toContain(link.split("#")[1]!);
+      expect(result).not.toContain("body=");
+    }
+  });
+
   it("keeps the fragment out of cold-start navigation and allows a single read", () => {
     const id = toB64url(randomBytes(16));
     const code = invitationCode(codeOrigin(), id, randomBytes(16));

@@ -7,6 +7,7 @@ import { Suspense, lazy, useEffect, type ReactNode } from "react";
 import { Link, Outlet, createBrowserRouter, useLocation, useRouteError } from "react-router";
 import { Spinner } from "./components/ui";
 import { InboxArrivalBanner } from "./components/inbox-arrival";
+import { useLockedInvitation } from "./lib/pairing-inbox";
 import { attachInbox, refreshInbox } from "./lib/inbox";
 import { session, useSession } from "./lib/session";
 import { ClaimPage } from "./routes/Claim";
@@ -50,6 +51,7 @@ function Shell() {
   const s = useSession();
   const lock = useWorkspaceLock();
   const { pathname } = useLocation();
+  useLockedInvitation(pathname, lock.locked);
 
   useEffect(() => {
     session.start();

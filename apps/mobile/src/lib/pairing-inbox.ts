@@ -2,22 +2,22 @@ import { AppState } from "react-native";
 import { PairingWorkspace, contactFromPeer, ctEqual, type PairingNotice, type PairingView } from "@sealed/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { acceptedOrigins, codeOrigin } from "./config";
-import { getContact, recordFromContact, saveContact } from "./contacts-store";
+import { getContact, recordFromContact, replaceContact, saveContact } from "./contacts-store";
 import { loadOrCreateHybridDevice } from "./hybrid-store";
 import { watchContacts } from "./inbox";
 import { requireStandardClient } from "./managed";
 import { session, useSession } from "./session";
 import { verifyOperation } from "./verify-operation";
-import { kvDelete, kvGet, kvSet } from "./storage";
+import { kvCompareAndSet, kvDelete, kvGet, kvSet } from "./storage";
 
 function workspace() {
   requireStandardClient();
   const { client, profile, keys } = session.getSnapshot();
   if (!keys) throw new Error("Unlock this device to start pairing.");
   return new PairingWorkspace({
-    client, label: profile.label, key: keys.agreement, origin: codeOrigin(), origins: acceptedOrigins(),
+    client, label: profile.label, key: keys.agreement, origin: codeOrigin(), get origins() { return acceptedOrigins(); },
     refresh: () => session.refreshOwnChain(), device: loadOrCreateHybridDevice, verify: verifyOperation,
-    read: kvGet, write: kvSet, remove: kvDelete,
+    read: kvGet, write: kvSet, compareAndSet: kvCompareAndSet, remove: kvDelete,
     async remember(peer) {
       const record = recordFromContact(contactFromPeer(peer), peer.links);
       const prior = await getContact(record.id);
@@ -30,8 +30,17 @@ function workspace() {
       }
       const current = session.getSnapshot();
       if (!current.active || current.client !== client) throw new Error("Device changed during pairing.");
-      await saveContact({ ...record, displayName: prior?.displayName ?? record.displayName,
-        pairedAt: prior?.pairedAt ?? record.pairedAt, hybridDeviceId: peer.hybridDeviceId });
+      const next = { ...record, displayName: prior?.displayName ?? record.displayName,
+        pairedAt: prior?.pairedAt ?? record.pairedAt, hybridDeviceId: peer.hybridDeviceId };
+      if (prior) {
+        if (!await replaceContact(prior, next)) {
+          // A concurrent removal takes precedence over a delayed confirmation.
+          if (!(await getContact(record.id))) return;
+          throw new Error("This contact changed while pairing. Review the invitation again.");
+        }
+      } else {
+        await saveContact(next);
+      }
       await watchContacts();
     },
   });
