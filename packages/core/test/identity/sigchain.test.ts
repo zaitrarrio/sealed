@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SoftwareAgreementKey, SoftwareSigningKey } from "../../src/crypto/keys";
 import { randomBytes } from "../../src/crypto/primitives";
-import { ChainError, activeDevices, cosignAddDevice, createIdentity, decodeLink, encodeLink, extendChain, makeLink, rotateMpkStatement, verifyChain } from "../../src/identity/sigchain";
+import { ChainError, activeDevices, cosignAddDevice, createIdentity, decodeLink, encodeLink, extendChain, makeLink, rotateMpkStatement, verifyChain, verifyChainSnapshot } from "../../src/identity/sigchain";
 
 async function device(label: string) {
   const signing = new SoftwareSigningKey();
@@ -34,6 +34,9 @@ describe("sigchain", () => {
     expect(activeDevices(s4)[0]!.mpk?.publicKey).toEqual(mpk.publicKey);
     const full = verifyChain([l0, l1, l2, l3, l4], s0.fingerprint);
     expect(full.headHash).toEqual(s4.headHash);
+    // A complete refresh cannot reinstate a revoked signer with a valid old prefix.
+    expect(() => verifyChainSnapshot([l0, l1, l2], s0.fingerprint, s3)).toThrow("older identity");
+    expect(verifyChainSnapshot([l0, l1, l2, l3, l4], s0.fingerprint, s3).headHash).toEqual(s4.headHash);
     // Overlapping prefixes are accepted when they match.
     expect(extendChain(s2, [l1, l2, l3]).seq).toBe(3);
   });

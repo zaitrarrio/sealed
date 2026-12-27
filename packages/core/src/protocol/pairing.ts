@@ -12,8 +12,9 @@ import { SoftwareSigningKey } from "../crypto/keys";
 import { randomBytes, sha256 } from "../crypto/primitives";
 import { deviceSas, pairingSas } from "../crypto/sas";
 import { signObject, verifyObject } from "../crypto/sig";
-import { activeDevices, cosignAddDevice, extendChain, makeLink, verifyChain, type ChainState, type Statement } from "../identity/sigchain";
-import type { RelayClient } from "./client";
+import { activeDevices, cosignAddDevice, decodeLink, extendChain, makeLink, verifyChain, verifyChainSnapshot, type ChainState, type Statement } from "../identity/sigchain";
+import { RelayError, type RelayClient } from "./client";
+import { ErrorCode } from "./api";
 import { addDeviceCode, pairingCode, type ParsedCode } from "./codes";
 
 export interface PairingOffer {
@@ -132,20 +133,43 @@ export function addDeviceCheckCode(code: Extract<ParsedCode, { kind: "add-device
   return deviceSas(code.nonce, code.agreementPublicKey, code.signingPublicKey);
 }
 
+/**
+ * A newly enrolled peer can publish its signed medium-term prekey during the
+ * approval prompt. Retry once only if the entire previously verified prefix
+ * is intact and the only intervening statements were prekey rotations.
+ * A roster or recovery change requires a new review.
+ */
+async function appendDeviceChange(
+  client: RelayClient, me: ChainState, signer: SigningKey,
+  statement: Extract<Statement, { type: "add_device" | "revoke_device" }>,
+): Promise<ChainState> {
+  const append = async (head: ChainState) => {
+    const link = await makeLink(head, signer, statement);
+    const next = extendChain(head, [link]);
+    await client.appendLinks([link]);
+    return next;
+  };
+  try {
+    return await append(me);
+  } catch (error) {
+    if (!(error instanceof RelayError) || error.status !== 409 || error.code !== ErrorCode.ChainInvalid) throw error;
+    const { links } = await client.getChain(me.fingerprint);
+    const latest = verifyChainSnapshot(links, me.fingerprint, me);
+    if (latest.seq <= me.seq || !links.slice(me.seq + 1).every(link => decodeLink(link).statement.type === "rotate_mpk")) {
+      throw new Error("Identity changed. Review the current devices and try again.", { cause: error });
+    }
+    return append(latest);
+  }
+}
+
 /** On the EXISTING device: appends the add_device link after the user confirmed the check code. */
 export async function approveNewDevice(client: RelayClient, me: ChainState, signer: SigningKey, code: Extract<ParsedCode, { kind: "add-device" }>): Promise<ChainState> {
   const statement: Statement = { type: "add_device", agreementPublicKey: code.agreementPublicKey, signingPublicKey: code.signingPublicKey, label: code.label, protection: code.protection, cosig: code.cosig };
-  const link = await makeLink(me, signer, statement);
-  const next = extendChain(me, [link]);
-  await client.appendLinks([link]);
-  return next;
+  return appendDeviceChange(client, me, signer, statement);
 }
 
 export async function revokeDevice(client: RelayClient, me: ChainState, signer: SigningKey, target: Uint8Array, reason: string): Promise<ChainState> {
-  const link = await makeLink(me, signer, { type: "revoke_device", signingPublicKey: target, reason });
-  const next = extendChain(me, [link]);
-  await client.appendLinks([link]);
-  return next;
+  return appendDeviceChange(client, me, signer, { type: "revoke_device", signingPublicKey: target, reason });
 }
 
 // ------------------------------------------------------------------ paper keys (spec §6.3.5 — BIP-39; base32 kept for recovery of older keys)

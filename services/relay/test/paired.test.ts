@@ -11,6 +11,10 @@ import {
   parseCode,
   receivePaired,
   recoverWithPaperKey,
+  revokeDevice,
+  rotateMpkStatement,
+  SoftwareAgreementKey,
+  activeDevices,
   replenishPrekeys,
   sendToContact,
   signRequest,
@@ -81,6 +85,31 @@ describe("identities and sigchains (spec §6.3, ADR-0006)", () => {
     const skip = await makeLink({ ...id.state, seq: id.state.seq + 1 }, id.device.signing, { type: "revoke_device", signingPublicKey: other.signing.publicKey, reason: "x" });
     await expectRelayError(id.client.appendLinks([skip]), 409, ErrorCode.ChainInvalid);
     expect((await chainOf(id.fingerprint)).seq).toBe(1);
+  });
+
+  it("revokes the selected peer when it publishes a prekey during approval", async () => {
+    const owner = await makeIdentity();
+    const peer = await addSecondDevice(owner);
+    const reviewed = owner.state;
+    const mpk = new SoftwareAgreementKey();
+    const statement = await rotateMpkStatement(peer.device.signing, mpk.publicKey, new Uint8Array(8).fill(17), Math.floor(Date.now() / 1000) + 86400);
+    await peer.client.appendLinks([await makeLink(reviewed, peer.device.signing, statement)]);
+    const next = await revokeDevice(owner.client, reviewed, owner.device.signing, peer.device.signing.publicKey, "no longer used");
+    expect(next.seq).toBe(reviewed.seq + 2);
+    const persisted = await chainOf(owner.fingerprint);
+    expect(persisted.headHash).toEqual(next.headHash);
+    expect(activeDevices(persisted).map(d => d.label)).toEqual([owner.device.label]);
+    await expectRelayError(peer.client.prekeyCount(), 401, ErrorCode.Unauthorized);
+  });
+
+  it("requires fresh review if membership changed during a device approval", async () => {
+    const owner = await makeIdentity();
+    const peer = await addSecondDevice(owner);
+    const reviewed = owner.state;
+    await addSecondDevice(owner, "another phone");
+    await expect(revokeDevice(owner.client, reviewed, owner.device.signing, peer.device.signing.publicKey, "no longer used"))
+      .rejects.toThrow("Review the current devices");
+    expect(activeDevices(await chainOf(owner.fingerprint))).toHaveLength(3);
   });
 
   it("only an active device of the chain may append, and a revoked device loses access", async () => {

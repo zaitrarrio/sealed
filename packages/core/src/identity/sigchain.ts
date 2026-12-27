@@ -225,6 +225,18 @@ export function verifyChain(links: readonly Uint8Array[], fingerprint?: Uint8Arr
   return s;
 }
 
+/** A full refresh must contain the latest locally verified link, even when
+ * another refresh or a local append finished while the request was in flight. */
+export function verifyChainSnapshot(links: readonly Uint8Array[], fingerprint: Uint8Array, previous?: ChainState | null): ChainState {
+  const current = verifyChain(links, fingerprint);
+  if (previous) {
+    const known = current.hashes[previous.seq];
+    if (!known) throw new ChainError("received older identity history", previous.seq);
+    if (!ctEqual(known, previous.headHash)) throw new ChainError("fork detected: link differs from verified history", previous.seq);
+  }
+  return current;
+}
+
 /**
  * Extends a verified state with new links. `links` may start at any seq ≤ state.seq + 1; links that overlap
  * the known prefix must hash-match it, otherwise the chain has forked (spec §6.3.1) and a ChainError is thrown.
