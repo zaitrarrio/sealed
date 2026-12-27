@@ -23,6 +23,7 @@ async function enroll(p: Page, name: string) {
 }
 
 async function inspect(p: Page, screen: string) {
+  const previous = p.viewportSize();
   for (const [width, height] of [[1360,930],[393,852],[320,615],[820,1040]] as const) {
     await p.setViewportSize({ width, height });
     await p.evaluate(() => document.fonts.ready);
@@ -32,6 +33,7 @@ async function inspect(p: Page, screen: string) {
     }
     if (process.env.SIGNAL_CAPTURES) await p.screenshot({ path: process.env.SIGNAL_CAPTURES + "/" + screen + "-" + width + ".png" });
   }
+  if (previous) await p.setViewportSize(previous);
 }
 
 test("S08 personal nested folders, upload, reload, search, preview, download and reviewed deletion", async ({ page: p }) => {
@@ -85,7 +87,8 @@ test("S09 independent paired custodian and requester exchange signed votes, cons
   test.setTimeout(300000);
   const b = await browser.newPage({ baseURL: process.env.SEALED_E2E_APP_URL ?? "http://localhost:5173" });
   try {
-    await Promise.all([enroll(a, "Owner"), enroll(b, "Custodian")]);
+    await enroll(a, "Owner");
+    await enroll(b, "Custodian");
     await Promise.all([a.goto("/pair"), b.goto("/pair")]);
     const [linkA, linkB] = await Promise.all([a, b].map(p => p.getByTestId("pairing-code").getAttribute("data-code")));
     for (const [p, link] of [[a, linkB], [b, linkA]] as const) {

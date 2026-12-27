@@ -71,7 +71,7 @@ test("S01 cancel setup, relaunch, dismiss menu, lock, reload and verify the pass
 test("S10 private send never opens an optical broadcast, including on reload", async ({ page }) => {
   await page.goto("/send");
   await expect(page.getByRole("link", { name: "Set up to send" })).toBeVisible();
-  await inspect(page, "send");
+  await inspect(page, "send-setup");
   await page.reload();
   await expect(page.getByTestId("send-direct")).toHaveCount(0);
   await expect(page.getByText("Open broadcast", { exact: true })).toHaveCount(0);

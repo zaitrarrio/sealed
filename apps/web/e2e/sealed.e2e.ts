@@ -213,6 +213,24 @@ test.describe.serial("Sealed web client against a local relay", () => {
     await expect(B.page).toHaveURL(/\/send$/);
     await expect(B.page.getByText("Sending to Alice")).toBeVisible();
     await expect(B.page.getByTestId("share-code")).toHaveCount(0);
+
+    // Exercise the file-first recipient chooser from Reply, keeping the same selection.
+    await A.page.goto("about:blank");
+    const reply = Buffer.from("Synthetic reply from the recipient.");
+    await B.page.getByTestId("file-input").setInputFiles({ name: "reply.txt", mimeType: "text/plain", buffer: reply });
+    await B.page.getByRole("button", { name: /Alice.*Change/ }).click();
+    await B.page.getByRole("searchbox", { name: "Search contacts" }).fill("Alice");
+    await B.page.getByRole("button", { name: /Alice/ }).click();
+    await B.page.getByRole("radio", { name: /^Inbox/ }).check();
+    await B.page.getByTestId("send-contact").click();
+    await expect(B.page.getByTestId("send-contact-done")).toContainText("in Inbox");
+    await expect(B.page.getByTestId("share-code")).toHaveCount(0);
+    await A.page.goto("/inbox");
+    await expect(A.page.getByTestId("inbox-item")).toHaveCount(1);
+    await A.page.getByTestId("open-inbox-item").click();
+    await expect(A.page.getByTestId("inbox-opened")).toBeVisible();
+    expect(await saveDownload(A.page, "save-0")).toEqual(reply);
+    await expect(A.page.getByTestId("receiver-sas")).toHaveCount(0);
   });
 
   test("Paired send live: B online, transfer runs over WebRTC and arrives in B's inbox", async () => {

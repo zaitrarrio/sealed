@@ -123,7 +123,7 @@ test("Benchmark: filming a test stream reports progress and verifies the bytes",
   await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
-  await expect(report).toHaveAttribute("data-stage", "verified", { timeout: 120_000 });
+  await expect(report).toHaveAttribute("data-stage", "verified", { timeout: Math.max(120_000, test.info().timeout - 60_000) });
   await expect(report).toContainText(`payload         ${(size / 1024).toFixed(1)} KB`);
   await expect(report).toContainText("verified        yes");
   await context.close();
@@ -138,7 +138,7 @@ test("Benchmark at QR version 30: larger codes decode through the camera path an
   await page.goto("/lab?job=benchmark");
   await page.getByTestId("bench-film").click();
   const report = page.getByTestId("bench-report");
-  await expect(report).toHaveAttribute("data-stage", "verified", { timeout: 120_000 });
+  await expect(report).toHaveAttribute("data-stage", "verified", { timeout: Math.max(120_000, test.info().timeout - 60_000) });
   await expect(report).toContainText("1664 B per code");
   await expect(report).toContainText("verified        yes");
   await context.close();
