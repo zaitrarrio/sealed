@@ -1,0 +1,9 @@
+appId: to.sealed.signaltest
+---
+- extendedWaitUntil:
+    visible: Your file is here
+    timeout: 90000
+- assertVisible: "signal-proof.txt"
+- tapOn:
+    id: preview-0
+- assertVisible: "Signal local round trip 573201"

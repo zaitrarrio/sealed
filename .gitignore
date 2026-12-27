@@ -20,3 +20,4 @@ deploy/selfhost/.env
 .dev-tunnels.json
 .tunnel.*
 *.zip
+apps/mobile/e2e/artifacts/

@@ -1,0 +1,33 @@
+# Dedicated local build only. No QR images or picker strings in retained artifacts.
+appId: to.sealed.signaltest
+---
+- runFlow: enroll.yaml
+- openLink: sealed:///invite
+- assertVisible:
+    id: create-invitation
+- tapOn:
+    id: create-invitation
+- extendedWaitUntil:
+    visible: Copy pairing link
+    timeout: 60000
+- assertNotVisible:
+    id: accept-invitation
+- scrollUntilVisible:
+    element:
+      text: Revoke invitation
+- tapOn: Revoke invitation
+- extendedWaitUntil:
+    visible: "Invitation cancelled.*"
+    timeout: 30000
+- assertNotVisible:
+    id: confirm-invitation
+- stopApp
+- launchApp
+- openLink: sealed:///invite
+- scrollUntilVisible:
+    element:
+      text: "Invitation sent.*cancelled"
+- tapOn: "Invitation sent.*cancelled"
+- assertVisible: "Invitation cancelled.*"
+- assertNotVisible:
+    id: accept-invitation

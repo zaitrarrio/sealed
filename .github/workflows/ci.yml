@@ -22,7 +22,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --test tools/signal/*.test.mjs deploy/preview/identity.test.mjs
       - run: pnpm -r typecheck
+      - run: pnpm --filter @sealed/mobile export
       - run: pnpm --filter @sealed/core --filter @sealed/relay --filter @sealed/web --filter @sealed/tokens --filter @sealed/mobile test
 
   rust:
@@ -182,7 +184,8 @@ jobs:
           pnpm --filter @sealed/web exec vite build
           test -s apps/web/dist/assets/sealed_facet-*.wasm
       - run: pnpm --filter @sealed/web exec playwright install --with-deps chromium
-      - run: pnpm --filter @sealed/web e2e sealed.e2e.ts
+      - run: pnpm --filter @sealed/web exec playwright test -c e2e/playwright.config.ts --list
+      - run: pnpm --filter @sealed/web e2e sealed.e2e.ts workspace.e2e.ts pairing.e2e.ts send.e2e.ts vaults.e2e.ts
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

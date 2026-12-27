@@ -4,6 +4,8 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
+    "e2e:native": "node e2e/run.mjs smoke",
+    "e2e:cross": "node e2e/run.mjs",
     "dev": "expo start --dev-client",
     "start": "expo start --dev-client",
     "build": "expo export --platform ios --platform android --output-dir dist",

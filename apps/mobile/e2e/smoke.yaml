@@ -1,0 +1,45 @@
+# Resets only the dedicated local test build. No key or biometric substitution.
+appId: to.sealed.signaltest
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: deny
+      notifications: deny
+- assertVisible:
+    id: get-started
+- tapOn:
+    id: get-started
+- scrollUntilVisible:
+    element:
+      id: create-identity
+- tapOn:
+    id: create-identity
+- tapOn: Back
+- assertVisible:
+    id: device-label
+- stopApp
+- launchApp
+- assertVisible:
+    id: get-started
+- tapOn:
+    id: tab-send
+- assertVisible: Set up to send
+- assertNotVisible: Broadcast to anyone watching
+- tapOn:
+    id: tab-home
+- openLink: sealed:///receive?claim=1
+- scrollUntilVisible:
+    element:
+      id: paste-code
+- tapOn:
+    id: paste-code
+- inputText: "123456"
+- hideKeyboard
+- tapOn:
+    id: use-code
+- assertNotVisible:
+    id: receiver-sas
+- assertVisible:
+    id: paste-code
+- takeScreenshot: invalid-pickup
