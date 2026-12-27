@@ -97,7 +97,8 @@ export function ClaimPage() {
     void (async () => {
       let handle: ClaimHandle;
       try {
-        handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label });
+        const hybridDevice = (await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice()).public;
+        handle = await claimTransfer({ client, transferId: transferBytes, claimSecret, device: keys, label: s.profile.label, hybridDevice });
       } catch (e) {
         setPhase({ name: "ended", ...claimError(e) });
         return;
@@ -120,11 +121,13 @@ export function ClaimPage() {
       let manifest: Manifest | null = null;
       setPhase({ name: "downloading", handle, manifest: null, done: 0, total: 0 });
       try {
+        const hybridRecipient = await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice();
         const m = await downloadTransfer({
           client,
           transferId: handle.transferId,
           auth: { claimToken: handle.claimToken, claimId: handle.claimId },
           device: keys,
+          hybridRecipient,
           sink,
           signal: ctl.signal,
           onManifest: (mm) => {
@@ -134,6 +137,7 @@ export function ClaimPage() {
           onProgress: (p) => setPhase({ name: "downloading", handle, manifest, done: p.bytesDone, total: p.totalBytes }),
         });
         finished.current = true;
+        void import("../lib/receipts-store").then(({ appendReceipt }) => appendReceipt("open", handle.transferId)).catch(() => undefined);
         clearClaimSecret(transferId);
         putShelf(transferId, sink, [...sink.files], m, { claimId: handle.claimId, claimToken: handle.claimToken, sas: handle.sas });
         setPhase({ name: "done", handle, manifest: m, files: [...sink.files] });

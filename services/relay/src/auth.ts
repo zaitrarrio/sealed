@@ -18,6 +18,8 @@ export type AppContext = Context<AppEnv>;
 
 /** Upper bound for JSON request bodies (32 links × 8 KiB is the largest legitimate body). */
 export const MAX_JSON_BODY = 512 * 1024;
+/** Device-signed shard uploads can be larger than JSON control messages. */
+export const MAX_SIGNED_BODY = 8 * 1024 * 1024 + 1024;
 
 /** Reads a request body into memory, refusing anything larger than `max` bytes. */
 export async function readBounded(req: Request, max: number): Promise<Uint8Array> {
@@ -47,10 +49,10 @@ export async function readBounded(req: Request, max: number): Promise<Uint8Array
 }
 
 /** The raw body (cached), used both for the signature hash and for JSON parsing. */
-export async function rawBody(c: AppContext): Promise<Uint8Array> {
+export async function rawBody(c: AppContext, max = MAX_JSON_BODY): Promise<Uint8Array> {
   const cached = c.get("body");
   if (cached) return cached;
-  const b = await readBounded(c.req.raw, MAX_JSON_BODY);
+  const b = await readBounded(c.req.raw, max);
   c.set("body", b);
   return b;
 }
@@ -77,13 +79,13 @@ function fingerprintOf(header: string): string {
  * Verifies the device signature on this request. `links` (append-links only) are applied before the signer is
  * checked, so a device added by those links — e.g. paper-key recovery — may sign the request.
  */
-export async function deviceAuth(c: AppContext, opts: { links?: string[]; socket?: boolean } = {}): Promise<DeviceAuth> {
+export async function deviceAuth(c: AppContext, opts: { links?: string[]; socket?: boolean; maxBody?: number } = {}): Promise<DeviceAuth> {
   const url = new URL(c.req.url);
   const header = opts.socket ? url.searchParams.get("sig") : c.req.header(SIGNATURE_HEADER);
   if (!header) throw Errors.unauthorized("missing device signature");
   const fp = fingerprintOf(header);
   if (!isB64Id(fp, FINGERPRINT_BYTES)) throw Errors.unauthorized("bad fingerprint");
-  const body = opts.socket ? new Uint8Array(0) : await rawBody(c);
+  const body = opts.socket ? new Uint8Array(0) : await rawBody(c, opts.maxBody ?? MAX_SIGNED_BODY);
   const path = opts.socket ? url.pathname : url.pathname + url.search;
   const auth = unwrap(
     await c.env.IDENTITY.getByName(fp).verifyRequest({

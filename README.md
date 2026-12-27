@@ -3,7 +3,9 @@
 Show a code. Hand over a file. End-to-end encrypted file transfer between people in the same room, between
 paired contacts anywhere, and — with no network at all — through a screen and a camera.
 
-**Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for hybrid post-quantum file delivery, Data Vault, Circle Vault and signed receipts. Use synthetic files. The standard modes below are excluded from managed delivery.
+**Signal** · New private files use hybrid post-quantum wraps. A recipient can recover ciphertext after a storage site goes offline, see whose approval is still needed, and verify a signed receipt after opening it. Storage recovery and custodian approval are shown as separate counts.
+
+**Enterprise pilot** · [Run the isolated browser evaluation](docs/enterprise.md) for the managed workspace. Use synthetic files. The standard modes below are excluded from managed delivery.
 
 | Mode | What it is for |
 | --- | --- |
@@ -30,7 +32,7 @@ packages/core      @sealed/core — crypto (HPKE RFC 9180, P-256, AES-GCM STREAM
 packages/tokens    Design tokens shared by web and mobile.
 services/relay     Cloudflare Workers relay (Hono, Durable Objects, R2, D1) + Docker self-host (Miniflare).
 apps/web           Web client (Vite, React 19): every mode, passkeys, WebRTC, optical send/receive.
-apps/mobile        iOS + Android (Expo SDK 57): every mode, hardware keys, encrypted storage, push.
+apps/mobile        iOS + Android (Expo SDK 58): every mode, hardware keys, encrypted storage, push.
 docs/spec          Technical specification.
 docs/adr           Architecture decision records (0016 lists where the implementation departs from the spec).
 docs/whitepaper    White paper.

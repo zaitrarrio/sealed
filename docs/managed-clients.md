@@ -12,7 +12,7 @@ A standard build defaults missing or invalid preferences to private screen trans
 
 Set the flag during compilation. For Expo, set it during both native configuration and JS bundling, then rebuild the binary. Verify the packaged environment and install on a separate managed origin or app identity. Clear previous installations through the organization’s normal migration process. Do not rely on a query parameter, user preference, cached standard service worker or update channel. A restricted installation cannot prevent someone opening another installation or contacting a relay directly. Require service-side authorization and managed distribution.
 
-The standard selection, file conversion, paired delivery, inbox opening and receipt/export paths reject restricted builds independently. Refusal occurs before a legacy live send or mailbox fallback. A restricted native build cannot enroll a phone, use a software key as proof of hardware protection, export files or authorize a post-quantum transfer. Existing device labels and claimed protection values are insufficient for hardware qualification. Standard web receipt may write plaintext to OPFS. Standard mobile export may create a clear temporary copy. Cleanup runs after sharing and retries stale export directory removal on cold start. OS, sharing destinations and backups are outside this cleanup.
+The standard selection, file conversion, paired delivery, inbox opening and receipt/export paths reject restricted builds independently. Refusal occurs before a legacy live send or mailbox fallback. A restricted native build cannot enroll a phone, use a software key as proof of hardware protection, export files or authorize a post-quantum transfer. Existing device labels and claimed protection values are insufficient for hardware qualification. Standard web receipt seals staged files with a per-session AES-256-GCM key and decrypts only on explicit export. Standard mobile export may create a clear temporary copy. Cleanup runs after sharing and retries stale export directory removal on cold start. OS, sharing destinations and backups are outside this cleanup.
 
 ## Private offline handoff
 
@@ -22,6 +22,10 @@ The standard selection, file conversion, paired delivery, inbox opening and rece
 4. Choose **Receive another** for a fresh code. Stop returns to Receive with a new offer. For private sound, compare the receiver check before playing and the stream safety code after receiving.
 
 Camera tuning uses existing automatic capabilities. Web capture locks supported settings after decoding begins. Native capture applies exposure bias and releases lost focus when supported. A software camera run cannot establish physical reliability.
+
+## Signal workflows
+
+Standard clients invite, pair, place ciphertext on independent sites, recover 2 of 3 shards, and show storage and approval counts separately. Restricted builds still refuse these workflows. Air-gap keeps network feedback off. Assisted optical pacing is opt-in and is not used for Air-gap.
 
 ## Qualification still required
 
@@ -35,4 +39,4 @@ Record the build, device model, OS, key provenance, allowed storage and export c
 | Storage | Interrupt receipt, export and sharing. Restart and inspect OPFS, caches and destination copies on real browsers, iOS and Android. |
 | Enrollment | Independently validate key origin, challenge freshness, revocation and device binding before enabling hardware-only operations. Unknown states must remain blocked. |
 
-The tests in this change cover software paths. Physical qualification, independently verified device attestation and isolated network evidence remain outstanding.
+The tests in this change cover software paths. Physical qualification, independently verified device attestation and isolated network evidence remain outstanding. Managed native builds still refuse Signal workflows. Standard clients keep managed browser isolation.

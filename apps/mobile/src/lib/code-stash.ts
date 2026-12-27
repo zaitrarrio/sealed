@@ -53,5 +53,9 @@ export function inAppRouteFor(code: string, acceptedOrigins: readonly string[]):
       return `${CODE_PATHS.addDevice}?ref=${ref}`;
     case "reverse-key":
       return `${CODE_PATHS.reverseKey}?ref=${ref}`;
+    case "invite":
+      return `${CODE_PATHS.invite(parsed.invitationId)}?ref=${ref}`;
+    case "hybrid-offer":
+      return `/h?ref=${ref}`;
   }
 }

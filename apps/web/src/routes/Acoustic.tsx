@@ -17,12 +17,17 @@ import {
   prepareBroadcastAcousticStream,
   type AcousticProfileId,
   type AcousticSender,
+  mergeHybridOfferFrames,
+  parseCode,
+  type HybridOfferFrame,
   type ParsedCode,
 } from "@sealed/core";
+import type { PublicDevice } from "@sealed/core/enterprise/crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
+import { HybridOfferQr } from "../components/hybrid-offer";
 import { QrCode } from "../components/QrCode";
 import { ReceivedFiles } from "../components/ReceivedFiles";
 import { Scanner } from "../components/Scanner";
@@ -89,6 +94,8 @@ export function AcousticSendPage() {
   const location = useLocation();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<PublicDevice | null>(null);
+  const offerFrames = useRef<HybridOfferFrame[]>([]);
   const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: AcousticSender; sas: string; profile: AcousticProfileId } | null>(null);
   const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   const [playing, setPlaying] = useState(false);
@@ -103,7 +110,13 @@ export function AcousticSendPage() {
   useEffect(() => {
     if (!landing) return;
     try {
-      setRk(expectCode(landing, "reverse-key", acceptedOrigins()));
+      const parsed = parseCode(landing, acceptedOrigins());
+      if (parsed.kind === "reverse-key") setRk(parsed);
+      else if (parsed.kind === "hybrid-offer") {
+        const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+        offerFrames.current = next.frames;
+        if (next.device) setHybridRecipient(next.device);
+      } else throw new Error("Expected a sound key code or a post-quantum offer.");
       window.history.replaceState(window.history.state, "", location.pathname);
     } catch (e) {
       setError(friendlyCodeError(e));
@@ -130,20 +143,26 @@ export function AcousticSendPage() {
   }, [rk]);
 
   useEffect(() => {
-    if (!rk || files.length === 0 || prepared || busy || error) return;
+    if (!rk || !hybridRecipient || files.length === 0 || prepared || busy || error) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapAcousticStream({
-      files: toEnvelopeInputs(files),
-      reverseKey: rk,
-      ...(signedBy ? { senderKeys: signedBy } : {}),
-      senderLabel: s.profile.label || "Sealed sender",
-      profile: 0,
-    })
+    void (async () => {
+      const { requireHybridWrites } = await import("../lib/hybrid-writes");
+      requireHybridWrites();
+      const hybridSender = await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice();
+      return prepareAirgapAcousticStream({
+        files: toEnvelopeInputs(files),
+        reverseKey: rk,
+        ...(signedBy ? { senderKeys: signedBy } : {}),
+        senderLabel: s.profile.label || "Sealed sender",
+        profile: 0,
+        hybrid: { sender: hybridSender, recipient: hybridRecipient },
+      });
+    })()
       .then((p) => setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, profile: p.profile }))
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
+  }, [rk, hybridRecipient, files, prepared, busy, error, s.keys, s.active, s.profile.label]);
 
   const startPlay = useCallback(async () => {
     if (!prepared) return;
@@ -260,9 +279,33 @@ export function AcousticSendPage() {
             />
           </div>
         )}
+        {rk && !hybridRecipient && (
+          <div className="stack">
+            <p className="muted">Keep filming the cycling post-quantum offer. A classical key alone cannot receive a new private file.</p>
+            <Scanner
+              autoStart={false}
+              label="Film their post-quantum offer"
+              onCode={(text) => {
+                try {
+                  const parsed = expectCode(text, "hybrid-offer", acceptedOrigins());
+                  const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+                  offerFrames.current = next.frames;
+                  if (next.device) {
+                    setHybridRecipient(next.device);
+                    setError(null);
+                    return null;
+                  }
+                  return `Read ${next.frames.length} of ${parsed.frame.total} post-quantum frames`;
+                } catch (e) {
+                  return friendlyCodeError(e);
+                }
+              }}
+            />
+          </div>
+        )}
         {rk && files.length > 0 && busy && <Spinner label="Encrypting…" />}
         {rk && <p className="subtle">{pinnedName ? "Matched contact" : "Receiver label"} · {pinnedName ?? rk.label}</p>}
-        {rk && <button type="button" className="btn ghost" disabled={busy} onClick={() => { setRk(null); setError(null); }}>Different receiver</button>}
+        {rk && <button type="button" className="btn ghost" disabled={busy} onClick={() => { setRk(null); setHybridRecipient(null); offerFrames.current = []; setError(null); }}>Different receiver</button>}
       </section>
     </div>
   );
@@ -311,7 +354,8 @@ function SoundAttempt({ open, restart }: { open: boolean; restart: () => void })
         },
       });
       if (ctl.signal.aborted) return;
-      const opened = await openAcousticEnvelope(receiver, { device: keys });
+      const hybridRecipient = open ? undefined : await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice();
+      const opened = await openAcousticEnvelope(receiver, { device: keys, ...(hybridRecipient ? { hybridRecipient } : {}) });
       if (ctl.signal.aborted) return;
       if ((opened.mode === "broadcast") !== open) throw new Error("The sound source changed. Start a fresh transfer.");
       if (offer && !airgapAcousticReceiverSas(receiver, offer.nonce, keys.agreement.publicKey)) {
@@ -348,6 +392,7 @@ function SoundAttempt({ open, restart }: { open: boolean; restart: () => void })
       {offer && !listening && (
         <div className="code-stage" data-testid="acoustic-reverse-key">
           <QrCode text={offer.code} label="Your sound QR" testId="sound-key-code" />
+          {!open && <HybridOfferQr origin={codeOrigin()} />}
           <ReceiverLink code={offer.code} />
         </div>
       )}

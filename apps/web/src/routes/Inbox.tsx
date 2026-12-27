@@ -13,6 +13,9 @@ import type { IncomingLive } from "../lib/live";
 import { openInboxItem } from "../lib/paired";
 import { ReceiveSink, type ReceivedFile } from "../lib/received";
 import { useSession } from "../lib/session";
+import { lastPlacementId } from "../lib/place-share";
+import { listInvitations } from "../lib/hybrid-store";
+import { kvGet, kvSet } from "../lib/idb";
 
 interface Opened {
   item: MailboxItem;
@@ -55,8 +58,18 @@ export function InboxPage() {
   const [opened, setOpened] = useState<Record<string, Opened>>({});
   const [sinks] = useState(() => new Map<string, ReceiveSink>());
   const [now, setNow] = useState(Date.now);
+  const [folder, setFolder] = useState<"inbox" | "sent" | "archive">("inbox");
+  const [sent, setSent] = useState<string[]>([]);
+  const [archived, setArchived] = useState<string[]>([]);
   useEffect(() => {
     void refreshInbox();
+    void Promise.all([listInvitations(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")]).then(([invites, placement, archive]) => {
+      setSent([
+        ...invites.map((i) => `Invitation ${i.record.toAddress ?? i.id}`),
+        ...(placement ? [`Placed ciphertext ${placement}`] : []),
+      ]);
+      setArchived(archive ?? []);
+    });
     const timer = window.setInterval(() => setNow(Date.now()), 5000);
     return () => {
       clearInterval(timer);
@@ -110,6 +123,11 @@ export function InboxPage() {
       if (sinks.get(id) !== sink) { void sink.discard(); return; }
       update(1, 1, { manifest: m, files: [...sink.files] });
       removeInboxItem(id);
+      void kvGet<string[]>("signal-inbox-archive").then(async (cur) => {
+        const next = [...new Set([...(cur ?? []), id])];
+        await kvSet("signal-inbox-archive", next);
+        setArchived(next);
+      });
     }).catch((e: unknown) => {
       update(0, 0, { error: errorMessage(e) });
       sinks.delete(id);
@@ -151,7 +169,26 @@ export function InboxPage() {
     <DirectReceive autoStart={listenNow}/>
   </section>;
 
-  return <InboxView<Delivery> description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={rows}
+  if (folder !== "inbox") {
+    const items = folder === "sent" ? sent : archived;
+    return <div className="stack-lg">
+      <div className="row">
+        <button className="btn" type="button" onClick={() => setFolder("inbox")}>Inbox</button>
+        <button className="btn" type="button" onClick={() => setFolder("sent")}>Sent</button>
+        <button className="btn" type="button" onClick={() => setFolder("archive")}>Archive</button>
+      </div>
+      <h1>{folder === "sent" ? "Sent" : "Archive"}</h1>
+      {items.length === 0 ? <p>{folder === "sent" ? "No invitations or placements from this device yet." : "Opened deliveries appear here."}</p> : <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>}
+    </div>;
+  }
+
+  return <>
+    <div className="row">
+      <button className="btn" type="button" onClick={() => setFolder("inbox")}>Inbox</button>
+      <button className="btn" type="button" onClick={() => setFolder("sent")}>Sent</button>
+      <button className="btn" type="button" onClick={() => setFolder("archive")}>Archive</button>
+    </div>
+    <InboxView<Delivery> description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={rows}
     filters={[
       { label: "Needs action", matches: row => row.needsAction },
       { label: "Stored", matches: row => row.kind === "stored" },
@@ -202,5 +239,6 @@ export function InboxPage() {
       </>;
     }}>
     {!listenNow && listener}
-  </InboxView>;
+  </InboxView>
+  </>;
 }

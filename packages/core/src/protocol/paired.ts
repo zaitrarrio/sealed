@@ -15,6 +15,10 @@ import { activeDevices, type ChainState, type DeviceRecord } from "../identity/s
 import { Limits, type MailboxItem, type SignedPrekey } from "./api";
 import type { RelayClient } from "./client";
 import { downloadTransfer } from "./direct";
+import type { Device, PublicDevice } from "../enterprise/crypto";
+import { decodeHybridWrap, encodeHybridWrap, refuseHandledPackage, refuseInactiveDevice, wrapHybridCek } from "../signal/index";
+import { recipientFromPrekey } from "../signal/hybrid-device";
+import type { HybridPrekeyPublic } from "../signal/contracts";
 
 /** Prekey id used when wrapping directly to a device agreement key (no prekey available). */
 export const DEVICE_KEY_PREKEY_ID = new Uint8Array(8);
@@ -105,6 +109,7 @@ export interface PairedSendOptions {
   ttlSeconds?: number;
   source?: string;
   onProgress?: (bytes: number, total: number) => void;
+  hybrid?: { sender: Device; recipient: PublicDevice; self?: PublicDevice };
 }
 
 export interface PairedSendResult {
@@ -142,6 +147,37 @@ export async function sendToContact(o: PairedSendOptions): Promise<PairedSendRes
   await o.client.finalize(created.transfer_id, created.upload_token, n, pad);
 
   let recipients = 0;
+  if (o.hybrid) {
+    const expires = Date.now() + ttl * 1000;
+    const deliveries: { fp: Uint8Array; device: PublicDevice }[] = [{ fp: o.recipient.fingerprint, device: o.hybrid.recipient }];
+    if (o.hybrid.self && !ctEqual(o.self.fingerprint, o.recipient.fingerprint)) {
+      deliveries.push({ fp: o.self.fingerprint, device: o.hybrid.self });
+    }
+    for (const target of deliveries) {
+      let recipient = target.device;
+      let prekeyId: string | null = null;
+      try {
+        const claimed = (await o.client.claimHybridPrekeys(toB64url(target.fp))) as { prekey?: HybridPrekeyPublic };
+        if (claimed.prekey?.id) {
+          recipient = recipientFromPrekey(target.device, claimed.prekey);
+          prekeyId = claimed.prekey.id;
+        }
+      } catch {
+        recipient = target.device;
+      }
+      const wrap = wrapHybridCek(o.hybrid.sender, recipient, cek, {
+        mode: "paired",
+        transferId: transferIdBytes,
+        prekeyId,
+        expires,
+      });
+      await o.client.deliverHybrid(toB64url(target.fp), created.transfer_id, [
+        { device: recipient.id, prekey_id: prekeyId, wrap: toB64url(encodeHybridWrap(wrap)) },
+      ]);
+      recipients++;
+    }
+    return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
+  }
   for (const target of [o.recipient, o.self]) {
     const isSelf = target === o.self;
     if (isSelf && ctEqual(o.self.fingerprint, o.recipient.fingerprint)) continue;
@@ -202,6 +238,62 @@ export async function receivePaired(o: ReceivePairedOptions): Promise<Manifest> 
   if (oneTime) await o.prekeys.delete(prekeyId);
   await o.client.ackMailbox(o.item.transfer_id);
   return manifest;
+}
+
+export interface HybridMailboxItem {
+  transfer_id: string;
+  device: string;
+  sender_fp: string;
+  prekey_id: string | null;
+  wrap: string;
+  expires_at: number;
+}
+
+/** Opens a hybrid mailbox delivery. Prekey secrets are supplied by the client store. */
+export async function receiveHybridPaired(o: {
+  client: RelayClient;
+  item: HybridMailboxItem;
+  recipient: Device;
+  sender: PublicDevice;
+  prekeyOpener?: Device;
+  device: DeviceKeys;
+  sink: ExtractSink;
+  requireSigner?: Uint8Array;
+  onManifest?: (m: Manifest) => void | Promise<void>;
+  onProgress?: (done: number, total: number) => void;
+  handled?: readonly string[];
+  deviceActive?: boolean;
+  onHandled?: (transferId: string) => void | Promise<void>;
+}): Promise<Manifest> {
+  refuseInactiveDevice(o.deviceActive ?? true);
+  refuseHandledPackage(o.handled ?? [], o.item.transfer_id);
+  const wrap = decodeHybridWrap(fromB64url(o.item.wrap));
+  const opener = o.prekeyOpener ?? o.recipient;
+  const { openHybridCek } = await import("../signal/hybrid-wrap");
+  const cek = openHybridCek(opener, o.sender, wrap, {
+    mode: "paired",
+    transferId: wrap.transferId,
+    prekeyId: wrap.prekeyId,
+    expires: wrap.expires,
+  });
+  try {
+    const manifest = await downloadTransfer({
+      client: o.client,
+      transferId: o.item.transfer_id,
+      auth: { device: true, wrap: new Uint8Array(0) },
+      device: o.device,
+      sink: o.sink,
+      cek,
+      ...(o.requireSigner ? { requireSigner: o.requireSigner } : {}),
+      ...(o.onManifest ? { onManifest: o.onManifest } : {}),
+      ...(o.onProgress ? { onProgress: (p) => o.onProgress!(p.bytesDone, p.totalBytes) } : {}),
+    });
+    await o.client.ackHybridMailbox(o.item.transfer_id);
+    await o.onHandled?.(o.item.transfer_id);
+    return manifest;
+  } finally {
+    cek.fill(0);
+  }
 }
 
 function activeOrAny(state: ChainState, compressedSigning: Uint8Array): DeviceRecord | undefined {

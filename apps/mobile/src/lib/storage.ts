@@ -55,7 +55,7 @@ class ExpoFileBackend implements StorageBackend {
     const tmp = new File(dir, `${name}.bin.tmp`);
     if (tmp.exists) tmp.delete();
     tmp.create();
-    tmp.write(bytes);
+    await tmp.write(bytes);
     const target = new File(dir, `${name}.bin`);
     if (target.exists) target.delete();
     tmp.move(target);

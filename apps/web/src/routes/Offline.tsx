@@ -5,7 +5,8 @@
  */
 import { ReceiverLink } from "./ReceiverLink";
 import { receiverCheck } from "@sealed/core/protocol/receiver-check";
-import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, TIERS, applyReceiverFeedback, carriesOpenSend, compress, createReverseKeyOffer, ctEqual, cycleSendProtocol, describeQrStream, isTier, prepareAirgapStream, prepareBroadcastStream, resolveSendProtocol, symbolSizeFor, type FacetSender, type FrameSender, type OpticalNegotiation, type ParsedCode, type SendProtocol, type Tier } from "@sealed/core";
+import { DEFAULT_FEC_LEVEL, DEFAULT_QR_STREAM, PALETTE_MASK_ALL, TIERS, applyReceiverFeedback, carriesOpenSend, compress, createReverseKeyOffer, ctEqual, cycleSendProtocol, describeQrStream, isTier, mergeHybridOfferFrames, parseCode, prepareAirgapStream, prepareBroadcastStream, resolveSendProtocol, symbolSizeFor, type FacetSender, type FrameSender, type HybridOfferFrame, type OpticalNegotiation, type ParsedCode, type SendProtocol, type Tier } from "@sealed/core";
+import type { PublicDevice } from "@sealed/core/enterprise/crypto";
 import { streamLabel } from "../components/fec-select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -13,6 +14,7 @@ import { FacetStream } from "../components/FacetStream";
 import { FilePicker } from "../components/FilePicker";
 import { SendModePicker } from "../components/send-mode-picker";
 import { OpticalCapture, type CaptureResult, type CaptureUpdate } from "../components/OpticalCapture";
+import { HybridOfferQr } from "../components/hybrid-offer";
 import { QrCode } from "../components/QrCode";
 import { ReceivedFiles } from "../components/ReceivedFiles";
 import { Scanner } from "../components/Scanner";
@@ -26,6 +28,7 @@ import { formatBytes } from "../lib/bytes";
 import { cameraAvailable } from "../lib/camera";
 import { acceptedOrigins, codeOrigin } from "../lib/config";
 import { kvGet } from "../lib/idb";
+import { assistStreamId, assistedOpticalEnabled, postAssistedPace, readAssistedPace } from "../lib/assisted-optical";
 import { cachedChain, listContacts } from "../lib/contacts-store";
 import { toEnvelopeInputs, totalSize } from "../lib/files";
 import { memoryFiles, type ReceivedFile } from "../lib/received";
@@ -96,6 +99,8 @@ export function SendOfflinePage() {
   const location = useLocation();
   const [files, setFiles] = useSelection();
   const [rk, setRk] = useState<Extract<ParsedCode, { kind: "reverse-key" }> | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<PublicDevice | null>(null);
+  const offerFrames = useRef<HybridOfferFrame[]>([]);
   const [candidate, setPrepared] = useState<{ key: typeof rk; selection: typeof files; sender: FrameSender; sas: string; negotiation: OpticalNegotiation } | null>(null);
   const prepared = candidate && candidate.key === rk && candidate.selection === files ? candidate : null;
   // A new file selection or key invalidates the release, even on a resumed screen.
@@ -114,7 +119,13 @@ export function SendOfflinePage() {
   useEffect(() => {
     if (!landing) return;
     try {
-      setRk(expectCode(landing, "reverse-key", acceptedOrigins()));
+      const parsed = parseCode(landing, acceptedOrigins());
+      if (parsed.kind === "reverse-key") setRk(parsed);
+      else if (parsed.kind === "hybrid-offer") {
+        const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+        offerFrames.current = next.frames;
+        if (next.device) setHybridRecipient(next.device);
+      } else throw new Error("Expected an offline key code or a post-quantum offer.");
       window.history.replaceState(window.history.state, "", location.pathname);
     } catch (e) {
       setError(friendlyCodeError(e));
@@ -145,28 +156,53 @@ export function SendOfflinePage() {
   const onDelivered = useCallback(() => setReleased(null), []);
   const live = useLiveRate(prepared?.sender.tier === 0 ? (prepared.sender as FacetSender) : null, qrStream, onDelivered);
 
+  useEffect(() => {
+    if (!confirmed || !rk) return;
+    let stop = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        if (stop || !(await assistedOpticalEnabled())) return;
+        const msg = await readAssistedPace(assistStreamId(rk.nonce)).catch(() => null);
+        if (!msg) return;
+        if (msg.kind === "complete") live.onMessage("done");
+        else if (msg.kind === "pace" && msg.window > 8) live.onMessage("slower");
+        else if (msg.kind === "pace") live.onMessage("faster");
+      })();
+    }, 1000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [confirmed, rk, live]);
+
   // Prepare locally. Never mount the stream until the sender confirms this exact receiver and file selection.
   // Everyday sends use QR at the default rate, FEC-1, and no palette, dual-code, or AprilTag experiment.
   // A receiver that advertised a colour grid still gets that grid; the codec experiments live in Lab.
   useEffect(() => {
-    if (!rk || files.length === 0 || busy || error || prepared) return;
+    if (!rk || !hybridRecipient || files.length === 0 || busy || error || prepared) return;
     setBusy(true);
     const signedBy = s.keys && s.active ? s.keys : undefined;
-    prepareAirgapStream({
-      files: toEnvelopeInputs(files),
-      reverseKey: rk,
-      ...(signedBy ? { senderKeys: signedBy } : {}),
-      senderLabel: s.profile.label || "Sealed sender",
-      qr: qrStream,
-      apriltag: false,
-      fecLevel: DEFAULT_FEC_LEVEL,
-    })
+    void (async () => {
+      const { requireHybridWrites } = await import("../lib/hybrid-writes");
+      requireHybridWrites();
+      const hybridSender = await (await import("../lib/hybrid-store")).loadOrCreateHybridDevice();
+      return prepareAirgapStream({
+        files: toEnvelopeInputs(files),
+        reverseKey: rk,
+        ...(signedBy ? { senderKeys: signedBy } : {}),
+        senderLabel: s.profile.label || "Sealed sender",
+        qr: qrStream,
+        apriltag: false,
+        fecLevel: DEFAULT_FEC_LEVEL,
+        hybrid: { sender: hybridSender, recipient: hybridRecipient },
+      });
+    })()
       .then((p) => {
         setPrepared({ key: rk, selection: files, sender: p.sender, sas: p.sas, negotiation: p.negotiation });
       })
       .catch((e: unknown) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-  }, [rk, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
+  }, [rk, hybridRecipient, files, prepared, busy, error, s.keys, s.active, s.profile.label, qrStream]);
 
   const bytes = totalSize(files);
 
@@ -265,7 +301,31 @@ export function SendOfflinePage() {
         {rk && (
           <div className="card stack">
             <strong>{pinnedName ? "Matched contact" : "Receiver label"} · {pinnedName ?? rk.label}</strong>
-            {!prepared && <button type="button" className="btn ghost" onClick={() => { setRk(null); setPrepared(null); setError(null); }}>Different receiver</button>}
+            {!hybridRecipient && (
+              <div className="stack">
+                <p className="muted">Keep filming the cycling post-quantum offer until every frame is read. A classical key alone cannot receive a new private file.</p>
+                <Scanner
+                  autoStart={false}
+                  label="Film their post-quantum offer"
+                  onCode={(text) => {
+                    try {
+                      const parsed = expectCode(text, "hybrid-offer", acceptedOrigins());
+                      const next = mergeHybridOfferFrames(offerFrames.current, parsed.frame);
+                      offerFrames.current = next.frames;
+                      if (next.device) {
+                        setHybridRecipient(next.device);
+                        setError(null);
+                        return null;
+                      }
+                      return `Read ${next.frames.length} of ${parsed.frame.total} post-quantum frames`;
+                    } catch (e) {
+                      return friendlyCodeError(e);
+                    }
+                  }}
+                />
+              </div>
+            )}
+            {!prepared && <button type="button" className="btn ghost" onClick={() => { setRk(null); setHybridRecipient(null); offerFrames.current = []; setPrepared(null); setError(null); }}>Different receiver</button>}
             {prepared?.negotiation.fallback && prepared.negotiation.reason && (
               <Notice>
                 {prepared.negotiation.reason}. Showing {streamLabel(prepared.negotiation.tier, prepared.negotiation.fecLevel)} instead.
@@ -279,6 +339,10 @@ export function SendOfflinePage() {
               </p>
             )}
             {busy && <Spinner label="Encrypting for their device…" />}
+            <label className="row">
+              <input type="checkbox" disabled />
+              Assisted transfer stays off for Air-gap. Files remain optical, with zero network feedback.
+            </label>
             {prepared && !confirmed && (
               <div className="row">
                 <CheckCode small value={receiverCheck(rk.receiverPublicKey, rk.nonce)} label="Receiver check" testId="sender-check" />
@@ -321,12 +385,14 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
   const signal = useTorchSignal();
   const [error, setError] = useState<string | null>(null);
   const [stored, setStored] = useState<StoredDeviceKeys | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<import("@sealed/core/enterprise/crypto").Device | null>(null);
 
   useEffect(() => {
     void kvGet<StoredDeviceKeys>("device-keys").then((k) => {
       if (!k) setError("This browser’s key is missing. Reopen Sealed to try again.");
       setStored(k ?? null);
     }).catch((e: unknown) => setError(errorMessage(e)));
+    void import("../lib/hybrid-store").then(({ loadOrCreateHybridDevice }) => loadOrCreateHybridDevice()).then(setHybridRecipient).catch((e: unknown) => setError(errorMessage(e)));
   }, [s.keys]);
 
   // The tier offered is what this browser can decode: grid tier 1 with the native decoder (ADR-0023), else T0
@@ -377,6 +443,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
         <div className="code-stage">
           {offer ? <>
             <QrCode text={offer.code} label="Offline key code" testId="reverse-key-code" />
+            <HybridOfferQr origin={codeOrigin()} />
             <ReceiverLink code={offer.code} />
           </> : !error && <Spinner label="Preparing…" />}
         </div>
@@ -416,11 +483,18 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
               demod: "sealed",
               apriltag: false,
               airgap: { agreementPrivate: stored.agreementPrivate, agreementPublic: stored.agreementPublic, signingPrivate: stored.signingPrivate, signingPublic: stored.signingPublic, nonce: offer.nonce },
+              ...(hybridRecipient ? { hybridRecipient } : {}),
             }}
             torch={signal.torch}
             onProgress={(u) => {
               setUpdate(u);
               signal.report(u.progress);
+              if (offer) {
+                const missing = Math.max(0, u.progress.symbolsNeeded - u.progress.symbolsReceived);
+                void postAssistedPace(assistStreamId(offer.nonce), u.progress.complete
+                  ? { kind: "complete", digest: "verified" }
+                  : { kind: "pace", missing: missing ? [missing] : [], window: missing }).catch(() => undefined);
+              }
             }}
             onComplete={(r) => {
               signal.done();

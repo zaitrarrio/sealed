@@ -183,9 +183,10 @@ test.describe.serial("Sealed web client against a local relay", () => {
     const second = await saveDownload(B.page, "save-1");
     expect(sha256(first)).toBe(sha256(payload));
     expect(second.toString()).toBe(small.toString());
-    // Opening acknowledges the delivery: a refresh leaves the inbox empty.
-    await B.page.getByRole("button", { name: "Refresh" }).click();
+    // Opening acknowledges the delivery: a fresh inbox load stays empty.
+    await B.page.goto("/inbox");
     await expect(B.page.getByTestId("inbox-item")).toHaveCount(0);
+    await expect(B.page.getByTestId("inbox-opened")).toHaveCount(0);
   });
 
   test("Paired send live: B online, transfer runs over WebRTC and arrives in B's inbox", async () => {
@@ -201,6 +202,7 @@ test.describe.serial("Sealed web client against a local relay", () => {
     await expect(A.page.getByTestId("send-contact-done")).toContainText("Delivered directly");
     const live = B.page.getByTestId("live-item");
     await expect(live).toContainText("received");
+    await live.click();
     const got = await saveDownload(B.page, "save-0");
     expect(sha256(got)).toBe(sha256(payload));
     // Nothing was stored on the relay for a live transfer.
@@ -303,6 +305,8 @@ test("mobile home keeps the default receiver, saved send method, pairing and vau
   await expect(page.getByTestId("action-share")).toHaveAttribute("href", "/acoustic/send");
 
   await page.getByTestId("open-vaults").click();
+  await expect(page.getByRole("heading", { name: "Libraries and shared control" })).toBeVisible();
+  await page.getByRole("link", { name: "Open the signed enterprise vault exchange" }).click();
   await page.getByLabel("Passphrase", { exact: true }).fill("synthetic test browser");
   await page.getByLabel("Confirm passphrase").fill("synthetic test browser");
   await page.getByRole("button", { name: "Create workspace" }).click();

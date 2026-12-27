@@ -1,6 +1,6 @@
 /** Settings: device name, relay, notifications, motion, diagnostics, and reports (ADR-0015). */
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ReportForm } from "../src/components/ReportForm";
 import { SendProtocolField } from "../src/components/send-protocol-field";
 import { env, validateRelayUrl } from "../src/lib/config";
@@ -15,6 +15,13 @@ export default function Settings() {
   const [relay, setRelay] = useState(s.settings.relayUrl ?? "");
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [shardConsent, setShardConsent] = useState(true);
+  const [assisted, setAssisted] = useState(false);
+
+  useEffect(() => {
+    void import("../src/lib/place-share").then(async ({ deviceShardConsent }) => setShardConsent(await deviceShardConsent()));
+    void import("../src/lib/storage").then(({ kvGet }) => kvGet<boolean>("signal-assisted-optical")).then((v) => setAssisted(v === true));
+  }, []);
 
   const run = (key: string, fn: () => Promise<string>) => {
     setBusy(key);
@@ -74,6 +81,22 @@ export default function Settings() {
       </Stack>
 
       <SendProtocolField />
+      <Stack>
+        <H2>Storage shards</H2>
+        <P>Keep one ciphertext shard on this phone so recovery can use independent locations.</P>
+        <Toggle label="Hold a shard on this device" value={shardConsent} onChange={(on) => {
+          setShardConsent(on);
+          void import("../src/lib/place-share").then(({ setDeviceShardConsent }) => setDeviceShardConsent(on));
+        }} />
+      </Stack>
+      <Stack>
+        <H2>Assisted optical transfer</H2>
+        <P>Network pacing is off unless you turn it on. Air-gap never uses this feedback. Files stay optical.</P>
+        <Toggle label="Allow assisted transfer when a network is permitted" value={assisted} onChange={(on) => {
+          setAssisted(on);
+          void import("../src/lib/storage").then(({ kvSet }) => kvSet("signal-assisted-optical", on));
+        }} />
+      </Stack>
 
       <Stack>
         <H2>Trusted web clients</H2>

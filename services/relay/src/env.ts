@@ -16,6 +16,10 @@ declare global {
     interface Env {
       DB: D1Database;
       BUCKET: R2Bucket;
+      /** Second independently operated shard site. Absent means Signal placement is refused. */
+      BUCKET_B?: R2Bucket;
+      /** Consenting participant-device shard cache. Distinct from site-a and site-b. */
+      BUCKET_D?: R2Bucket;
       TRANSFER: DurableObjectNamespace<TransferDO>;
       IDENTITY: DurableObjectNamespace<IdentityDO>;
 

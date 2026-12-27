@@ -24,7 +24,7 @@ toolchain. *Cost:* see 7.
 
 ### 2. Expo / React Native for the mobile apps
 
-The apps are one Expo SDK 57 code base. Hardware keys live in a local Expo module
+The apps are one Expo SDK 58 code base. Hardware keys live in a local Expo module
 (`apps/mobile/modules/sealed-keystore`: Swift with CryptoKit + LocalAuthentication, Kotlin with Android
 Keystore + BiometricPrompt). Camera capture uses VisionCamera 5; optical streams are drawn with Skia.
 

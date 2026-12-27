@@ -75,7 +75,12 @@ export default function Pair() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.chain]);
 
-  if (!s.profile.fingerprint) return <Redirect href="/welcome" />;
+  if (!s.profile.fingerprint) {
+    if (landing.current) {
+      void import("../src/lib/storage").then(({ kvSet }) => kvSet("pending-pairing-code", landing.current));
+    }
+    return <Redirect href="/welcome" />;
+  }
   if (!s.chain) {
     return (
       <Screen>

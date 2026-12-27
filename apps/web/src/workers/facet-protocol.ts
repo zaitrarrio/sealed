@@ -33,6 +33,8 @@ export interface WorkerInit {
    * native WASM decoder; a stream sent at another level will not decode.
    */
   fecLevel?: FecLevel;
+  /** Hybrid recipient for new private Air-gap writes. */
+  hybridRecipient?: import("@sealed/core/enterprise/crypto").Device;
   /** Air-gap: this device's keys (non-extractable CryptoKeys clone into the worker) and the reverse-key nonce. */
   airgap?: {
     agreementPrivate: CryptoKey;

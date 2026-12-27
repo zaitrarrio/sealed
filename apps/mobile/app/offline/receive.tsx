@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { CodeCamera } from "../../src/components/CodeCamera";
 import { OpticalCapture } from "../../src/components/OpticalCapture";
+import { HybridOfferQr } from "../../src/components/hybrid-offer";
 import { QrCode } from "../../src/components/QrCode";
 import { ReceivedFiles } from "../../src/components/ReceivedFiles";
 import { Steps } from "../../src/components/Steps";
@@ -41,6 +42,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
   const s = useSession();
   const tier: Tier = tierForMeasurement(s.settings.opticalMeasurement, nativeFacetAvailable());
   const [offer, setOffer] = useState<{ code: string; nonce: Uint8Array; tier: Tier } | null>(null);
+  const [hybridRecipient, setHybridRecipient] = useState<import("@sealed/core/enterprise/crypto").Device | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [update, setUpdate] = useState<DecodeProgress | null>(null);
   const [result, setResult] = useState<{ files: ReceivedFile[]; sender: SenderView | null; sas: string | null; kept: boolean } | null>(null);
@@ -59,6 +61,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
       paletteMask: PALETTE_MASK_ALL,
     });
     setOffer({ ...o, tier });
+    void import("../../src/lib/hybrid-store").then(({ loadOrCreateHybridDevice }) => loadOrCreateHybridDevice()).then(setHybridRecipient);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.keys, tier]);
 
@@ -71,13 +74,14 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
         ? {
             mode: "airgap",
             airgap: { device: s.keys, nonce: offer.nonce },
+            ...(hybridRecipient ? { hybridRecipient } : {}),
             sink,
             demod: "sealed",
             apriltag: false,
             fecLevel: DEFAULT_FEC_LEVEL,
           }
         : null,
-    [offer, s.keys, sink],
+    [offer, s.keys, sink, hybridRecipient],
   );
 
   const rememberPixelSpeed = () => {
@@ -130,6 +134,7 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
       {!capturing ? (
         <View style={{ gap: 16 }}>
           {offer ? <QrCode text={offer.code} label="Offline key code" testID="reverse-key-code" /> : <Spinner label="Preparing…" />}
+          {offer ? <HybridOfferQr origin={codeOrigin()} /> : null}
           {offer && s.keys ? <CheckCode small value={receiverCheck(s.keys.agreement.publicKey, offer.nonce)} label="Receiver check" testID="receiver-check" /> : null}
           <P>Compare all three groups with the sender before they start. If any differ, stop.</P>
           <P tone="subtle">Point the camera at their screen when you switch. A QR stream, a colour grid, or palette frames are read on their own.</P>
@@ -148,6 +153,14 @@ function ReceiveAttempt({ restart }: { restart: () => void }) {
               lastUpdate.current = u;
               setUpdate(u);
               signal.report(u.progress);
+              if (offer) {
+                const missing = Math.max(0, u.progress.symbolsNeeded - u.progress.symbolsReceived);
+                void import("../../src/lib/assisted-optical").then(({ assistStreamId, postAssistedPace }) =>
+                  postAssistedPace(assistStreamId(offer.nonce), u.progress.complete
+                    ? { kind: "complete", digest: "verified" }
+                    : { kind: "pace", missing: missing ? [missing] : [], window: missing }),
+                ).catch(() => undefined);
+              }
             }}
             onComplete={(r) => {
               rememberPixelSpeed();

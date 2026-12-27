@@ -5,7 +5,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
-const mock = (name: string) => fileURLToPath(new URL(`./test/mocks/${name}.ts`, import.meta.url));
+const mock = (name: string) => fileURLToPath(new URL(`./test/mocks/${name}.ts`, import.meta.url).href);
 
 export default defineConfig({
   resolve: {

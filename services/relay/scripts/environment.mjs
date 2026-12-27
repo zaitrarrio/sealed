@@ -23,7 +23,8 @@ const secretsDir = path.join(relayDir, ".secrets");
 const ENVIRONMENTS = ["production", "dev", "preview"];
 const REQUIRED_SECRETS = ["IP_HASH_SECRET"];
 /** Backstop for objects the Durable Object alarms and hourly sweeper did not delete. */
-const TRANSFER_LIFECYCLE = { name: "expire-8d", prefix: "t/", expireDays: 8, abortMultipartDays: 1 };
+const TRANSFER_LIFECYCLE = { name: "expire-31d", prefix: "t/", expireDays: 31, abortMultipartDays: 1 };
+const SHARD_LIFECYCLE = { name: "expire-shard-31d", prefix: "s/", expireDays: 31, abortMultipartDays: 1 };
 
 function fail(message) {
   console.error(message);
@@ -152,37 +153,39 @@ function ensureBucket(bucket, creating) {
   run(["r2", "bucket", "create", bucket.bucket_name]);
 }
 
-function lifecyclePresent(bucketName) {
+function lifecyclePresent(bucketName, rule = TRANSFER_LIFECYCLE) {
   const result = wrangler(["r2", "bucket", "lifecycle", "list", bucketName]);
   if (result.status !== 0) {
     show(result);
     fail(`Could not list lifecycle rules for ${bucketName}`);
   }
-  return `${result.stdout ?? ""}\n${result.stderr ?? ""}`.includes(TRANSFER_LIFECYCLE.name);
+  return `${result.stdout ?? ""}\n${result.stderr ?? ""}`.includes(rule.name);
 }
 
 function ensureLifecycle(bucket, creating) {
-  if (lifecyclePresent(bucket.bucket_name)) {
-    console.log(`R2 lifecycle ${bucket.bucket_name} ${TRANSFER_LIFECYCLE.name}`);
-    return;
+  for (const rule of [TRANSFER_LIFECYCLE, SHARD_LIFECYCLE]) {
+    if (lifecyclePresent(bucket.bucket_name, rule)) {
+      console.log(`R2 lifecycle ${bucket.bucket_name} ${rule.name}`);
+      continue;
+    }
+    if (!creating) {
+      fail(`R2 bucket ${bucket.bucket_name} is missing the ${rule.name} lifecycle rule. Run provision for this environment.`);
+    }
+    run([
+      "r2",
+      "bucket",
+      "lifecycle",
+      "add",
+      bucket.bucket_name,
+      rule.name,
+      rule.prefix,
+      "--expire-days",
+      String(rule.expireDays),
+      "--abort-multipart-days",
+      String(rule.abortMultipartDays),
+      "--force",
+    ]);
   }
-  if (!creating) {
-    fail(`R2 bucket ${bucket.bucket_name} is missing the ${TRANSFER_LIFECYCLE.name} lifecycle rule. Run provision for this environment.`);
-  }
-  run([
-    "r2",
-    "bucket",
-    "lifecycle",
-    "add",
-    bucket.bucket_name,
-    TRANSFER_LIFECYCLE.name,
-    TRANSFER_LIFECYCLE.prefix,
-    "--expire-days",
-    String(TRANSFER_LIFECYCLE.expireDays),
-    "--abort-multipart-days",
-    String(TRANSFER_LIFECYCLE.abortMultipartDays),
-    "--force",
-  ]);
 }
 
 function migrationOutput(target) {

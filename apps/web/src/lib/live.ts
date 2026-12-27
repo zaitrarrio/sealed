@@ -31,7 +31,6 @@ import {
   segmentFrames,
   toB64url,
   unwrapKey,
-  wrapKey,
   type ChainState,
   type DeviceKeys,
   type DeviceRecord,
@@ -44,6 +43,7 @@ import {
 } from "@sealed/core";
 import { buf } from "./bytes";
 import type { PresenceSocket } from "./presence";
+import { session } from "./session";
 
 export const LIVE_STALL_MS = 15_000;
 const ICE_GATHER_MS = 3_000;
@@ -143,6 +143,8 @@ export interface LiveSendOptions {
  * acknowledged every segment; rejects with LiveStall on ICE failure or 15 s without progress.
  */
 export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string; manifest: Manifest; device: string }> {
+  const { requireHybridWrites } = await import("./hybrid-writes");
+  requireHybridWrites();
   const session = newSessionId();
   const toFp = toB64url(o.recipient.fingerprint);
   const pc = new RTCPeerConnection({ iceServers: await iceServers(o.client) });
@@ -216,7 +218,11 @@ export async function sendLive(o: LiveSendOptions): Promise<{ transferId: string
     });
     const segments: Uint8Array[] = [];
     for await (const seg of builder.build(o.files)) segments.push(seg.bytes);
-    const wrap = await wrapKey(cek, device.agreementPublicKey, { kind: "paired", transferId, prekeyId: DEVICE_KEY_PREKEY_ID }, o.keys.agreement);
+    const hybridStore = await import("./hybrid-store");
+    const hybridSender = await hybridStore.loadOrCreateHybridDevice();
+    const hybridRecipient = await hybridStore.lookupContactHybrid(o.client, toFp);
+    const { wrapHybridCek, encodeHybridWrap } = await import("@sealed/core");
+    const wrap = encodeHybridWrap(wrapHybridCek(hybridSender, hybridRecipient, cek, { mode: "paired", transferId, expires: Date.now() + LIVE_TTL_SECONDS * 1000 }));
     const totalBytes = segments.reduce((a, s) => a + s.length, 0);
     let acked = -1;
     let ackedBytes = 0;
@@ -390,7 +396,19 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
           if (f.t === "manifest") {
             if (!hello) throw new Error("manifest before hello");
             const transferId = fromB64url(hello.transferId);
-            const cek = await unwrapKey(hello.wrap, o.keys.agreement, { kind: "paired", transferId, prekeyId: hello.prekeyId }, senderDevice.agreementPublicKey);
+            let cek: Uint8Array;
+            if (hello.wrap.length > 1024) {
+              const hybridStore = await import("./hybrid-store");
+              const recipient = await hybridStore.loadOrCreateHybridDevice();
+              const sender = await hybridStore.lookupContactHybrid(o.client, fromFp);
+              const { decodeHybridWrap, openHybridCek, refuseHandledPackage, refuseInactiveDevice } = await import("@sealed/core");
+              refuseInactiveDevice(session.getSnapshot().active);
+              refuseHandledPackage(await hybridStore.listHandledPackages(), hello.transferId);
+              const hybrid = decodeHybridWrap(hello.wrap);
+              cek = openHybridCek(recipient, sender, hybrid, { mode: "paired", transferId: hybrid.transferId, expires: hybrid.expires });
+            } else {
+              cek = await unwrapKey(hello.wrap, o.keys.agreement, { kind: "paired", transferId, prekeyId: hello.prekeyId }, senderDevice.agreementPublicKey);
+            }
             reader = await EnvelopeReader.open(f.bytes, cek, { expectedTransferId: transferId, requireSigner: senderDevice.signingPublicKey });
             const m = reader.manifest;
             if (m.segmentCount !== hello.segments) throw new Error("segment count mismatch");
@@ -412,6 +430,10 @@ export function startLiveReceiver(o: LiveReceiverOptions): () => void {
               update({ bytesDone: Math.min(total, Math.round((segmentsDone / m.segmentCount) * total)) });
               if (last) {
                 pending.delete(key);
+                if (hello && hello.wrap.length > 1024) {
+                  const handledId = hello.transferId;
+                  void import("./hybrid-store").then((store) => store.markPackageHandled(handledId));
+                }
                 update({ status: "done" });
               }
             }

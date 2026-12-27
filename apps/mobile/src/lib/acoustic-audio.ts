@@ -112,7 +112,7 @@ export async function playAcousticSender(
     const wav = floatToWav(pcm, p.sampleRate);
     const file = new File(dir, `sealed-acoustic-${n}.wav`);
     file.create();
-    file.write(wav);
+    await file.write(wav);
     await playWav(file.uri, opts.signal);
     n++;
     opts.onPacket?.(n);

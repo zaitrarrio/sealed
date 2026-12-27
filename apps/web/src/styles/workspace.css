@@ -86,11 +86,11 @@ code,.eyebrow,.fingerprint,.big-code {font-family:var(--font-mono)}
   .workspace-bar,.enterprise > header.workspace-bar {gap:.7rem}
 }
 @media(max-width:960px){
-  html:root {--workspace-inset:calc(var(--bar-height) + env(safe-area-inset-bottom));--gutter:1rem}
+  html:root {--bar-height:8.4rem;--workspace-inset:calc(var(--bar-height) + env(safe-area-inset-bottom));--gutter:1rem}
   .enterprise:has(.welcome) {--workspace-inset:0px}
   .workspace-bar .workspace-nav {
     position:fixed;bottom:0;left:0;right:0;z-index:20;
-    display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:stretch;
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch;
     gap:.15rem;padding:.35rem max(.3rem,env(safe-area-inset-right)) calc(.35rem + env(safe-area-inset-bottom)) max(.3rem,env(safe-area-inset-left));
     min-height:var(--workspace-inset);width:100%;background:#0e171f;border-top:1px solid var(--line);
   }

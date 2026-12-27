@@ -9,6 +9,7 @@ import {
   extendChain,
   fromB64url,
   receivePaired,
+  receiveHybridPaired,
   refreshContactChain,
   sendToContact,
   toB64url,
@@ -80,6 +81,8 @@ export interface SendProgress {
  */
 export async function sendToPairedContact(fp: string, files: () => EnvelopeInput[], opts: { onProgress: (p: SendProgress) => void; signal?: AbortSignal; source?: string; delivery?: "auto" | "inbox" }): Promise<{ route: SendRoute; transferId: string; manifest: Manifest }> {
   requireStandardClient();
+  const { requireHybridWrites } = await import("./hybrid-writes");
+  requireHybridWrites();
   const s = session.getSnapshot();
   if (!s.keys || !s.chain || !s.profile.fingerprint) throw new Error("This device needs an identity to send to contacts.");
   const record = await getContact(fp);
@@ -114,16 +117,21 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
     }
   }
   opts.onProgress({ route: "stored", phase: "sending", bytes: 0, total });
+  const hybridStore = await import("./hybrid-store");
+  const hybridSender = await hybridStore.loadOrCreateHybridDevice();
+  const hybridRecipient = await hybridStore.lookupContactHybrid(s.client, fp);
   const r = await sendToContact({
     client: s.client,
     recipient,
     self,
     files: files(),
     sender: { keys: s.keys, label: s.profile.label, fingerprint },
+    hybrid: { sender: hybridSender, recipient: hybridRecipient, self: hybridSender.public },
     ...(opts.source ? { source: opts.source } : {}),
     onProgress: (b, t) => opts.onProgress({ route: "stored", phase: "sending", bytes: b, total: t }),
   });
   opts.onProgress({ route: "stored", phase: "done", bytes: total, total });
+  void import("./place-share").then(({ placeShare }) => placeShare(s.client, r.transferId)).catch(() => undefined);
   return { route: "stored", transferId: r.transferId, manifest: r.manifest };
 }
 
@@ -144,7 +152,31 @@ export async function openInboxItem(item: MailboxItem, sink: ReceiveSink, onProg
   requireStandardClient();
   const s = session.getSnapshot();
   if (!s.keys || !session.prekeys) throw new Error("device keys are not loaded");
+  if (!s.active) throw new Error("revoked-device");
   const { chain } = await senderChainFor(item);
+  const wrapBytes = fromB64url(item.wrap);
+  if (wrapBytes.length > 1024) {
+    const hybridStore = await import("./hybrid-store");
+    const recipient = await hybridStore.loadOrCreateHybridDevice();
+    const sender = await hybridStore.lookupContactHybrid(s.client, item.sender_fp);
+    const prekeyOpener = await hybridStore.hybridPrekeyOpener(item.prekey_id);
+    const hybridManifest = await receiveHybridPaired({
+      client: s.client,
+      item: { transfer_id: item.transfer_id, device: item.sender_device, sender_fp: item.sender_fp, prekey_id: item.prekey_id, wrap: item.wrap, expires_at: item.expires_at },
+      recipient,
+      sender,
+      ...(prekeyOpener ? { prekeyOpener } : {}),
+      device: s.keys,
+      sink,
+      handled: await hybridStore.listHandledPackages(),
+      deviceActive: s.active,
+      onHandled: (id) => hybridStore.markPackageHandled(id),
+      ...(onManifest ? { onManifest } : {}),
+      onProgress,
+    });
+    void session.maintainPrekeys().catch(() => undefined);
+    return hybridManifest;
+  }
   const mediumTermKeys = (await session.prekeys.mediumTermKeys()).map(({ id, key }) => ({ id, key }));
   const manifest = await receivePaired({
     client: s.client,

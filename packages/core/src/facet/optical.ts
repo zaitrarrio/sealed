@@ -26,6 +26,9 @@ import { FacetSender } from "./sender";
 import { LearnedTransferSender } from "./learned-transfer";
 import type { LearnedSeal } from "./learned-seal";
 import { DEFAULT_FEC_LEVEL, isFecLevel, isPaletteTier, isTier, paletteMaskBit, planStreamOti, symbolSizeFor } from "./tiers";
+import type { Device, PublicDevice } from "../enterprise/crypto";
+import { hybridWrapMarker, isHybridWrapMarker, packHybridOpticalPayload, unpackHybridOpticalPayload } from "../signal/private-flow";
+import { openHybridCek, wrapHybridCek } from "../signal/hybrid-wrap";
 
 const AIRGAP_TTL_SECONDS = 24 * 3600;
 // T0 (QR) by default: every phone and most browsers can read it with the platform's own detector, which keeps
@@ -152,6 +155,7 @@ export function prepareAirgapStream(o: {
   qr?: QrStreamOptions;
   apriltag?: boolean;
   fecLevel?: FecLevel;
+  hybrid?: { sender: Device; recipient: PublicDevice };
 }): Promise<{ sender: FacetSender; sas: string; transferId: Uint8Array; negotiation: OpticalNegotiation }>;
 export async function prepareAirgapStream(o: {
   files: readonly EnvelopeInput[];
@@ -168,6 +172,7 @@ export async function prepareAirgapStream(o: {
   apriltag?: boolean;
   /** Sender's FEC preference; the receiver's advertised level wins for v4 streams (see negotiateOptical). */
   fecLevel?: FecLevel;
+  hybrid?: { sender: Device; recipient: PublicDevice };
 }): Promise<{ sender: FacetSender | LearnedTransferSender; sas: string; transferId: Uint8Array; negotiation: OpticalNegotiation }> {
   const rk = o.reverseKey;
   const requested = o.tier ?? (isTier(rk.tier) ? rk.tier : DEFAULT_AIRGAP_TIER);
@@ -181,15 +186,26 @@ export async function prepareAirgapStream(o: {
   const cek = randomBytes(32);
   const ephemeral = o.senderKeys ? null : new SoftwareAgreementKey();
   const senderAgreement: AgreementKey = o.senderKeys ? o.senderKeys.agreement : (ephemeral as SoftwareAgreementKey);
-  const wrap = await wrapKey(cek, rk.receiverPublicKey, { kind: "airgap", streamId }, o.senderKeys ? o.senderKeys.agreement : undefined);
-  const { bytes } = await sealEnvelope(o.files, {
+  const classicalWrap = await wrapKey(cek, rk.receiverPublicKey, { kind: "airgap", streamId }, o.senderKeys ? o.senderKeys.agreement : undefined);
+  const { bytes: sealed } = await sealEnvelope(o.files, {
     transferId,
     cek,
     ttlSeconds: AIRGAP_TTL_SECONDS,
     pad: false,
     ...(o.senderKeys ? { sender: { key: o.senderKeys.signing, label: o.senderLabel } } : {}),
   });
-  const manifestPart = manifestPartOf(bytes).slice();
+  let bytes = sealed;
+  let wrap = classicalWrap;
+  if (o.hybrid) {
+    wrap = hybridWrapMarker();
+    const hybrid = wrapHybridCek(o.hybrid.sender, o.hybrid.recipient, cek, {
+      mode: "airgap",
+      transferId,
+      expires: Date.now() + AIRGAP_TTL_SECONDS * 1000,
+    });
+    bytes = packHybridOpticalPayload(sealed, { wrap: hybrid, sender: o.hybrid.sender.public });
+  }
+  const manifestPart = manifestPartOf(o.hybrid ? sealed : bytes).slice();
   if (tier === 5) {
     const sender = learnedSender(bytes, streamId, {
       mode: "airgap",
@@ -334,12 +350,34 @@ export interface OpenedOpticalStream {
  * manifest, mode and publisher verdict. Mobile receivers must use this: the whole-file open peaks at ~2.5–3×
  * the file size in RAM at completion, which iOS answers by terminating the app.
  */
-export async function openOpticalEnvelopeToSink(receiver: OpticalSource, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }, sink: ExtractSink): Promise<OpenedOpticalStream> {
-  const envelope = receiver.result();
+export async function openOpticalEnvelopeToSink(receiver: OpticalSource, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array; hybridRecipient?: Device }, sink: ExtractSink): Promise<OpenedOpticalStream> {
+  let envelope = receiver.result();
   const d = receiver.descriptor;
   if (!envelope || !d) throw new OpticalError("the optical stream is not complete");
   if (d.cek) return openBroadcastToSink(envelope, d, sink);
   if (!d.wrap) throw new OpticalError("descriptor carries neither a wrap nor a content key");
+  if (isHybridWrapMarker(d.wrap)) {
+    if (!o.hybridRecipient) throw new OpticalError("incompatible-recipient");
+    let unpacked;
+    try {
+      unpacked = unpackHybridOpticalPayload(envelope);
+    } catch (e) {
+      throw new OpticalError(`cannot read the hybrid wrap: ${(e as Error).message}`);
+    }
+    let cek: Uint8Array;
+    try {
+      cek = openHybridCek(o.hybridRecipient, unpacked.meta.sender, unpacked.meta.wrap, {
+        mode: "airgap",
+        transferId: unpacked.meta.wrap.transferId,
+        expires: unpacked.meta.wrap.expires,
+      });
+    } catch (e) {
+      throw new OpticalError(`cannot unwrap the hybrid content key: ${(e as Error).message}`);
+    }
+    const { manifest } = await openEnvelopeToSink(unpacked.envelope, cek, sink);
+    cek.fill(0);
+    return { manifest, mode: "airgap" };
+  }
   if (!o.device) throw new OpticalError("an Air-gap transfer needs this device's keys to open");
   let cek: Uint8Array;
   try {
@@ -381,7 +419,7 @@ async function openBroadcastToSink(envelope: Uint8Array, d: StreamDescriptor, si
  * This materializes every file in memory. Prefer `openOpticalEnvelopeToSink` when the caller only stores the
  * files (the phone must — see above).
  */
-export async function openOpticalEnvelope(receiver: OpticalSource, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array }): Promise<OpenedOptical> {
+export async function openOpticalEnvelope(receiver: OpticalSource, o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array; hybridRecipient?: Device }): Promise<OpenedOptical> {
   const files: OpenedFile[] = [];
   let current: Uint8Array[] = [];
   const opened = await openOpticalEnvelopeToSink(receiver, o, {

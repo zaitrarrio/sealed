@@ -24,6 +24,8 @@ import { CallContactPage, CallIncomingHost } from "./routes/Call";
 import { QuickSendPage } from "./routes/quick-send";
 import { SendToContactPage } from "./routes/SendToContact";
 import { SharePage } from "./routes/Share";
+import { InvitePage } from "./routes/invite";
+import { ReviewPage, VaultsPage } from "./routes/vaults";
 
 // Optical modes (Facet encoder/decoder, RaptorQ) load on demand, keeping the claim page light for phone receivers.
 const CalibratePage = lazy(() => import("./routes/calibrate").then((m) => ({ default: m.CalibratePage })));
@@ -85,8 +87,9 @@ function Shell() {
           <Link to="/" aria-current={isTransfer ? "page" : undefined}><NavItem name="Transfer"/></Link>
           <NavLink to="/inbox" aria-label={pending ? "Inbox, " + pending + " pending" : "Inbox"}><NavItem name="Inbox" count={pending}/></NavLink>
           <Link to="/contacts" aria-current={directory ? "page" : undefined}><NavItem name="Contacts"/></Link>
-          <a href="/enterprise/vaults" data-testid="open-vaults"><NavItem name="Vaults"/></a>
-          <a href="/enterprise/review"><NavItem name="Review"/></a>
+          <NavLink to="/vaults" data-testid="open-vaults"><NavItem name="Vaults"/></NavLink>
+          <NavLink to="/review"><NavItem name="Review"/></NavLink>
+          <NavLink to="/invite"><NavItem name="Invite"/></NavLink>
         </nav>
         <div className="toptools workspace-tools">
           <a className="workspace-badge" href="/enterprise" title="Switch to signed file delivery">Local workspace</a>
@@ -172,6 +175,7 @@ export const router = createBrowserRouter([
       { path: "p", element: <PairPage /> },
       { path: "d", element: <AddDevicePage /> },
       { path: "k", element: <Lazy><SendOfflinePage /></Lazy> },
+      { path: "h", element: <Lazy><SendOfflinePage /></Lazy> },
       { path: "pair", element: <PairPage /> },
       { path: "contacts", element: <ContactsPage /> },
       { path: "contacts/:fp/send", element: <SendToContactPage /> },
@@ -194,6 +198,10 @@ export const router = createBrowserRouter([
       { path: "lab", element: <LabPage /> },
       { path: "bench", element: <Lazy><BenchPage /></Lazy> },
       { path: "security", element: <SecurityPage /> },
+      { path: "vaults", element: <VaultsPage /> },
+      { path: "review", element: <ReviewPage /> },
+      { path: "invite", element: <InvitePage /> },
+      { path: "i/:invitationId", element: <InvitePage /> },
       { path: "*", element: <NotFound /> },
     ],
   },

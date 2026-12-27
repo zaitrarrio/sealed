@@ -32,7 +32,7 @@
       "distribution": "internal",
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay-preview.dialabs.sh",
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay-preview.gialabs.sh",
         "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed-preview.gialabs.sh"
       }
     },
@@ -41,7 +41,7 @@
       "autoIncrement": true,
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay-preview.dialabs.sh",
+        "EXPO_PUBLIC_RELAY_URL": "https://sealed-relay-preview.gialabs.sh",
         "EXPO_PUBLIC_WEB_ORIGIN": "https://sealed-preview.gialabs.sh"
       }
     },

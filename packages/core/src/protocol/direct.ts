@@ -13,6 +13,8 @@ import { sizeBucket } from "../envelope/manifest";
 import { Limits, type ClaimSummary, type UvEvidence } from "./api";
 import { RelayClient, RelayError } from "./client";
 import { claimCode } from "./codes";
+import type { Device, PublicDevice } from "../enterprise/crypto";
+import { decodeHybridWrap, encodeHybridWrap, isHybridWrapMarker, openHybridCek, placedObject, unpackPlacedObjects, wrapHybridCek } from "../signal/index";
 
 export interface UploadProgress {
   phase: "encrypting" | "uploading" | "done";
@@ -33,6 +35,8 @@ export interface ShareOptions {
   source?: string;
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
+  /** Hybrid sender for new private writes. Required when SIGNAL_HYBRID_WRITES is on. */
+  hybridSender?: Device;
 }
 
 export interface ShareSession {
@@ -98,6 +102,7 @@ export async function startShare(o: ShareOptions): Promise<ShareSession> {
     }
     await o.client.uploadManifest(transferId, created.upload_token, builder.manifestPart());
     await o.client.finalize(transferId, created.upload_token, uploadedSegments, paddingParts);
+    if (o.hybridSender) await o.client.publishSenderHybrid(transferId, created.upload_token, o.hybridSender.public);
     o.onProgress?.({ phase: "done", bytesProcessed: totalBytes, totalBytes, segmentsUploaded: uploadedSegments });
     return builder.getManifest();
   })();
@@ -114,6 +119,19 @@ export async function startShare(o: ShareOptions): Promise<ShareSession> {
     uploaded,
     sasFor: (claim) => claimSas(claimSecret, transferIdBytes, fromB64url(claim.receiver_pub)),
     async approve(claim, uv) {
+      if (o.hybridSender) {
+        const bound = (await o.client.claimHybridDevice(transferId, claim.claim_id)) as { hybrid_device?: PublicDevice };
+        if (!bound.hybrid_device) throw new Error("incompatible-recipient");
+        const wrap = wrapHybridCek(o.hybridSender, bound.hybrid_device, cek, {
+          mode: o.mode,
+          transferId: transferIdBytes,
+          expires: Date.now() + ttl * 1000,
+        });
+        const wrapBytes = encodeHybridWrap(wrap);
+        const evidence = await uv(approvalAction(transferId, claim.claim_id, wrapBytes));
+        await o.client.approveHybrid(transferId, claim.claim_id, toB64url(wrapBytes), evidence);
+        return;
+      }
       const wrap = await wrapKey(cek, fromB64url(claim.receiver_pub), { kind: "direct", transferId: transferIdBytes });
       const evidence = await uv(approvalAction(transferId, claim.claim_id, wrap));
       await o.client.approve(transferId, claim.claim_id, wrap, evidence);
@@ -140,7 +158,7 @@ export interface ClaimHandle {
 }
 
 /** Receiver side: submits a claim for a scanned code using this device's keys. */
-export async function claimTransfer(o: { client: RelayClient; transferId: Uint8Array; claimSecret: Uint8Array; device: DeviceKeys; label: string; attestation?: Uint8Array }): Promise<ClaimHandle> {
+export async function claimTransfer(o: { client: RelayClient; transferId: Uint8Array; claimSecret: Uint8Array; device: DeviceKeys; label: string; attestation?: Uint8Array; hybridDevice?: PublicDevice }): Promise<ClaimHandle> {
   const transferId = toB64url(o.transferId);
   const r = await o.client.claim(transferId, {
     cs: toB64url(o.claimSecret),
@@ -150,6 +168,7 @@ export async function claimTransfer(o: { client: RelayClient; transferId: Uint8A
     key_protection: o.device.agreement.protection,
     ...(o.attestation ? { attestation: toB64url(o.attestation) } : {}),
   });
+  if (o.hybridDevice) await o.client.bindClaimHybrid(transferId, r.claim_id, r.claim_token, o.hybridDevice);
   return {
     transferId,
     transferIdBytes: o.transferId,
@@ -198,20 +217,52 @@ export async function downloadTransfer(o: {
   concurrency?: number;
   requireSigner?: Uint8Array;
   signal?: AbortSignal;
+  hybridRecipient?: Device;
+  cek?: Uint8Array;
 }): Promise<Manifest> {
   const transferIdBytes = fromB64url(o.transferId);
   let cek: Uint8Array;
   let fetchAuth: { claimToken: string } | "device";
-  if ("claimToken" in o.auth) {
+  if (o.cek) {
+    cek = o.cek;
+    fetchAuth = "claimToken" in o.auth ? { claimToken: o.auth.claimToken } : "device";
+  } else if ("claimToken" in o.auth) {
     const wrap = await o.client.fetchWrap(o.transferId, o.auth.claimId, o.auth.claimToken);
-    cek = await unwrapKey(wrap, o.device.agreement, { kind: "direct", transferId: transferIdBytes });
+    if (isHybridWrapMarker(wrap)) {
+      if (!o.hybridRecipient) throw new Error("incompatible-recipient");
+      const encoded = await o.client.fetchHybridClaimWrap(o.transferId, o.auth.claimId, o.auth.claimToken);
+      const hybrid = decodeHybridWrap(fromB64url(encoded));
+      const sender = (await o.client.senderHybrid(o.transferId)) as { hybrid_device: PublicDevice };
+      cek = openHybridCek(o.hybridRecipient, sender.hybrid_device, hybrid, {
+        mode: hybrid.mode,
+        transferId: hybrid.transferId,
+        expires: hybrid.expires,
+      });
+    } else {
+      cek = await unwrapKey(wrap, o.device.agreement, { kind: "direct", transferId: transferIdBytes });
+    }
     fetchAuth = { claimToken: o.auth.claimToken };
   } else {
     const key = o.auth.prekeyKey ?? o.device.agreement;
     cek = await unwrapKey(o.auth.wrap, key, { kind: "paired", transferId: transferIdBytes, prekeyId: o.auth.prekeyId ?? new Uint8Array(8) }, o.auth.senderAgreementPublic);
     fetchAuth = "device";
   }
-  const manifestPart = await o.client.downloadManifest(o.transferId, fetchAuth);
+  let local: ReturnType<typeof unpackPlacedObjects> | null = null;
+  let manifestPart: Uint8Array;
+  try {
+    manifestPart = await o.client.downloadManifest(o.transferId, fetchAuth);
+  } catch (primary) {
+    try {
+      const packed = (await o.client.recoverPlacement(
+        o.transferId,
+        "claimToken" in o.auth ? o.auth.claimToken : undefined,
+      )) as Uint8Array;
+      local = unpackPlacedObjects(packed);
+      manifestPart = placedObject(local, `t/${o.transferId}/manifest`);
+    } catch {
+      throw primary;
+    }
+  }
   const reader = await EnvelopeReader.open(manifestPart, cek, { expectedTransferId: transferIdBytes, ...(o.requireSigner ? { requireSigner: o.requireSigner } : {}) });
   const m = reader.manifest;
   await o.onManifest?.(m);
@@ -224,7 +275,12 @@ export async function downloadTransfer(o: {
   const launch = () => {
     while (inflight.size < concurrency && next < m.segmentCount) {
       const i = next++;
-      inflight.set(i, o.client.downloadSegment(o.transferId, i, fetchAuth, o.signal));
+      inflight.set(
+        i,
+        local
+          ? Promise.resolve(placedObject(local, `t/${o.transferId}/s/${i}`))
+          : o.client.downloadSegment(o.transferId, i, fetchAuth, o.signal),
+      );
     }
   };
   for (let i = 0; i < m.segmentCount; i++) {

@@ -27,7 +27,7 @@ export async function* uriChunks(uri: string, chunkSize = CHUNK): AsyncGenerator
   const handle = new File(uri).open();
   try {
     for (;;) {
-      const chunk = handle.readBytes(chunkSize);
+      const chunk = await handle.readBytes(chunkSize);
       if (chunk.length === 0) break;
       yield new Uint8Array(chunk);
       if (chunk.length < chunkSize) break;

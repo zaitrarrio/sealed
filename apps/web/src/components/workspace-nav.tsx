@@ -1,4 +1,4 @@
-/** Keep the five destinations legible at phone widths without shipping an icon font. */
+/** Keep the destinations legible at phone widths without shipping an icon font. */
 const icons = {
   Transfer: "M4 8h15l-4-4m5 12H5l4 4",
   Inbox: "M3 14l3-10h12l3 10v6H3zM3 14h5l2 3h4l2-3h5",
@@ -6,6 +6,7 @@ const icons = {
   Devices: "M13 17H3V4h17v4M7 20h6m3-9h5v10h-5z",
   Vaults: "M4 4h16v16H4zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6Zm0-2v2m0 6v2m3-5h2m-10 0h2",
   Review: "M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5l2.5 2.4 4.5-5",
+  Invite: "M12 5v14M5 12h14",
   Lock: "M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3",
 };
 

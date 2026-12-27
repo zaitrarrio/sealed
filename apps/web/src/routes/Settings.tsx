@@ -1,6 +1,6 @@
 /** Settings, the security explainer (spec §11–12), and the transfer report form (ADR-0015). */
 import { RelayError, fromB64url, sha256, toB64url } from "@sealed/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { SendProtocolField } from "../components/send-protocol-field";
 import { Notice, PageTitle, errorMessage } from "../components/ui";
@@ -16,6 +16,13 @@ export function SettingsPage() {
   const [relay, setRelay] = useState(s.settings.relayUrl ?? "");
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [shardConsent, setShardConsent] = useState(true);
+  const [assisted, setAssisted] = useState(false);
+
+  useEffect(() => {
+    void import("../lib/place-share").then(async ({ deviceShardConsent }) => setShardConsent(await deviceShardConsent()));
+    void import("../lib/idb").then(({ kvGet }) => kvGet<boolean>("signal-assisted-optical")).then((v) => setAssisted(v === true));
+  }, []);
 
   const run = (key: string, fn: () => Promise<string>) => {
     setBusy(key);
@@ -84,6 +91,37 @@ export function SettingsPage() {
       </form>
 
       <SendProtocolField />
+      <section className="stack">
+        <h2>Storage shards</h2>
+        <p className="muted">Keep one ciphertext shard on this device so recovery can use 2 of 3 independent locations. Two copies in one place never count as two.</p>
+        <label>
+          <input
+            type="checkbox"
+            checked={shardConsent}
+            onChange={(e) => {
+              setShardConsent(e.target.checked);
+              void import("../lib/place-share").then(({ setDeviceShardConsent }) => setDeviceShardConsent(e.target.checked));
+            }}
+          />
+          Hold a shard on this device
+        </label>
+      </section>
+
+      <section className="stack">
+        <h2>Assisted optical transfer</h2>
+        <p className="muted">Network pacing is off unless you turn it on. Air-gap never uses this feedback. Files stay optical.</p>
+        <label>
+          <input
+            type="checkbox"
+            checked={assisted}
+            onChange={(e) => {
+              setAssisted(e.target.checked);
+              void import("../lib/idb").then(({ kvSet }) => kvSet("signal-assisted-optical", e.target.checked));
+            }}
+          />
+          Allow assisted transfer when a network is permitted
+        </label>
+      </section>
 
       {s.profile.fingerprint && (
         <section className="stack">

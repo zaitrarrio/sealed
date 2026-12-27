@@ -47,6 +47,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     { scheme, host, path: "/p" },
     { scheme, host, path: "/d" },
     { scheme, host, path: "/k" },
+    { scheme, host, pathPrefix: "/i/" },
+    { scheme, host, path: "/h" },
   ];
 
   return {
@@ -61,7 +63,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     // in the native binary, so a pairing code can be shown upright however the phone is held.
     orientation: "default",
     userInterfaceStyle: "dark",
-    backgroundColor: "#14110F",
+    backgroundColor: "#0b1118",
     platforms: ["ios", "android"],
     ios: {
       bundleIdentifier: bundleId,
@@ -74,7 +76,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       infoPlist: {
         NSCameraUsageDescription: "Sealed uses the camera to scan codes and to receive files streamed from another screen.",
         NSFaceIDUsageDescription: "Sealed uses Face ID to unlock this device's keys when you approve or open a transfer.",
-        NSMicrophoneUsageDescription: "Sealed does not record audio. WebRTC requires this declaration for direct transfers.",
+        NSMicrophoneUsageDescription: "Sealed listens through the microphone only while you receive a sound transfer or join a call.",
         UIBackgroundModes: ["remote-notification"],
         // Standard algorithms only (ADR-0002). App Store Connect has no compliance code, and `true` without ITSEncryptionExportComplianceCode is rejected as ITMS-90592.
         ITSAppUsesNonExemptEncryption: false,
@@ -86,8 +88,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         foregroundImage: "./assets/adaptive-icon.png",
         backgroundColor: "#14110F",
       },
-      blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.SYSTEM_ALERT_WINDOW"],
-      permissions: ["android.permission.CAMERA", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"],
+      blockedPermissions: ["android.permission.SYSTEM_ALERT_WINDOW"],
+      permissions: ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"],
       intentFilters: [
         {
           action: "VIEW",
@@ -109,14 +111,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         {
           image: "./assets/splash.png",
           resizeMode: "contain",
-          backgroundColor: "#14110F",
+          backgroundColor: "#0b1118",
         },
       ],
       [
         "expo-audio",
         {
           microphonePermission: "Sealed listens through the microphone only while you receive a sound transfer or join a call.",
-          recordAudioAndroid: false,
+          recordAudioAndroid: true,
           enableBackgroundPlayback: false,
           enableBackgroundRecording: false,
         },

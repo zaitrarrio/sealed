@@ -14,6 +14,9 @@ import { openEnvelopeToSink, sealEnvelope, type EnvelopeInput, type ExtractSink,
 import type { Manifest } from "../envelope/manifest";
 import { encodeOti, planOtiForLength } from "../fec/index";
 import { manifestPartOf, type BroadcastPublisher } from "../facet/optical";
+import type { Device, PublicDevice } from "../enterprise/crypto";
+import { hybridWrapMarker, isHybridWrapMarker, packHybridOpticalPayload, unpackHybridOpticalPayload } from "../signal/private-flow";
+import { openHybridCek, wrapHybridCek } from "../signal/hybrid-wrap";
 import { AcousticSender, AcousticReceiver, estimateAcousticSeconds } from "./transfer";
 import { acousticProfile, type AcousticProfileId } from "./profiles";
 
@@ -39,6 +42,7 @@ export async function prepareAirgapAcousticStream(o: {
   senderKeys?: DeviceKeys;
   senderLabel: string;
   profile?: AcousticProfileId;
+  hybrid?: { sender: Device; recipient: PublicDevice };
 }): Promise<{ sender: AcousticSender; sas: string; transferId: Uint8Array; profile: AcousticProfileId }> {
   const rk = o.reverseKey;
   const profile: AcousticProfileId = o.profile ?? 0;
@@ -48,14 +52,25 @@ export async function prepareAirgapAcousticStream(o: {
   const cek = randomBytes(32);
   const ephemeral = o.senderKeys ? null : new SoftwareAgreementKey();
   const senderAgreement: AgreementKey = o.senderKeys ? o.senderKeys.agreement : (ephemeral as SoftwareAgreementKey);
-  const wrap = await wrapKey(cek, rk.receiverPublicKey, { kind: "airgap", streamId }, o.senderKeys ? o.senderKeys.agreement : undefined);
-  const { bytes } = await sealEnvelope(o.files, {
+  const classicalWrap = await wrapKey(cek, rk.receiverPublicKey, { kind: "airgap", streamId }, o.senderKeys ? o.senderKeys.agreement : undefined);
+  const { bytes: sealed } = await sealEnvelope(o.files, {
     transferId,
     cek,
     ttlSeconds: AIRGAP_TTL_SECONDS,
     pad: false,
     ...(o.senderKeys ? { sender: { key: o.senderKeys.signing, label: o.senderLabel } } : {}),
   });
+  let bytes = sealed;
+  let wrap = classicalWrap;
+  if (o.hybrid) {
+    wrap = hybridWrapMarker();
+    const hybrid = wrapHybridCek(o.hybrid.sender, o.hybrid.recipient, cek, {
+      mode: "sound",
+      transferId,
+      expires: Date.now() + AIRGAP_TTL_SECONDS * 1000,
+    });
+    bytes = packHybridOpticalPayload(sealed, { wrap: hybrid, sender: o.hybrid.sender.public });
+  }
   const sender = new AcousticSender({
     envelope: bytes,
     profile,
@@ -63,7 +78,7 @@ export async function prepareAirgapAcousticStream(o: {
     descriptor: {
       senderPublicKey: senderAgreement.publicKey,
       wrap,
-      manifestPart: manifestPartOf(bytes).slice(),
+      manifestPart: manifestPartOf(sealed).slice(),
       senderLabel: o.senderLabel,
     },
   });
@@ -135,14 +150,26 @@ export interface OpenedAcousticStream {
  */
 export async function openAcousticEnvelopeToSink(
   receiver: AcousticReceiver,
-  o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array },
+  o: { device?: DeviceKeys; expectedSenderAgreementKey?: Uint8Array; hybridRecipient?: Device },
   sink: ExtractSink,
 ): Promise<OpenedAcousticStream> {
-  const envelope = receiver.result();
+  let envelope = receiver.result();
   const d = receiver.streamDescriptor;
   if (!envelope || !d) throw new AcousticError("the acoustic stream is not complete");
   if (d.cek) return openBroadcastToSink(envelope, d, sink);
   if (!d.wrap) throw new AcousticError("descriptor carries neither a wrap nor a content key");
+  if (isHybridWrapMarker(d.wrap)) {
+    if (!o.hybridRecipient) throw new AcousticError("incompatible-recipient");
+    const unpacked = unpackHybridOpticalPayload(envelope);
+    const cek = openHybridCek(o.hybridRecipient, unpacked.meta.sender, unpacked.meta.wrap, {
+      mode: "sound",
+      transferId: unpacked.meta.wrap.transferId,
+      expires: unpacked.meta.wrap.expires,
+    });
+    const { manifest } = await openEnvelopeToSink(unpacked.envelope, cek, sink);
+    cek.fill(0);
+    return { manifest, mode: "airgap" };
+  }
   if (!o.device) throw new AcousticError("an Air-gap transfer needs this device's keys to open");
   let cek: Uint8Array;
   try {

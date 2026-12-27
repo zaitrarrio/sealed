@@ -374,7 +374,19 @@ If the sender has no camera, Air-gap secure is unavailable unless the receiver i
 
 The Envelope is still encrypted (uniform format), but the CEK is carried in clear in the descriptor frame, so anyone who captures the stream can decrypt. If the publisher has an identity, the descriptor frame carries a signature over the manifest digest and the publisher's chain head; receivers that have the publisher pinned (or that can reach the relay to fetch the chain) display "Signed by {name}". Receivers without either display "Signature present, publisher not verified." The client MUST warn before starting a Broadcast that anyone in view can receive the file.
 
-## 6.7 Sources
+## 6.7 Signal private files, invitations and recovery
+
+New private writes use the pinned hybrid suite: P-256 + ML-KEM-1024, HKDF-SHA-384, AES-256-GCM and mandatory ML-DSA-87 signatures. Classical v1 wraps remain available only as legacy readers. Calls stay labeled classical. Broadcast stays public.
+
+Hybrid wraps exceed the 1,024-byte Direct and mailbox budget. They travel on `/v2` routes, live hello frames, or as a `HYB2` payload prefix for Air-gap and sound. A receiver that cannot accept a hybrid wrap is refused; the same content key is never also sent as a classical wrap. Hybrid mailbox delivery grants the recipient identity’s active classical devices download access and nudges presence sockets. A revoked device cannot read the hybrid mailbox. A package this device already opened is refused as a replay. A wrap bound to a different device, or a classical wrap of a hybrid transfer, is refused. `VITE_SIGNAL_HYBRID_WRITES=0` or `EXPO_PUBLIC_SIGNAL_HYBRID_WRITES=0` pauses new private writes while readers remain.
+
+Invitations are durable, single-use pairing requests at `/i/<id>#<secret>`. They never grant vault access. Pickup codes only request access.
+
+Ciphertext is erasure-coded across independent failure domains. The default placement is 2 of 3: two independently operated sites and one consenting device shard. Two copies in one domain never count as two. A missing device-shard consent refuses placement rather than falling back to one bucket. Access expiry is separate from physical cleanup. Held revisions stay readable.
+
+Personal libraries open with the owner key. Data libraries need at least two custodians. Circle libraries need three, including the owner, and a four-hour lease. Storage recovery and custodian approval are independent counts. Signed receipts distinguish delivery, opening and export. An exported copy cannot be recalled.
+
+## 6.8 Sources
 
 The `Source` interface: `list(selection) → entries`, `read_stream(entry) → bytes`, `export(entry, format) → bytes`. Google Drive uses the Picker API with `drive.file` scope only; Google-native documents export to PDF or Office formats chosen by the sender. OneDrive (Graph + File Picker v8), Dropbox (Chooser) and the system document pickers follow the same pattern. All reads happen on the sender's client; OAuth tokens never reach the relay. The pipeline streams source → zstd → STREAM encrypt → multipart upload with a 16 MiB working set.
 
@@ -796,6 +808,6 @@ sealed/
 1. Final Facet palette and glyph set (resolved by corpus optimization at M1).
 2. Whether T3's 144-cell grid or a 128-cell grid at higher fps yields better goodput on mid-range devices.
 3. PRF-extension adoption on web for stronger web device keys (ADR-0005).
-4. Post-quantum hybrid KEM choice and timing (planned ADR-0016).
+4. Post-quantum hybrid KEM choice and timing. Signal private files now use the pinned enterprise suite P-256 + ML-KEM-1024 with mandatory ML-DSA-87 signatures. Classical v1 wraps remain for legacy reads. Calls stay labeled classical. Broadcast stays public.
 5. Teams group model on MLS (planned ADR-0017) versus fan-out wraps for small teams.
 6. Accreditation path for the self-hosted relay and optical channel in classified environments (planned ADR-0018), including whether an optical one-way transfer can be presented within existing cross-domain policy frameworks.

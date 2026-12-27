@@ -56,6 +56,7 @@ export interface DecodeSessionOptions {
   modem?: OpticalModem;
   /** Air-gap: this device's keys and the nonce of the reverse key code it displayed. */
   airgap?: { device: DeviceKeys; nonce: Uint8Array };
+  hybridRecipient?: import("@sealed/core/enterprise/crypto").Device;
   /**
    * Where completed files go. When set, the Envelope is opened straight into the sink chunk by chunk and
    * `DecodeResult.files` is empty — the plaintext never exists as a whole file in memory, which is what
@@ -204,7 +205,7 @@ export class FacetDecodeSession {
   }
 
   private async openLearned(): Promise<DecodeResult> {
-    const opened = await openOpticalEnvelope(this.learned, this.opts.airgap ? { device: this.opts.airgap.device } : {});
+    const opened = await openOpticalEnvelope(this.learned, { ...(this.opts.airgap ? { device: this.opts.airgap.device } : {}), ...(this.opts.hybridRecipient ? { hybridRecipient: this.opts.hybridRecipient } : {}) });
     const s = opened.manifest.sender;
     return {
       mode: opened.mode,
@@ -215,7 +216,7 @@ export class FacetDecodeSession {
   }
 
   private async openLearnedToSink(sink: ExtractSink): Promise<DecodeResult> {
-    const opened = await openOpticalEnvelopeToSink(this.learned, this.opts.airgap ? { device: this.opts.airgap.device } : {}, sink);
+    const opened = await openOpticalEnvelopeToSink(this.learned, { ...(this.opts.airgap ? { device: this.opts.airgap.device } : {}), ...(this.opts.hybridRecipient ? { hybridRecipient: this.opts.hybridRecipient } : {}) }, sink);
     const s = opened.manifest.sender;
     return {
       mode: opened.mode,
@@ -233,7 +234,7 @@ export class FacetDecodeSession {
     try {
       let cek: Uint8Array | null = null;
       if (d.cek) cek = d.cek;
-      else if (d.wrap && this.opts.airgap) cek = await unwrapKey(d.wrap, this.opts.airgap.device.agreement, { kind: "airgap", streamId: d.streamId });
+      else if (d.wrap && this.opts.airgap && d.wrap.length <= 1024) cek = await unwrapKey(d.wrap, this.opts.airgap.device.agreement, { kind: "airgap", streamId: d.streamId });
       if (!cek) return;
       const reader = await EnvelopeReader.open(d.manifestPart, cek);
       this.manifestFiles = reader.manifest.files.map((f: FileEntry) => ({ path: f.path, size: f.size }));
@@ -243,7 +244,7 @@ export class FacetDecodeSession {
   }
 
   private async open(): Promise<DecodeResult> {
-    const opened = await openOpticalEnvelope(this.receiver, this.opts.airgap ? { device: this.opts.airgap.device } : {});
+    const opened = await openOpticalEnvelope(this.receiver, { ...(this.opts.airgap ? { device: this.opts.airgap.device } : {}), ...(this.opts.hybridRecipient ? { hybridRecipient: this.opts.hybridRecipient } : {}) });
     const s = opened.manifest.sender;
     return {
       mode: opened.mode,
@@ -258,7 +259,7 @@ export class FacetDecodeSession {
    * caller reads what was stored from the sink itself. This is the path every mobile receive must use.
    */
   private async openToSink(sink: ExtractSink): Promise<DecodeResult> {
-    const opened = await openOpticalEnvelopeToSink(this.receiver, this.opts.airgap ? { device: this.opts.airgap.device } : {}, sink);
+    const opened = await openOpticalEnvelopeToSink(this.receiver, { ...(this.opts.airgap ? { device: this.opts.airgap.device } : {}), ...(this.opts.hybridRecipient ? { hybridRecipient: this.opts.hybridRecipient } : {}) }, sink);
     const s = opened.manifest.sender;
     return {
       mode: opened.mode,

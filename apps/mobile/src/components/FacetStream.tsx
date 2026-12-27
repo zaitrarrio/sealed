@@ -50,7 +50,7 @@ function qrPath(m: { size: number; modules: Uint8Array }, slot: CodeSlot, dpr: n
   const offset = (slot.side - span * unit) / 2;
   const x0 = slot.x + offset + QUIET * unit;
   const y0 = slot.y + offset + QUIET * unit;
-  const path = Skia.Path.Make();
+  const builder = Skia.PathBuilder.Make();
   const n = m.size;
   for (let y = 0; y < n; y++) {
     let x = 0;
@@ -58,12 +58,12 @@ function qrPath(m: { size: number; modules: Uint8Array }, slot: CodeSlot, dpr: n
       if (m.modules[y * n + x]) {
         let w = 1;
         while (x + w < n && m.modules[y * n + x + w]) w++;
-        path.addRect(Skia.XYWHRect(x0 + x * unit, y0 + y * unit, w * unit, unit));
+        builder.addRect(Skia.XYWHRect(x0 + x * unit, y0 + y * unit, w * unit, unit));
         x += w;
       } else x++;
     }
   }
-  return path;
+  return builder.build();
 }
 
 export function FacetStream({

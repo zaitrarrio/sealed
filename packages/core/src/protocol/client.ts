@@ -28,6 +28,7 @@ import {
   type SignedPrekey,
   type UvEvidence,
 } from "./api";
+import { SignalPaths } from "./signal-api";
 import { SIGNATURE_HEADER, signRequest } from "./auth";
 
 export class RelayError extends Error {
@@ -308,5 +309,120 @@ export class RelayClient {
       if (e instanceof RelayError && e.status === 404) return null;
       throw e;
     }
+  }
+
+  registerDirectory(address: string, discoverable: boolean, hybridDevice: unknown) {
+    return this.request("PUT", SignalPaths.myDirectory(), { kind: "device" }, { address, discoverable, hybrid_device: hybridDevice });
+  }
+
+  lookupDirectory(address: string) {
+    return this.request("GET", SignalPaths.directory(address), { kind: "device" });
+  }
+
+  createInvitation(record: unknown) {
+    return this.request("POST", SignalPaths.invitations(), { kind: "device" }, { record });
+  }
+
+  invitationInbox() {
+    return this.request("GET", SignalPaths.invitationInbox(), { kind: "device" });
+  }
+
+  actOnInvitation(id: string, action: "accept" | "decline" | "cancel", secret?: string) {
+    return this.request("POST", SignalPaths.invitation(id), { kind: "device" }, { action, ...(secret ? { secret } : {}) });
+  }
+
+  deliverHybrid(fp: string, transferId: string, wraps: { device: string; prekey_id: string | null; wrap: string }[]) {
+    return this.request("POST", SignalPaths.hybridMailbox(fp), { kind: "device" }, { transfer_id: transferId, wraps });
+  }
+
+  hybridMailbox() {
+    return this.request("GET", SignalPaths.myHybridMailbox(), { kind: "device" });
+  }
+
+  ackHybridMailbox(transferId: string) {
+    return this.request("DELETE", SignalPaths.myHybridMailboxItem(transferId), { kind: "device" });
+  }
+
+  createPlacement(body: object) {
+    return this.request("POST", SignalPaths.placements(), { kind: "device" }, body);
+  }
+
+  putShard(transferId: string, slot: number, bytes: Uint8Array) {
+    return this.request("PUT", SignalPaths.shard(transferId, slot), { kind: "device" }, bytes);
+  }
+
+  recoverPlacement(transferId: string, claimToken?: string) {
+    return this.request(
+      "POST",
+      `${SignalPaths.placement(transferId)}/recover`,
+      claimToken ? { kind: "bearer", token: claimToken } : { kind: "device" },
+      undefined,
+      "bytes",
+    );
+  }
+
+  publishHybridDevice(fp: string, hybridDevice: unknown) {
+    return this.request("PUT", SignalPaths.identityDevice(fp), { kind: "device" }, { hybrid_device: hybridDevice });
+  }
+
+  lookupHybridDevice(fp: string) {
+    return this.request("GET", SignalPaths.identityDevice(fp), { kind: "device" });
+  }
+
+  uploadHybridPrekeys(fp: string, device: string, prekeys: unknown[]) {
+    return this.request("POST", SignalPaths.hybridPrekeys(fp), { kind: "device" }, { device, prekeys });
+  }
+
+  claimHybridPrekeys(fp: string) {
+    return this.request("POST", SignalPaths.hybridClaimPrekeys(fp), { kind: "device" });
+  }
+
+  bindClaimHybrid(transferId: string, claimId: string, claimToken: string, hybridDevice: unknown) {
+    return this.request("POST", SignalPaths.claimHybrid(transferId, claimId), { kind: "bearer", token: claimToken }, { hybrid_device: hybridDevice });
+  }
+
+  claimHybridDevice(transferId: string, claimId: string) {
+    return this.request("GET", SignalPaths.claimHybrid(transferId, claimId), { kind: "device" });
+  }
+
+  approveHybrid(transferId: string, claimId: string, wrap: string, uv: UvEvidence) {
+    return this.request("POST", SignalPaths.hybridApprove(transferId, claimId), { kind: "device" }, { wrap, uv });
+  }
+
+  async fetchHybridClaimWrap(transferId: string, claimId: string, claimToken: string): Promise<string> {
+    const r = (await this.request("GET", SignalPaths.hybridClaimWrap(transferId, claimId), { kind: "bearer", token: claimToken })) as { wrap: string };
+    return r.wrap;
+  }
+
+  senderHybrid(transferId: string) {
+    return this.request("GET", SignalPaths.senderHybrid(transferId), { kind: "none" });
+  }
+
+  publishSenderHybrid(transferId: string, uploadToken: string, hybridDevice: unknown) {
+    return this.request("PUT", SignalPaths.senderHybrid(transferId), { kind: "bearer", token: uploadToken }, { hybrid_device: hybridDevice });
+  }
+
+  getPlacement(transferId: string) {
+    return this.request("GET", SignalPaths.placement(transferId), { kind: "device" });
+  }
+
+  async fetchShard(transferId: string, slot: number): Promise<Uint8Array> {
+    return (await this.request("GET", SignalPaths.shard(transferId, slot), { kind: "device" }, undefined, "bytes")) as Uint8Array;
+  }
+
+  repairPlacement(transferId: string) {
+    return this.request("POST", SignalPaths.repairPlacement(transferId), { kind: "device" });
+  }
+
+  placeFromTransfer(transferId: string, deviceConsent: boolean) {
+    return this.request("POST", SignalPaths.placeFromTransfer(transferId), { kind: "device" }, { device_consent: deviceConsent });
+  }
+
+  putAssistControl(streamId: string, control: string) {
+    return this.request("PUT", SignalPaths.assist(streamId), { kind: "device" }, { control });
+  }
+
+  getAssistControl(streamId: string) {
+    return this.request("GET", SignalPaths.assist(streamId), { kind: "device" });
   }
 }
