@@ -36,6 +36,10 @@ Run the [managed job](../.github/workflows/ci.yml) from a clean revision. Set `V
 - Reconnect triggers mailbox refresh. Stable IDs collapse repeat notifications. The hybrid reader takes precedence on overlap. A missing legacy endpoint can fall back on 404, while authentication errors remain visible. Signed vault decisions are polled and replayed idempotently. Inspect signed history, current roster and request deadline before retrying. Never count a storage replica or notification as authorization.
 - See [pairing](signal-pairing.md), [Direct and paired transport](signal-send.md), [vault repository](signal-vaults.md) and [ADR 0026](adr/0026-signal-vault-catalog.md) for operation-specific lifetimes, size limits, transitions and troubleshooting.
 
+## Concurrent device changes
+
+A newly linked device may rotate its medium-term prekey while the approving device has a verification prompt open. The [client](../packages/core/src/protocol/pairing.ts) verifies the complete history and retries once for a prekey-only extension. If a different device joined, left or changed recovery access in the meantime, reload Devices, check the current roster and start the action again. A history mismatch requires investigation. Do not discard pins or clear storage to bypass that failure.
+
 ## Upgrade sequence and rollback
 
 1. Inventory deployed client versions and bindings. Rehearse on disposable data from migrations 0001–0004. Preserve D1, R2 and Durable Object state and encrypted local records. Test restoration before changing readers. Never export production keys into a test environment.

@@ -339,6 +339,10 @@ One-sided variant: only B scans A; B posts `{nB, fpB, head}` to A through A's id
 
 The new device creates its key pairs and shows `sealed-add:1:{agreement_pub}:{signing_pub}:{nonce}`. An existing device scans, shows the SAS of the two public keys, collects the new device's cosignature over the relay, appends `add_device`, and posts the link. The new device downloads the user's encrypted sync blob, re-encrypted by the existing device to the new DAK.
 
+**Signal implementation.** The [offer](../../packages/core/src/protocol/pairing.ts) carries the new device's cosignature. The approving device verifies the specific operation and posts a signed link. When a concurrent write produces `409 chain_invalid`, the client checks the complete returned chain against the previously verified head. It may sign the identical device statement once more only if the intervening links are valid `rotate_mpk` statements. Membership and recovery changes require fresh review. An inconsistent or older full snapshot cannot replace the local head. [Integration tests](../../services/relay/test/paired.test.ts) distinguish rotation from membership changes during a prompt.
+
+Joining an identity alone does not replicate the standard client's contact pins, encrypted file cache, hybrid keys or vault catalog. The sync-blob description above is the protocol target. Keep the original installation and verify access before removing a device.
+
 ### 6.3.5 Recovery
 
 The paper key is generated during onboarding (strongly encouraged, skippable) and shown once as a printable QR plus 24-word BIP-39-style encoding. With all devices lost, a fresh install scans or types the paper key, signs `add_device` for itself and `revoke_device` for lost devices. The sync blob is encrypted to a key derived from the paper key as well, so contacts survive recovery. Without a paper key or a remaining device, the identity is unrecoverable by design.
