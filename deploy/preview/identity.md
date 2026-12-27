@@ -26,3 +26,7 @@ Run `node --test deploy/preview/identity.test.mjs` from the repository root. The
 ## Signal preview boundary
 
 The preview account session supplies an optional account identity. Device enrollment, passkey prompts, signed invitations, file approvals and custodian votes still use their own keys. The local relay needs a matching WebAuthn RP ID, allowed origin and code origin. Preview app links require matching association files on that exact host. Build the assets locally with `bash deploy/preview/build.sh` and run `node --test deploy/preview/identity.test.mjs`. These checks do not exercise hosted provider login. Keep production bindings and credentials outside this exercise. See the [upgrade order](../../docs/signal-release.md).
+
+The preview build emits an empty Android association list if the source still contains the placeholder fingerprint. This deliberately leaves verified Android links disabled on that host. The preview response for the extensionless Apple association file must use `application/json`. Check actual release identifiers and signing digests before enabling app links.
+
+After traffic switches, the read-only `apps/web/e2e/preview-ready.mjs --once` check looks for Scan to receive, the preview relay and full revision in assets, and the short revision in the identity drawer. The separate hosted transfer workflow writes synthetic accounts, cards and deliveries.
