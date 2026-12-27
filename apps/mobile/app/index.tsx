@@ -29,7 +29,7 @@ export default function Home() {
 }
 
 function Returning() {
-  const { profile } = useSession();
+  const { profile, keys } = useSession();
   const inbox = useInbox();
   const tasks = useTasks();
   const { history, error } = useActivity();
@@ -44,12 +44,27 @@ function Returning() {
     return () => { active = false; clearInterval(timer); };
   }, [changes]));
   const unread = unreadDeliveries(inbox.items, history, now);
-  const first = !people.length && !unread.length && !history.length;
+  const first = !people.length && !unread.length && !history.length && !tasks.items.some(t => t.actionable);
   const name = (profile.displayName || profile.label).split(" ")[0];
+  if (first) return <Screen>
+    <Title>Welcome, {name}</Title>
+    <P style={{ color: color.amber }}>{keys?.hardware ? "Protected device key" : "Local device key"}</P>
+    {!!(error || failure || tasks.error || inbox.error) && <Notice tone="danger">{error || failure || tasks.error || inbox.error}</Notice>}
+    <Tile title="Send once" desc="No pairing required" onPress={() => router.push("/send")} />
+    <Tile title="Personal vault" desc="Add a file or folder" onPress={() => router.push("/vaults")} />
+    <Tile title="Inbox" desc="No transfers yet" onPress={() => router.push("/inbox")} />
+    <View style={{ padding: 18, borderRadius: 18, backgroundColor: "#111b25", gap: 12 }}>
+      <View style={{ alignItems: "center" }}><Artwork name="welcome" width={158} /></View>
+      <H2>Pair your first contact</H2>
+      <P>Share a link or QR code. Compare numbers on a trusted call, then confirm on both devices.</P>
+      <Button title="Invite a contact" tone="primary" onPress={() => router.push("/invite")} />
+    </View>
+    <Button title="Scan to receive" onPress={() => router.push("/receive?claim=1" as never)} />
+  </Screen>;
   const slides = [{ id: "scan", title: "Scan to receive", detail: "Receive a one-time transfer", url: "/receive?claim=1" },
     ...tasks.items.filter(t => t.actionable)];
   return <Screen>
-    <Title>{first ? "Welcome" : "Welcome back"}, {name}</Title>
+    <Title>Welcome back, {name}</Title>
     {!!(error || failure || tasks.error || inbox.error) && <Notice tone="danger">{error || failure || tasks.error || inbox.error}</Notice>}
     <Carousel label="Receive and requests" slides={slides.map(t => ({
       id: t.id, label: t.title, content:
@@ -64,11 +79,5 @@ function Returning() {
       title={people.find(c => c.id === item.peer)?.displayName ?? "New delivery"}
       desc={new Date(item.at).toLocaleString()} onPress={() => router.push({ pathname: "/inbox", params: { item: item.id } })} />)}
     {!unread.length && <P>No unread files</P>}
-    {first && <>
-      <H2>Pair your first contact</H2>
-      <Button title="Invite a contact" tone="primary" onPress={() => router.push("/invite")} />
-      <Button title="Send once" onPress={() => router.push("/send")} />
-      <Button title="Personal vault" onPress={() => router.push("/vaults")} />
-    </>}
   </Screen>;
 }

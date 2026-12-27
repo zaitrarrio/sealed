@@ -1,6 +1,7 @@
 import { unreadDeliveries } from "@sealed/core";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { NavItem } from "../components/workspace-nav";
 import { Carousel } from "../components/Carousel";
 import { initials } from "../components/signal-header";
 import { useActivity } from "../lib/activity";
@@ -16,7 +17,7 @@ export function HomePage() {
   const { active } = useSession();
   if (params.has("direction") || params.has("method")) return <TransferPage />;
   if (!active) return <div className="signal-splash">
-    <img alt="" src="/signal/splash.svg" />
+    <div className="signal-halo"><img alt="" src="/signal/splash.svg" /></div>
     <h1>Sealed</h1><p>Share files privately. Keep control of who can open them.</p>
     <Link to="/welcome" className="btn primary">Get started →</Link>
     <Link to="/receive?claim=1" data-testid="scan-qr">Scan to receive</Link>
@@ -52,7 +53,28 @@ function Dashboard() {
     return () => { current = false; clearInterval(timer); };
   }, [taskIds, inbox.updatedAt]);
   const name = (profile.displayName || profile.label).split(" ")[0];
-  const first = people?.length === 0 && !history.length && !unread.length;
+  const first = people?.length === 0 && !history.length && !unread.length && !pending.length && vaults.length <= 1;
+  if (first) return <div className="signal-new">
+    <div className="signal-hello">
+      <div><strong className="wide-only">Your workspace</strong><h1>Welcome, {name}</h1></div>
+      <Link to="/settings"><NavItem name="Review" />{profile.passkeyRegistered ? "Passkey ready" : "Set up a passkey"}</Link>
+    </div>
+    {(contactError || error || tasks.error || inbox.error) && <p role="alert">{contactError || error || tasks.error || inbox.error}</p>}
+    <div className="signal-start">
+      <Link to="/send" data-testid="action-share"><i><NavItem name="Send" /></i><span>Send once<small>No pairing required</small></span>›</Link>
+      <Link to="/vaults"><i><NavItem name="Vaults" /></i><span>Personal vault<small>Add a file or folder</small></span>›</Link>
+      <Link to="/inbox"><i><NavItem name="Inbox" /></i><span>Inbox<small>No transfers yet</small></span>›</Link>
+    </div>
+    <section className="signal-intro">
+      <div className="signal-halo"><img src="/signal/welcome.svg" alt="" /></div>
+      <div><h2>Pair your first contact</h2>
+        <p>Share a private link or QR code. Compare numbers on a trusted call, then confirm on both devices.</p>
+        <Link className="btn primary" to="/invite">Invite a contact</Link>
+        <Link to="/pair" data-testid="pair-contact">Pair in person</Link>
+      </div>
+    </section>
+    <Link to="/receive?claim=1" data-testid="scan-qr">Scan to receive</Link>
+  </div>;
   const slides = [
     { id: "receive", label: "Scan to receive", content: <Link className="signal-slide" to="/receive?claim=1" data-testid="scan-qr">
       <img src="/signal/scanner.svg" alt="" /><span><strong>Scan to receive</strong><small>Receive a one-time transfer</small></span>›</Link> },
@@ -62,15 +84,15 @@ function Dashboard() {
   const recent = [...unread, ...history.filter(r => r.direction === "received" && !r.archived && r.status === "opened")].slice(0, 3);
   return <div className="signal-home">
     <div className="signal-hello">
-      <div><h1>{first ? "Welcome" : "Welcome back"}, {name}</h1>
+      <div><h1>Welcome back, {name}</h1>
         <p aria-live="polite">{unread.length} unread {unread.length === 1 ? "file" : "files"}　·　{pending.length} pending {pending.length === 1 ? "request" : "requests"}</p></div>
       <Link className="btn primary" to="/send" data-testid="action-share">Send files</Link>
     </div>
     {(contactError || error || tasks.error || inbox.error) && <p role="alert">{contactError || error || tasks.error || inbox.error}</p>}
     <div className="signal-grid">
       <Carousel label="Receive and requests" slides={slides} />
-      <section className={"signal-card signal-people" + (first ? " first" : "")}>
-        <div><h2>{first ? "Pair your first contact" : "Paired contacts"}</h2>{!first && <Link to="/contacts">All contacts ›</Link>}</div>
+      <section className="signal-card signal-people">
+        <div><h2>Paired contacts</h2><Link to="/contacts">All contacts ›</Link></div>
         {people === null ? <p role="status">Loading contacts…</p> : people.length ? <div className="signal-faces">
           {people.slice(0, 5).map(c => <Link key={c.id} to={"/contacts?person=" + c.id} title={c.displayName}>
             <span>{initials(c.displayName)}</span>{c.displayName.split(" ")[0]}</Link>)}
@@ -80,7 +102,7 @@ function Dashboard() {
           <Link to="/pair" data-testid="pair-contact">Pair in person</Link></div>
         </>}
       </section>
-      <section className={"signal-card signal-recent" + (first ? " wide-only" : "")}>
+      <section className="signal-card signal-recent">
         <div><h2><span className="wide-only">Inbox</span><span className="phone-only">Unread files</span></h2><Link to="/inbox">View all ›</Link></div>
         {!unread.length && <p className="phone-only">No unread files</p>}
         {!recent.length && <p className="wide-only">No files yet</p>}

@@ -114,3 +114,47 @@ html:has(.signal-drawer[open]) { overflow: hidden }
 @media (prefers-reduced-motion: reduce) {
   .signal *, .signal *::before, .signal *::after { scroll-behavior: auto; animation: none; transition: none }
 }
+
+.signal-new { max-width: 1060px; margin: auto; overflow-wrap: anywhere }
+.signal-new a { text-decoration: none }
+.signal-new .signal-hello strong { font: 700 .72rem var(--font-mono,monospace); text-transform: uppercase; letter-spacing: .13em; color: var(--mint) }
+.signal-new .signal-hello a { display: flex; align-items: center; gap: .4rem; font-size: .82rem; min-width: 0 }
+.signal-start i span, .signal-new .signal-hello a span { display: none }
+.signal-start { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem }
+.signal-start a { display: flex; align-items: center; gap: .85rem; padding: 1.1rem; min-height: 92px; color: var(--text-muted); border: 1px solid var(--line); background: var(--bg-raised); border-radius: 16px }
+.signal-start a:hover { border-color: var(--mint) }
+.signal-start a > span { flex: 1; color: var(--text); font-weight: 700 }
+.signal-start small { display: block; color: var(--text-muted); font-weight: 500; margin-top: .22rem }
+.signal-start i { display: grid; place-items: center; width: 44px; height: 44px; color: var(--mint); background: #193937; border-radius: 12px }
+.signal-start a:nth-child(2) i { background: #282e47; color: #cec5ff }
+.signal-start a:last-child i { background: #1b334a; color: #abe0ff }
+.signal-intro { margin-top: 24px; display: grid; grid-template-columns: 48% minmax(0,1fr); align-items: center; background: var(--bg-raised); border-radius: 22px; border: 1px solid #29414e; overflow: hidden }
+.signal-halo { display: grid; place-items: center; background: radial-gradient(closest-side, #26554f,transparent), repeating-radial-gradient(closest-side,transparent 0 14%,#326a6226 14.1% 14.5%, transparent 14.6% 16%); width: min(100%, 490px); height: min(47vh, 468px); position: relative }
+.signal-halo::before { content:""; position:absolute; inset:0; background:radial-gradient(#7debc44d .8px,transparent 1px) center / 16px 16px; mask-image:radial-gradient(closest-side,#000,transparent) }
+.signal-halo img { width: min(65%,318px); position: relative }
+.signal-splash .signal-halo { height: min(32dvh,320px); width: min(42dvh,420px,100%) }
+.signal-splash .signal-halo img { width: min(24dvh, 190px, 65%) }
+.signal-intro > div:last-child { padding: 2rem 2rem 2rem .6rem }
+.signal-intro h2 { font-size: clamp(1.5rem,2.6vw,2.2rem); margin: 0 }
+.signal-intro p { max-width: 38ch; color: var(--subtle); margin: 1rem 0 2.8rem }
+.signal-intro a { width: min(100%, 285px); display: flex; justify-content: center; align-items: center; min-height: 46px; font-weight: 700 }
+.signal-new > a { display: grid; place-items: center; min-height: 50px }
+.signal-drawer > .stack-lg > :is(strong,small) { display: block }
+.signal-drawer > .stack-lg > small { margin-top: .35rem; color: var(--text-muted) }
+.signal-bar .signal-drawer > .stack-lg > a { margin-top: .6rem; border-bottom: 1px solid var(--line); min-height: 52px }
+.signal-bar .signal-drawer > .stack-lg > .btn { width: 100% }
+.signal-hello h1, .signal-home, .signal-faces a { overflow-wrap: anywhere }
+@media (max-width: 930px) {
+  .signal-new .signal-hello { align-items: start; flex-direction: column; gap: .3rem; margin-bottom: .5rem }
+  .signal-start { grid-template-columns: 1fr; gap: 0 }
+  .signal-start a { background: none; border: none; border-radius: 0; padding: .65rem 0; min-height: 60px }
+  .signal-start a + a { border-top: 1px solid var(--line) }
+  .signal-intro { grid-template-columns: minmax(0, 1fr); margin-top: .65rem }
+  .signal-intro .signal-halo { height: clamp(105px,21dvh,190px); margin: auto }
+  .signal-intro img { width: min(27dvh, 65%, 220px) }
+  .signal-intro > div:last-child { padding: .5rem 1.1rem .3rem }
+  .signal-intro h2 { font-size: 1.32rem }
+  .signal-intro p { margin: .4rem 0 1rem; font-size: .91rem }
+  .signal-intro a { width: 100% }
+  .signal-intro a:not(.btn) { font-size: .88rem }
+}
