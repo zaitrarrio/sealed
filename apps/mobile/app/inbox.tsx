@@ -4,7 +4,7 @@
  * chain, unwraps with the matching prekey (deleting one-time prekeys after use), decrypts and verifies, and
  * stores the files encrypted at rest on this phone.
  */
-import type { MailboxItem, Manifest } from "@sealed/core";
+import { activityFolder, type FileActivity, type MailboxItem, type Manifest } from "@sealed/core";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
@@ -55,9 +55,9 @@ export default function Inbox() {
     ? "You, from another device" : peers[peer] ?? "Former contact";
   const reply = (peer?: string) => peer && peer !== s.profile.fingerprint && peers[peer] ?
     <Button title="Reply" onPress={() => router.push({ pathname: "/send", params: { contact: peer } })} /> : null;
-  const archive = (id: string, archived: boolean) =>
-    <Button title={archived ? "Move to Inbox" : "Archive delivery"} onPress={() => {
-      void archiveDelivery(id, !archived).catch(report);
+  const archive = (id: string, archived: boolean, direction: FileActivity["direction"] = "received") =>
+    <Button title={archived ? (direction === "sent" ? "Move to Sent" : "Move to Inbox") : "Archive delivery"} onPress={() => {
+      void archiveDelivery(id, !archived, direction).catch(report);
     }} />;
   useEffect(() => {
     void Promise.all([listContacts(), lastPlacementId(), kvGet<string[]>("signal-inbox-archive")]).then(([contacts, last, ids]) => {
@@ -150,17 +150,17 @@ export default function Inbox() {
       </Row>
       {error || failure || (s.active && tasks.error) ? <Notice tone="danger">{error || failure || tasks.error}</Notice> : null}
       {folder === "sent" && placement && <P>Last ciphertext placement · {placement}</P>}
-      {folder === "archive" && legacy.filter(id => !history.some(r => r.id === id) && matches(id)).map(id =>
+      {folder === "archive" && legacy.filter(id => !history.some(r => r.direction === "received" && r.id === id) && matches(id)).map(id =>
         <P key={id}>Earlier delivery · {id}</P>)}
       {folder === "inbox" && tasks.items.filter(task => matches(task.title + task.detail)).map(task =>
         <Card key={task.id}><P>{task.detail}</P><Button title={task.title} onPress={() => router.push(task.url as never)} /></Card>)}
-      {history.filter(entry => folder === (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox"))
-        .filter(entry => matches([entry.id, entry.status, peerName(entry.peer)].join(" ")))
+      {history.filter(entry => folder === activityFolder(entry))
+        .filter(entry => matches([entry.direction, entry.id, entry.status, peerName(entry.peer)].join(" ")))
         .filter(entry => folder !== "inbox" || (!opened[entry.id] && !inbox.live.some(l => l.id === entry.id)))
         .sort((a,b) => Number(b.id === selected) - Number(a.id === selected))
-        .map(entry => <Card key={entry.id}>
+        .map(entry => <Card key={entry.direction + entry.id}>
           <B>{peerName(entry.peer)}</B>
-          <P>{entry.status} · {new Date(entry.at).toLocaleString()}</P>
+          <P>{entry.direction === "sent" ? "Sent" : "Received"} · {entry.status} · {new Date(entry.at).toLocaleString()}</P>
           {entry.direction === "received" && <>
             {reopened[entry.id] ? <ReceivedFiles files={reopened[entry.id]!}/> :
               <Button title="Open local copy" onPress={() => {
@@ -172,8 +172,13 @@ export default function Inbox() {
                 }).catch(report);
               }} />}
             {reply(entry.peer)}
-            {archive(entry.id, !!entry.archived)}
           </>}
+          {entry.direction === "sent" && <>
+            {entry.expiresAt && ["queued", "claimed", "released", "expired"].includes(entry.status) &&
+              <P>Availability deadline · {new Date(entry.expiresAt).toLocaleString()}</P>}
+            <P tone="subtle">Archiving only moves this history entry. It cannot cancel a transfer.</P>
+          </>}
+          {archive(entry.id, !!entry.archived, entry.direction)}
         </Card>)}
       {folder === "inbox" && !history.length && !inbox.items.length && !tasks.items.length && !inbox.live.length && !inbox.loading && <P>No deliveries yet.</P>}
       {folder !== "inbox" ? null : <>
@@ -184,7 +189,7 @@ export default function Inbox() {
         {s.presence?.status === "open" ? <Button small title={inbox.loading ? "Refreshing…" : "Refresh"} onPress={() => void refreshInbox()} disabled={inbox.loading} /> : null}
       </Row>
 
-      {inbox.live.filter(l => matches(l.senderLabel) && !history.some(r => r.id === l.id && r.archived)).map((l) => (
+      {inbox.live.filter(l => matches(l.senderLabel) && !history.some(r => r.direction === "received" && r.id === l.id && r.archived)).map((l) => (
         <Card key={l.id}>
           <Row between>
             <B>{`Direct from ${l.senderLabel}`}</B>
@@ -219,7 +224,7 @@ export default function Inbox() {
       })}
 
       {Object.entries(opened)
-        .filter(([id, o]) => o.files && !inbox.items.some((i) => i.transfer_id === id) && !history.some(r => r.id === id && r.archived) && matches(o.files.map(f => f.path).join(" ")))
+        .filter(([id, o]) => o.files && !inbox.items.some((i) => i.transfer_id === id) && !history.some(r => r.direction === "received" && r.id === id && r.archived) && matches(o.files.map(f => f.path).join(" ")))
         .map(([id, o]) => (
           <Card key={id}>
             <Row between>

@@ -17,9 +17,19 @@ export function HistoryDetail({ entry, reply }: { entry: FileActivity; reply: bo
     setError("");
     try { await task(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
+  const archive = <button className="btn" type="button" disabled={busy}
+    onClick={() => void perform(() => archiveDelivery(entry.id, !entry.archived, entry.direction))}>
+    {entry.archived ? (entry.direction === "sent" ? "Move to Sent" : "Move to Inbox") : "Archive delivery"}
+  </button>;
   return <>
     <p>Transfer <code>{entry.id}</code></p>
-    {entry.direction === "sent" ? <p>Last observed on this device. Queued means the relay accepted an encrypted copy. Release alone does not confirm receipt.</p> : <>
+    {entry.direction === "sent" ? <>
+      <p>Sent from this device. Archiving only moves this history entry. It cannot cancel a transfer.</p>
+      {entry.expiresAt && ["queued", "claimed", "released", "expired"].includes(entry.status) &&
+        <p>Availability deadline · {new Date(entry.expiresAt).toLocaleString()}</p>}
+      <p>Queued or released transfers may still be awaiting receipt.</p>
+      <div className="iq-actions">{archive}</div>
+    </> : <>
       {files ? <ReceivedFiles files={files} /> : entry.files?.length ?
         <button className="btn primary" type="button" disabled={busy} onClick={() => void perform(async () => {
           const data = await reopenDelivery(entry.id);
@@ -28,8 +38,7 @@ export function HistoryDetail({ entry, reply }: { entry: FileActivity; reply: bo
         })}>Open local copy</button> : <p>No local copy. Check your downloads or ask the sender to share again.</p>}
       <div className="iq-actions">
         {reply && <Link className="btn" to={"/send?contact=" + entry.peer}>Reply</Link>}
-        <button className="btn" type="button" disabled={busy} onClick={() => void perform(() => archiveDelivery(entry.id, !entry.archived))}>
-          {entry.archived ? "Move to Inbox" : "Archive delivery"}</button>
+        {archive}
         {!!entry.files?.length && <button className="btn ghost" disabled={busy} type="button" onClick={() => confirm(true)}>Remove local copy</button>}
       </div>
       {remove && <div className="stack">

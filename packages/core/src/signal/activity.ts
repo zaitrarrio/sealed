@@ -8,6 +8,10 @@ export type FileActivity = {
   files?: string[];
 } & ({ direction: "sent"; status: SentStatus; expiresAt?: number } | { direction: "received"; status: "opened" | "unread" });
 
+export function activityFolder(row: FileActivity) {
+  return row.archived ? "archive" : row.direction === "sent" ? "sent" : "inbox";
+}
+
 const progress: Record<SentStatus, number> = {
   queued: 1, claimed: 2, released: 3, delivered: 4, cancelled: 4, expired: 4, failed: 4,
 };
@@ -98,7 +102,7 @@ export function activityStore(adapter: {
     read,
     subscribe(fn: () => void) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
     record: (owner: string, event: FileActivity) => change(owner, rows => mergeActivity(rows, event)),
-    archive: (owner: string, id: string, archived: boolean) => change(owner, rows =>
-      rows.map(row => row.direction === "received" && row.id === id ? { ...row, archived } : row)),
+    archive: (owner: string, id: string, archived: boolean, direction: FileActivity["direction"] = "received") => change(owner, rows =>
+      rows.map(row => row.direction === direction && row.id === id ? { ...row, archived } : row)),
   };
 }

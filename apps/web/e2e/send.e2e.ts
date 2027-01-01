@@ -150,7 +150,7 @@ test("S05 message first, switch presentation, manual pickup, refuse, replay and 
   } finally { await a.close(); }
 });
 
-test("S07 Sent retains the deadline across reload and shows expiry on focus", async ({ browser }) => {
+test("S07 Sent archives, restores after reload and shows expiry on focus", async ({ browser }) => {
   const a = await sender(browser);
   try {
     await a.goto("/send");
@@ -160,6 +160,18 @@ test("S07 Sent retains the deadline across reload and shows expiry on focus", as
     await expect(a.getByTestId("share-code")).toBeVisible();
     await a.goto("/inbox");
     const sent = a.getByRole("button", { name: "Sent", exact: true });
+    await sent.click();
+    await expect(a.getByTestId("delivery-history")).toContainText("queued");
+    await expect(a.getByText(/Availability deadline/)).toBeVisible();
+    await a.getByRole("button", { name: "Archive delivery" }).click();
+    await expect(a.getByTestId("delivery-history")).toHaveCount(0);
+    await a.reload();
+    await a.getByRole("button", { name: "Archive", exact: true }).click();
+    await a.getByLabel("Search Inbox").fill("sent");
+    await expect(a.getByTestId("delivery-history")).toContainText("queued");
+    await expect(a.getByRole("button", { name: "Open local copy" })).toHaveCount(0);
+    await a.getByRole("button", { name: "Move to Sent" }).click();
+    await expect(a.getByTestId("delivery-history")).toHaveCount(0);
     await sent.click();
     await expect(a.getByTestId("delivery-history")).toContainText("queued");
     // Advance only the browser past the one-day Direct deadline.

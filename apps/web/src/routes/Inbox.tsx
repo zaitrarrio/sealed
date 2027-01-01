@@ -1,5 +1,5 @@
 /** Stored contact deliveries and live transfers. Open broadcasts are a separate, explicit listener. */
-import type { FileActivity, MailboxItem, Manifest } from "@sealed/core";
+import { activityFolder, type FileActivity, type MailboxItem, type Manifest } from "@sealed/core";
 import { stagedReceive } from "@sealed/core/signal/receive-commit";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -203,11 +203,11 @@ export function InboxPage() {
     tone: task.actionable ? "attention" : "quiet", kind: "task", url: task.url, needsAction: task.actionable,
   });
   for (const entry of history) {
-    if (folder !== (entry.direction === "sent" ? "sent" : entry.archived ? "archive" : "inbox")) continue;
+    if (folder !== activityFolder(entry)) continue;
     if (folder === "inbox" && rows.some(r => r.key === "stored:" + entry.id || r.key === "live:" + entry.id)) continue;
     const peer = !entry.peer ? "One-time transfer" : entry.peer === s.profile.fingerprint
       ? "You, from another device" : contacts[entry.peer] ?? "Former contact";
-    displayed.push({ key: "history:" + entry.id, title: peer, context: timestamp(entry.at / 1000),
+    displayed.push({ key: "history:" + entry.direction + ":" + entry.id, title: peer, context: (entry.direction === "sent" ? "Sent" : "Received") + " · " + timestamp(entry.at / 1000),
       status: entry.status, at: entry.at, tone: entry.status === "failed" ? "blocked" : "quiet",
       kind: "history", entry, needsAction: entry.status === "unread", testId: "delivery-history" });
   }
@@ -222,7 +222,7 @@ export function InboxPage() {
     </div>
     {(message || error || (s.active && tasks.error)) && <p role="alert">{message || error || tasks.error}</p>}
     {folder === "sent" && placement && <p>Last ciphertext placement · {placement}</p>}
-    {folder === "archive" && legacy.filter(id => !history.some(r => r.id === id) && id.includes(query)).map(id =>
+    {folder === "archive" && legacy.filter(id => !history.some(r => r.direction === "received" && r.id === id) && id.includes(query)).map(id =>
       <p key={id}>Earlier delivery · {id}</p>)}
     <InboxView<Delivery> key={folder} description={<>Live and stored deliveries to this device. <a href="/enterprise/inbox">Vault requests and receipts</a></>} items={matches}
     filters={[

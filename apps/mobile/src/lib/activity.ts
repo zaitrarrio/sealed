@@ -21,8 +21,8 @@ export function recordReceived(id: string, peer?: string, unread = false, files?
     at: Date.now(), ...(peer && { peer }), ...(files && { files }) });
 }
 
-export function archiveDelivery(id: string, archived: boolean) {
-  return journal.archive(owner(), id, archived);
+export function archiveDelivery(id: string, archived: boolean, direction: FileActivity["direction"] = "received") {
+  return journal.archive(owner(), id, archived, direction);
 }
 
 export function useActivity() {

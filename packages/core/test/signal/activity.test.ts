@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { scheduleActivityRefresh, activityWindow, incomingDeliveries, activityStore, mergeActivity, unreadDeliveries, type FileActivity } from "../../src/signal/activity";
+import { activityFolder, scheduleActivityRefresh, activityWindow, incomingDeliveries, activityStore, mergeActivity, unreadDeliveries, type FileActivity } from "../../src/signal/activity";
 
 it("reconciles duplicate, expired and already opened arrivals across reconnects", () => {
   const item = { transfer_id: "a", sender_fp: "sender", expires_at: 7, created_at: 2 };
@@ -60,4 +60,24 @@ it("wakes once for a 30-day deadline and cancels superseded timers", () => {
     vi.advanceTimersByTime(1);
     expect(wake).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
+});
+
+it("archives by direction, preserves later status and restores to the original folder", async () => {
+  let rows: FileActivity[] = [];
+  const store = activityStore({
+    read: async () => rows, write: async (_, next) => { rows = next; },
+    exclusive: (_, run) => run(),
+  });
+  const sent = { id: "shared", direction: "sent", at: 10, status: "queued" } as const;
+  await store.record("one", sent);
+  await store.record("one", { id: sent.id, direction: "received", at: 11, status: "unread" });
+  await store.archive("one", sent.id, true, "sent");
+  await store.record("one", { ...sent, status: "delivered" });
+  expect(rows.map(activityFolder)).toEqual(["inbox", "archive"]);
+  expect(unreadDeliveries([], rows, 20)).toHaveLength(1);
+  await store.archive("one", sent.id, true);
+  await store.archive("one", sent.id, false, "sent");
+  expect(rows.map(activityFolder)).toEqual(["archive", "sent"]);
+  expect(rows[1]?.status).toBe("delivered");
+  expect(unreadDeliveries([], rows, 20)).toHaveLength(0);
 });
