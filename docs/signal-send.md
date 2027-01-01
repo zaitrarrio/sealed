@@ -33,7 +33,11 @@ Start at a verified contact or pick files first, then search **Paired contacts**
 
 **Live** requests a direct WebRTC attempt to one online device. It uses the existing auto mode, which can fall back to Inbox when offline, unavailable, over 64 MiB, or interrupted before all data was sent. The Live path buffers the envelope. If the final acknowledgement is lost after sending all frames, ask the recipient to check before retrying. Automatically queueing a second copy in that state can cause duplicate delivery.
 
+**Sent** keeps the availability deadline returned by the relay for new Direct and stored transfers. After the deadline, an outstanding entry shows **expired**, even if you closed the app. This means the availability window ended. The recipient might already have saved a copy. Delivery, cancellation and failure records keep their observed status. Older entries without a recorded deadline keep their previous labels.
+
 ### Adding or removing devices
+
+In **Contacts**, search by name, fingerprint or active device label. Open **Fingerprint and devices** on mobile or **Fingerprint, devices & activity** on web to check the full fingerprint, pairing date and device labels. Labels can repeat. Compare the fingerprint over a trusted channel before relying on it. Use **Add my device** for your own second installation and **Pair with someone** for a different person.
 
 After linking a device, open the updated app online on that device so it publishes its signed delivery key. The sender can keep the original contact pin. On each receiving device, verify the sender as a contact before opening their files. A new browser profile has its own local contacts. Test an offline delivery by bringing the first receiver online, saving its file and then reconnecting the other device. The second device should still offer its own copy. A device added after delivery gets no copy of that earlier transfer.
 
