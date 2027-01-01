@@ -82,6 +82,12 @@ test("S06 stored send reaches both linked devices independently and excludes the
     await added.goto("about:blank");
     const first = randomBytes(350_000);
     await queue(sender, first);
+    await sender.goto("/contacts");
+    const search = sender.getByLabel("Search contacts");
+    await search.fill("travel LAPTOP");
+    await expect(sender.getByTestId("contact-row")).toContainText("Bob");
+    await search.fill("nonexistent device");
+    await expect(sender.getByTestId("contact-row")).toHaveCount(0);
     await consume(original, first);
     // Only bring this device online after the first device acknowledged and reloaded.
     await consume(added, first);
@@ -96,6 +102,10 @@ test("S06 stored send reaches both linked devices independently and excludes the
     await original.goto("about:blank");
     const second = randomBytes(4096);
     await queue(sender, second);
+    await sender.goto("/contacts");
+    await expect(sender.getByTestId("contact-row")).toContainText("Bob");
+    await sender.getByLabel("Search contacts").fill("Travel laptop");
+    await expect(sender.getByTestId("contact-row")).toHaveCount(0);
     await consume(original, second);
     await added.goto("/inbox");
     await expect(added.getByRole("heading", { name: "Device access revoked" })).toBeVisible();

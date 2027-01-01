@@ -155,7 +155,7 @@ export async function sendToPairedContact(fp: string, files: () => EnvelopeInput
     onProgress: (b, t) => opts.onProgress({ route: "stored", phase: "sending", bytes: b, total: t }),
   });
   opts.onProgress({ route: "stored", phase: "done", bytes: total, total });
-  void recordSent(r.transferId, "queued", fp).catch(() => undefined);
+  void recordSent(r.transferId, "queued", fp, r.expiresAt).catch(() => undefined);
   void import("./place-share").then(({ placeShare }) => placeShare(s.client, r.transferId)).catch(() => undefined);
   return { route: "stored", transferId: r.transferId, manifest: r.manifest };
 }

@@ -13,6 +13,7 @@ import { B, Badge, Button, Card, Field, ListRow, Notice, P, Row, Screen, Spinner
 
 export default function Contacts() {
   const s = useSession();
+  const [details, setDetails] = useState("");
   const [query, search] = useState("");
   const { history } = useActivity();
   const { paired } = useLocalSearchParams<{ paired?: string }>();
@@ -50,6 +51,13 @@ export default function Contacts() {
 
   if (!s.profile.fingerprint) return <Redirect href="/welcome" />;
 
+  const visible = (contacts ?? []).map(c => {
+    const chain = cachedChain(c);
+    const devices = chain ? activeDevices(chain) : [];
+    return { c, devices };
+  }).filter(({ c, devices }) => [c.displayName, c.id, ...devices.map(d => d.label)].some(value =>
+    value.toLowerCase().includes(query.trim().toLowerCase())));
+
   return (
     <Screen>
       <Title eyebrow="Paired">Contacts</Title>
@@ -57,8 +65,9 @@ export default function Contacts() {
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Button title="Pair with someone" tone="primary" onPress={() => router.push("/p")} testID="pair-new" />
       <Button title="Share invitation" onPress={() => router.push("/invite")} />
-      <Field label="Search contacts" value={query} onChangeText={search} />
-      {contacts?.length && !contacts.some(c => c.displayName.toLowerCase().includes(query.trim().toLowerCase())) ? <P>No contacts found.</P> : null}
+      <Button title="Add my device" tone="ghost" onPress={() => router.push("/d")} />
+      <Field label="Search contacts" placeholder="Name, device or fingerprint" autoCapitalize="none" autoCorrect={false} value={query} onChangeText={search} />
+      {contacts?.length && !visible.length ? <P>No contacts found.</P> : null}
       {contacts === null ? (
         <Spinner label="Loading contacts…" />
       ) : contacts.length === 0 ? (
@@ -67,9 +76,7 @@ export default function Contacts() {
         </Card>
       ) : (
         <View>
-          {contacts.filter(c => c.displayName.toLowerCase().includes(query.trim().toLowerCase())).map((c) => {
-            const chain = cachedChain(c);
-            const devices = chain ? activeDevices(chain).length : 0;
+          {visible.map(({ c, devices }) => {
             const on = online.get(c.id) ?? 0;
             return (
               <ListRow key={c.id} testID="contact-row">
@@ -77,7 +84,7 @@ export default function Contacts() {
                   <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: on > 0 ? color.success : color.line }} />
                   <B>{c.displayName}</B>
                   <P tone="subtle">
-                    {devices} {devices === 1 ? "device" : "devices"}
+                    {devices.length} {devices.length === 1 ? "device" : "devices"}
                     {on > 0 ? ` · ${on} online` : ""}
                   </P>
                 </Row>
@@ -96,12 +103,16 @@ export default function Contacts() {
                     />
                   </Row>
                 ) : null}
-                <P tone="subtle" mono>
-                  {c.id.slice(0, 16)}
-                </P>
+                <Button small tone="ghost" title={details === c.id ? "Hide details" : "Fingerprint and devices"}
+                  onPress={() => setDetails(details === c.id ? "" : c.id)} />
+                {details === c.id && <>
+                  <P mono>{c.id}</P>
+                  <P>Paired {new Date(c.pairedAt * 1000).toLocaleDateString()}</P>
+                  {devices.map(device => <P key={device.addedSeq}>{device.label}</P>)}
+                </>}
                 <Row>
-                  {c.blocked ? (
-                    <P tone="subtle">Pair again in person to unblock.</P>
+                  {c.blocked || !devices.length ? (
+                    <P tone="subtle">Check the identity and pair again before sending.</P>
                   ) : (
                     <Button small tone="primary" title="Send files" onPress={() => router.push({ pathname: "/contacts/[fp]", params: { fp: c.id } })} testID="send-to-contact" />
                   )}

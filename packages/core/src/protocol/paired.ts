@@ -120,6 +120,7 @@ export interface PairedSendOptions {
 }
 
 export interface PairedSendResult {
+  expiresAt: number;
   transferId: string;
   manifest: Manifest;
   cek: Uint8Array;
@@ -240,7 +241,7 @@ export async function sendToContact(o: PairedSendOptions): Promise<PairedSendRes
         }
       }
       if (incomplete) o.onSelfCopyFailure?.();
-      return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
+      return { transferId: created.transfer_id, expiresAt: created.expires_at * 1000, manifest: builder.getManifest(), cek, recipients };
     }
     for (const target of [o.recipient, o.self]) {
       const isSelf = target === o.self;
@@ -258,7 +259,7 @@ export async function sendToContact(o: PairedSendOptions): Promise<PairedSendRes
       await o.client.deliver(target.fingerprint, created.transfer_id, wraps);
       recipients += wraps.length;
     }
-    return { transferId: created.transfer_id, manifest: builder.getManifest(), cek, recipients };
+    return { transferId: created.transfer_id, expiresAt: created.expires_at * 1000, manifest: builder.getManifest(), cek, recipients };
   } catch (error) {
     cek.fill(0);
     if (!deliveryStarted) await o.client.cancelTransfer(created.transfer_id).catch(() => undefined);

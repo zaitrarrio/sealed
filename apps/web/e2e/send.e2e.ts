@@ -149,3 +149,22 @@ test("S05 message first, switch presentation, manual pickup, refuse, replay and 
     await expect(page.getByTestId("save-0")).toHaveCount(0);
   } finally { await a.close(); }
 });
+
+test("S07 Sent retains the deadline across reload and shows expiry on focus", async ({ browser }) => {
+  const a = await sender(browser);
+  try {
+    await a.goto("/send");
+    await a.getByTestId("file-input").setInputFiles(deviceFile);
+    await a.getByTestId("send-qr").click();
+    await a.getByTestId("start-share").click();
+    await expect(a.getByTestId("share-code")).toBeVisible();
+    await a.goto("/inbox");
+    const sent = a.getByRole("button", { name: "Sent", exact: true });
+    await sent.click();
+    await expect(a.getByTestId("delivery-history")).toContainText("queued");
+    // Advance only the browser past the one-day Direct deadline.
+    await a.clock.setFixedTime(new Date(Date.now() + 25 * 3600000));
+    await a.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(a.getByTestId("delivery-history")).toContainText("expired");
+  } finally { await a.context().close(); }
+});

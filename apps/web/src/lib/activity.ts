@@ -1,5 +1,5 @@
-import { activityStore, type FileActivity, type SentStatus } from "@sealed/core";
-import { useEffect, useState } from "react";
+import { activityStore, activityWindow, scheduleActivityRefresh, type FileActivity, type SentStatus } from "@sealed/core";
+import { useEffect, useMemo, useState } from "react";
 import { kvGet, kvSet } from "./idb";
 import { session, useSession } from "./session";
 
@@ -11,8 +11,8 @@ const owner = () => session.getSnapshot().profile.fingerprint ?? "local";
 
 export const activityHistory = (fingerprint: string) => journal.read(fingerprint);
 
-export function recordSent(id: string, status: SentStatus, peer?: string) {
-  return journal.record(owner(), { direction: "sent", id, status, at: Date.now(), ...(peer && { peer }) });
+export function recordSent(id: string, status: SentStatus, peer?: string, expiresAt?: number) {
+  return journal.record(owner(), { direction: "sent", id, status, at: Date.now(), ...(expiresAt && { expiresAt }), ...(peer && { peer }) });
 }
 
 export function recordReceived(id: string, peer?: string, unread = false, files?: string[]) {
@@ -41,5 +41,8 @@ export function useActivity() {
     window.addEventListener("focus", load);
     return () => { ++version; off(); window.removeEventListener("focus", load); };
   }, [profile.fingerprint]);
-  return { history, error };
+  const [clock, tick] = useState(0);
+  const { rows, next } = useMemo(() => activityWindow(history, Date.now()), [history, clock]);
+  useEffect(() => scheduleActivityRefresh(next, () => tick(n => n + 1)), [next]);
+  return { history: rows, error };
 }

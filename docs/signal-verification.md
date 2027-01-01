@@ -2,6 +2,28 @@
 
 The [connected preview](https://sealed-preview.gialabs.sh) runs the merged Signal follow-up. See the [control register](signal-parity.md), [commands and rollback](signal-release.md) and [device lab](../apps/mobile/README.md#signal-device-lab).
 
+## Contact search and Sent deadlines
+
+The latest code on `feat/signal-review` is [8e9db70](https://github.com/zaitrarrio/sealed/commit/8e9db7005fd6ed8115cae32c6ca7b4d9f96edc88). The hosted preview remains on a2c1e28. This branch needs no relay migration.
+
+- **Hosted sign-in** — Chrome opened [Sign in to Sealed](https://sealed-preview.gialabs.sh/sign-in) and displayed both Google and Gia Auth. Provider selection was declined before credentials or callback. The authenticated account, session persistence and disconnect still need a hosted check. The 16 [local identity checks](../deploy/preview/identity.test.mjs) passed, including signed callback, expiration, cancellation handling and disconnect.
+- **Contacts** — The [four-profile test](../apps/web/e2e/multi-device.e2e.ts) searches for a mixed-case laptop label and checks that the result disappears after revocation. The original recipient still receives a second delivery. The Expo directory also exposes full fingerprint and device details and a separate enrollment shortcut.
+- **Sent** — The [browser test](../apps/web/e2e/send.e2e.ts) creates a real local Direct share, navigates to Inbox, verifies queued history and advances the viewer clock past the deadline before refreshing on focus. Advancing every timer in an earlier test also activated the idle lock. The final test isolates the clock change from the inactivity timer. [Core tests](../packages/core/test/signal/activity.test.ts) cover a 30-day deadline, timer cleanup, old entries and late delivery evidence.
+- **Local checks** — All five workspaces typechecked. All 53 Signal core tests, 97 web tests and 65 mobile tests passed. Expo exported iOS and Android bundles. Physical device checks remain open.
+- **Optimized Chromium** — All 34 tests passed in 2.4 minutes across nine source files, using three workers with zero skips or retries. The disposable Worker logged six socket disconnects. No test failed. The [matrix](signal-parity.md#optimized-browser-results) groups test results by workflow.
+
+Run from the repository root with the E2E URL overrides unset.
+
+```sh
+pnpm -r --workspace-concurrency=1 typecheck
+pnpm --filter @sealed/core exec vitest run test/signal --maxWorkers=1
+pnpm --filter @sealed/mobile exec vitest run --maxWorkers=1
+pnpm --filter @sealed/web exec vitest run --maxWorkers=1
+node --test deploy/preview/identity.test.mjs
+pnpm --filter @sealed/mobile export --max-workers 1
+pnpm --filter @sealed/web e2e:built --trace=off --timeout=420000 --workers=3
+```
+
 ## Preview deployment
 
 On 2026-12-27, [a2c1e28](https://github.com/zaitrarrio/sealed/commit/a2c1e2896bab0a5837a295f02433d591d4f9c1b3) merged `feat/signal-followup` into `main`. Both preview Workers serve 100% of their traffic on that revision. The deployment retained all 18 relay bindings and five web bindings. Production was unchanged.
@@ -27,7 +49,7 @@ The [merge CI run](https://github.com/zaitrarrio/sealed/actions/runs/52121170337
 | TypeScript and local suites | All five workspaces typechecked. The Signal, identity and enterprise vault selection passed 59 tests. The complete web and mobile suites passed 97 and 65. JavaScript tools passed 41 tests across migrations, enterprise and preview identity. |
 | Relay and self-host | All 69 relay tests passed. The [self-hosted HTTP smoke test](../services/relay/test-selfhost/direct.e2e.ts) transferred a synthetic 3 MB file on an isolated loopback Worker with all seven migrations. Upgrade tests retain earlier mail, ciphertext and keys and reject hybrid key aliasing. |
 | Web and Expo | The Expo export produced both iOS and Android bundles. Separately built managed verify, hardware and export profiles passed. Two verify manifests compared byte-for-byte. Hardware policy refusal is a software check. |
-| Optimized browser suite | **33 of 33 passed in 6.8 minutes** on a2c1e28 after preview activation. Three Chromium workers ran all nine source files against a fresh local relay with migrations through 0007. No skips, retries or failures. See the [breakdown by workflow](signal-parity.md#optimized-browser-results). |
+| Optimized browser suite | **33 of 33 passed in 6.8 minutes** on a2c1e28 after preview activation. Three Chromium workers ran all nine source files against a fresh local relay with migrations through 0007. No skips, retries or failures. This is the earlier preview baseline. |
 | Earlier browser runs | All 33 development tests passed in 9.6 minutes. The earlier optimized run passed 31 of 32 because the optical send test loaded a development-only `/@fs` path. The [independent receiver](../apps/web/e2e/optical-receiver.ts) now runs from a test-only module. Both the focused rerun and the full optimized suite verified the bytes, filename and check code. |
 
 ### Follow-up commands

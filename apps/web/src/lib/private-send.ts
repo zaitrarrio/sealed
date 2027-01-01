@@ -53,7 +53,7 @@ export function privateSend(identity: string | undefined) {
           throw new Error("Send cancelled.");
         }
         transferSessions.adopt(share, ctl, identity, method);
-        void recordSent(share.transferId, "queued").catch(() => undefined);
+        void recordSent(share.transferId, "queued", undefined, share.expiresAt).catch(() => undefined);
         void share.uploaded.then(async () => {
           if (ctl.signal.aborted) return;
           try { await placeShare(s.client, share.transferId); }
