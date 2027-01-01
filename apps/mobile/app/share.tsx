@@ -251,7 +251,7 @@ export default function Share() {
       });
       const shareSession = await Promise.race([started, timeout]);
       transferSessions.adopt(shareSession, ctl, s.profile.fingerprint);
-      if (!asRoom) void recordSent(shareSession.transferId, "queued").catch(() => undefined);
+      if (!asRoom) void recordSent(shareSession.transferId, "queued", undefined, shareSession.expiresAt).catch(() => undefined);
       shareSession.uploaded.then(
         () => {
           setUpload((u) => ({ ...u, done: u.total, finished: true }));

@@ -6,11 +6,37 @@ export type FileActivity = {
   peer?: string;
   archived?: boolean;
   files?: string[];
-} & ({ direction: "sent"; status: SentStatus } | { direction: "received"; status: "opened" | "unread" });
+} & ({ direction: "sent"; status: SentStatus; expiresAt?: number } | { direction: "received"; status: "opened" | "unread" });
 
 const progress: Record<SentStatus, number> = {
   queued: 1, claimed: 2, released: 3, delivered: 4, cancelled: 4, expired: 4, failed: 4,
 };
+
+/** Derive the end of availability without recording an unobserved relay event.
+ * Keep the journal unchanged so a late delivery receipt can still win. */
+export function activityWindow(history: FileActivity[], now: number) {
+  let next = Infinity;
+  const rows = history.map((row): FileActivity => {
+    if (row.direction !== "sent" || progress[row.status] >= 4 || !row.expiresAt || !Number.isSafeInteger(row.expiresAt)) return row;
+    if (row.expiresAt <= now) return { ...row, status: "expired" };
+    next = Math.min(next, row.expiresAt);
+    return row;
+  });
+  return { rows, next };
+}
+
+/** Paired deadlines can exceed the maximum delay of a single JS timer. */
+export function scheduleActivityRefresh(next: number, refresh: () => void) {
+  if (!Number.isFinite(next)) return;
+  let timer: ReturnType<typeof setTimeout>;
+  const schedule = () => {
+    const remaining = next - Date.now();
+    if (remaining <= 0) refresh();
+    else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+  };
+  schedule();
+  return () => clearTimeout(timer);
+}
 
 /** Replayed mailbox/live events may arrive after opening or archiving. Never roll back state. */
 export function mergeActivity(rows: FileActivity[], event: FileActivity): FileActivity[] {

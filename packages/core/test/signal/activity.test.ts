@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { incomingDeliveries, activityStore, mergeActivity, unreadDeliveries, type FileActivity } from "../../src/signal/activity";
+import { expect, it, vi } from "vitest";
+import { scheduleActivityRefresh, activityWindow, incomingDeliveries, activityStore, mergeActivity, unreadDeliveries, type FileActivity } from "../../src/signal/activity";
 
 it("reconciles duplicate, expired and already opened arrivals across reconnects", () => {
   const item = { transfer_id: "a", sender_fp: "sender", expires_at: 7, created_at: 2 };
@@ -34,4 +34,30 @@ it("hides only the local sending device's paired self-copy", () => {
   expect(incomingDeliveries([item], [sent], "self")).toEqual([]);
   expect(incomingDeliveries([item], [], "self")).toEqual([item]);
   expect(incomingDeliveries([item], [sent], "friend")).toEqual([item]);
+});
+
+it("projects deadlines without overwriting receipts or inferring expiry for old sends", () => {
+  const sent = { id: "x", at: 1, direction: "sent", status: "queued", expiresAt: 100 } as const;
+  const claimed = mergeActivity([sent], { id: "x", at: 3, direction: "sent", status: "claimed" });
+  expect(activityWindow(claimed, 99).next).toBe(100);
+  expect(activityWindow(claimed, 100).rows[0]?.status).toBe("expired");
+  expect(claimed[0]?.status).toBe("claimed");
+  const delivered = mergeActivity(claimed, { ...sent, status: "delivered" });
+  const legacy = { direction: "sent", status: "queued", at: 1, id: "old" } as const;
+  const rows = [...delivered, legacy, { ...sent, id: "y", status: "cancelled" as const }];
+  expect(activityWindow(rows, 200)).toEqual({ rows, next: Infinity });
+});
+
+it("wakes once for a 30-day deadline and cancels superseded timers", () => {
+  vi.useFakeTimers();
+  try {
+    const duration = 30 * 86400000;
+    const wake = vi.fn();
+    scheduleActivityRefresh(Date.now() + duration, wake);
+    scheduleActivityRefresh(Date.now() + 100, wake)?.();
+    vi.advanceTimersByTime(duration - 1);
+    expect(wake).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(wake).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
 });
