@@ -70,7 +70,8 @@ export function ContactsPage() {
   const present = rows.filter(r => r.count > 0);
   const attention = rows.filter(r => r.attention);
   const visible = (filter === "all" ? rows : filter === "online" ? present : attention)
-    .filter(({ c }) => (c.displayName + " " + c.id).toLowerCase().includes(query.trim().toLowerCase()))
+    .filter(({ c, devices }) => [c.displayName, c.id, ...devices.map(d => d.label)].some(value =>
+      value.toLowerCase().includes(query.trim().toLowerCase())))
     .sort((a, b) => Number(b.c.id === person) - Number(a.c.id === person));
 
   async function update(c: ContactRecord, action: "dismiss" | "remove") {
@@ -119,7 +120,7 @@ export function ContactsPage() {
     <section className="dir-list">
       <div className="dir-bar">
         <h2>Paired contacts</h2>
-        <input className="signal-search" type="search" aria-label="Search contacts" placeholder="Search contacts" value={query} onChange={e => search(e.target.value)} />
+        <input className="signal-search" type="search" aria-label="Search contacts" placeholder="Name, device or fingerprint" value={query} onChange={e => search(e.target.value)} />
         <div className="dir-tabs" role="group" aria-label="Filter contacts">
           {([["all", "All", rows.length], ["online", "Online", present.length], ["attention", "Changes", attention.length]] as const)
             .map(([key, label, count]) => <button type="button" key={key} aria-pressed={filter === key}
