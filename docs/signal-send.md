@@ -35,6 +35,8 @@ Start at a verified contact or pick files first, then search **Paired contacts**
 
 **Sent** keeps the availability deadline returned by the relay for new Direct and stored transfers. After the deadline, an outstanding entry shows **expired**, even if you closed the app. This means the availability window ended. The recipient might already have saved a copy. Delivery, cancellation and failure records keep their observed status. Older entries without a recorded deadline keep their previous labels.
 
+On the Sent archive branch, select an outgoing record and choose **Archive delivery**. Open **Archive**, search for **Sent**, then select **Move to Sent** to restore it. An incoming entry returns to Inbox. Each operation affects only that direction on this installation. Archiving cannot cancel the transfer, change its deadline or erase someone else's copy.
+
 ### Adding or removing devices
 
 In **Contacts**, search by name, fingerprint or active device label. Open **Fingerprint and devices** on mobile or **Fingerprint, devices & activity** on web to check the full fingerprint, pairing date and device labels. Labels can repeat. Compare the fingerprint over a trusted channel before relying on it. Use **Add my device** for your own second installation and **Pair with someone** for a different person.

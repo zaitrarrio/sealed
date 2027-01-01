@@ -2,15 +2,31 @@
 
 The [connected preview](https://sealed-preview.gialabs.sh) runs the merged Signal follow-up. See the [control register](signal-parity.md), [commands and rollback](signal-release.md) and [device lab](../apps/mobile/README.md#signal-device-lab).
 
+## Sent archive verification
+
+[bd7b7a2](https://github.com/zaitrarrio/sealed/commit/bd7b7a2d88cab3bf77fdf6194e441f3cea013d2b) on `feat/signal-sent-archive` extends the deployed code. The web and Expo clients can archive outgoing history, search by direction and restore an entry to Sent. Incoming transfers with the same ID retain their own folder, read status and controls.
+
+All 34 optimized Chromium tests passed in 2.1 minutes across nine source files with three workers, zero skips and zero retries. The [S07 journey](../apps/web/e2e/send.e2e.ts) now archives a queued Direct transfer, reloads, searches, restores and checks expiry on focus. The disposable relay logged five socket disconnects plus interrupted device and prekey publication requests. The run does not establish network reliability. The commands below use local endpoints only for browser journeys.
+
+All five workspaces typechecked. The [six activity tests](../packages/core/test/signal/activity.test.ts) passed, including direction isolation and late delivery status after archiving. The web and mobile unit suites passed 97 and 65 tests respectively.
+
+## Signal review deployment
+
+[de9d214](https://github.com/zaitrarrio/sealed/commit/de9d2143ca82e7fe5b0e38d4bef346bb01c815a0) merged `feat/signal-review` into main. All seven [CI jobs](https://github.com/zaitrarrio/sealed/actions/runs/53198590177) passed. Web Worker version `ab05ff9b-c21c-4b05-8d9e-a0c8113429d6` received 100% of preview traffic and retained all five bindings. The hosted Chromium readiness check matched the full revision, visible version and preview relay. Apple association JSON and relay health returned HTTP 200. Relay code and D1 were unchanged. Production was untouched.
+
+On retry, the [hosted sign-in page](https://sealed-preview.gialabs.sh/sign-in) offered Google and Gia Auth. The provider prompt was declined before authentication. All 16 local identity tests passed. A real callback, session persistence and disconnect remain unverified.
+
+The [internal mobile profile](../apps/mobile/eas.json) targets the same preview. The local EAS CLI required login. The connected Expo project had no linked GitHub repository, so the remote build requests for both platforms stopped before queuing. Local iOS and Android exports succeeded with both preview URLs verified in each Hermes bundle. These bundles require a compatible native runtime. No signed install or store release was made.
+
 ## Contact search and Sent deadlines
 
-The latest code on `feat/signal-review` is [8e9db70](https://github.com/zaitrarrio/sealed/commit/8e9db7005fd6ed8115cae32c6ca7b4d9f96edc88). The hosted preview remains on a2c1e28. This branch needs no relay migration.
+The [device search and expiry changes](https://github.com/zaitrarrio/sealed/commit/8e9db7005fd6ed8115cae32c6ca7b4d9f96edc88) were verified on `feat/signal-review` before merging. The results below describe that earlier run.
 
 - **Hosted sign-in** — Chrome opened [Sign in to Sealed](https://sealed-preview.gialabs.sh/sign-in) and displayed both Google and Gia Auth. Provider selection was declined before credentials or callback. The authenticated account, session persistence and disconnect still need a hosted check. The 16 [local identity checks](../deploy/preview/identity.test.mjs) passed, including signed callback, expiration, cancellation handling and disconnect.
 - **Contacts** — The [four-profile test](../apps/web/e2e/multi-device.e2e.ts) searches for a mixed-case laptop label and checks that the result disappears after revocation. The original recipient still receives a second delivery. The Expo directory also exposes full fingerprint and device details and a separate enrollment shortcut.
 - **Sent** — The [browser test](../apps/web/e2e/send.e2e.ts) creates a real local Direct share, navigates to Inbox, verifies queued history and advances the viewer clock past the deadline before refreshing on focus. Advancing every timer in an earlier test also activated the idle lock. The final test isolates the clock change from the inactivity timer. [Core tests](../packages/core/test/signal/activity.test.ts) cover a 30-day deadline, timer cleanup, old entries and late delivery evidence.
 - **Local checks** — All five workspaces typechecked. All 53 Signal core tests, 97 web tests and 65 mobile tests passed. Expo exported iOS and Android bundles. Physical device checks remain open.
-- **Optimized Chromium** — All 34 tests passed in 2.4 minutes across nine source files, using three workers with zero skips or retries. The disposable Worker logged six socket disconnects. No test failed. The [matrix](signal-parity.md#optimized-browser-results) groups test results by workflow.
+- **Optimized Chromium** — All 34 tests passed in 2.4 minutes across nine source files, using three workers with zero skips or retries. The disposable Worker logged six socket disconnects. No test failed. This run preceded the archive changes.
 
 Run from the repository root with the E2E URL overrides unset.
 
@@ -26,7 +42,7 @@ pnpm --filter @sealed/web e2e:built --trace=off --timeout=420000 --workers=3
 
 ## Preview deployment
 
-On 2026-12-27, [a2c1e28](https://github.com/zaitrarrio/sealed/commit/a2c1e2896bab0a5837a295f02433d591d4f9c1b3) merged `feat/signal-followup` into `main`. Both preview Workers serve 100% of their traffic on that revision. The deployment retained all 18 relay bindings and five web bindings. Production was unchanged.
+On 2026-12-27, [a2c1e28](https://github.com/zaitrarrio/sealed/commit/a2c1e2896bab0a5837a295f02433d591d4f9c1b3) merged `feat/signal-followup` into `main`. Both preview Workers initially served 100% of their traffic on that revision. The deployment retained all 18 relay bindings and five web bindings. Production was unchanged.
 
 | UTC | Preview change | Verification |
 | --- | --- | --- |
